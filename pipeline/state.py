@@ -1,0 +1,135 @@
+"""
+state.py — Singleton model loader.
+
+Loads manga-ocr model once at startup and manages the IOPaint subprocess.
+All pipeline modules import from here instead of loading models themselves.
+"""
+
+import atexit
+import logging
+import os
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import requests
+
+logger = logging.getLogger(__name__)
+
+# ──────────────────────────────────────────────
+# Singleton instances
+# ──────────────────────────────────────────────
+_manga_ocr_model = None
+_iopaint_process: subprocess.Popen | None = None
+_iopaint_port: int | None = None
+
+
+# ──────────────────────────────────────────────
+# Helpers
+# ──────────────────────────────────────────────
+def _port_in_use(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _find_free_port(start: int = 8081, tries: int = 10) -> int:
+    for offset in range(tries):
+        port = start + offset
+        if not _port_in_use(port):
+            return port
+    raise RuntimeError(f"No free port found in range {start}–{start + tries - 1}")
+
+
+# ──────────────────────────────────────────────
+# MangaOcr
+# ──────────────────────────────────────────────
+def get_ocr_model():
+    """Return the cached MangaOcr instance (loads on first call, ~15 s)."""
+    global _manga_ocr_model
+    if _manga_ocr_model is None:
+        logger.info("Loading manga-ocr model (first time may download ~400 MB) …")
+        from manga_ocr import MangaOcr
+        _manga_ocr_model = MangaOcr()
+        logger.info("manga-ocr loaded ✓")
+    return _manga_ocr_model
+
+
+# ──────────────────────────────────────────────
+# IOPaint subprocess
+# ──────────────────────────────────────────────
+def _wait_for_iopaint(port: int, timeout: int = 60) -> bool:
+    """Block until IOPaint's health endpoint responds (or timeout)."""
+    url = f"http://127.0.0.1:{port}/api/v1/server_config"
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            r = requests.get(url, timeout=2)
+            if r.status_code == 200:
+                return True
+        except requests.ConnectionError:
+            pass
+        time.sleep(1)
+    return False
+
+
+def start_iopaint(preferred_port: int | None = None) -> int:
+    """
+    Start IOPaint as a background subprocess and return the port it's
+    listening on.  If already running, return the existing port.
+    """
+    global _iopaint_process, _iopaint_port
+
+    if _iopaint_process is not None and _iopaint_process.poll() is None:
+        return _iopaint_port  # already running
+
+    port = preferred_port or int(os.getenv("IOPAINT_PORT", "8081"))
+    port = _find_free_port(port)
+
+    logger.info("Starting IOPaint on port %d …", port)
+    cmd = [
+        sys.executable, "-m", "iopaint", "start",
+        "--model", "lama",
+        "--port", str(port),
+        "--host", "127.0.0.1",
+    ]
+    _iopaint_process = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    _iopaint_port = port
+
+    if not _wait_for_iopaint(port):
+        logger.warning("IOPaint did not become ready within timeout — "
+                       "inpaint will fall back to cv2.rectangle fill.")
+    else:
+        logger.info("IOPaint ready on port %d ✓", port)
+
+    return port
+
+
+def get_iopaint_url() -> str | None:
+    """Return the base URL for IOPaint, or None if unavailable."""
+    if _iopaint_port and _iopaint_process and _iopaint_process.poll() is None:
+        return f"http://127.0.0.1:{_iopaint_port}"
+    return None
+
+
+def stop_iopaint():
+    """Gracefully shut down the IOPaint subprocess."""
+    global _iopaint_process, _iopaint_port
+    if _iopaint_process and _iopaint_process.poll() is None:
+        logger.info("Stopping IOPaint …")
+        _iopaint_process.terminate()
+        try:
+            _iopaint_process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            _iopaint_process.kill()
+    _iopaint_process = None
+    _iopaint_port = None
+
+
+# Clean up on exit
+atexit.register(stop_iopaint)

@@ -1,0 +1,10 @@
+gradio>=4.0
+manga-ocr
+iopaint
+anthropic
+Pillow
+opencv-python-headless
+imagehash
+python-dotenv
+requests
+pytest
