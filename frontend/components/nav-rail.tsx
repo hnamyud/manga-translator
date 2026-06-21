@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "@/lib/utils";
-import { FolderOpen, ScanText, Paintbrush, Languages } from "lucide-react";
+import { FolderOpen, ScanText, Paintbrush, Languages, Settings } from "lucide-react";
 import { MAIN_NAV_ITEMS, SETTINGS_NAV_ITEM, View } from "@/components/views";
 
 const ICONS: Record<string, typeof FolderOpen> = {
@@ -9,6 +9,7 @@ const ICONS: Record<string, typeof FolderOpen> = {
   ScanText,
   Paintbrush,
   Languages,
+  Settings,
 };
 
 export function NavRail({
