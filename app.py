@@ -1,3 +1,7 @@
+# app.py — Legacy Gradio entry point.
+# The desktop app now uses Tauri + Next.js; this entry is kept as a fallback.
+# See README.md "Run (legacy Gradio UI)" section.
+
 """
 app.py — Manga Translator Gradio UI.
 
