@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SettingsResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     providers: dict
     iopaint_port: int
     default_provider: str
@@ -11,6 +13,8 @@ class SettingsResponse(BaseModel):
 
 
 class SaveSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     providers: dict
     iopaint_port: int = 8081
     default_provider: str = "anthropic"

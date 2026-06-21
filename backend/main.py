@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Thread
 
@@ -8,7 +10,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from backend.jobs import JobManager, export_archive
+from backend.jobs import OUTPUT_DIR, JobManager, export_archive
 from backend.jobs import run_translation_job as run_job
 from backend.schemas import (
     ExportRequest,
@@ -21,7 +23,33 @@ from backend.schemas import (
 from pipeline import config
 from pipeline.translate import STYLE_PROMPTS
 
-app = FastAPI(title="Manga Translator Backend")
+logger = logging.getLogger(__name__)
+
+_OUTPUT_ROOT = OUTPUT_DIR.resolve()
+
+
+def _safe_path(path_str: str) -> Path:
+    candidate = Path(path_str).resolve()
+    if not candidate.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    if _OUTPUT_ROOT not in candidate.parents and candidate != _OUTPUT_ROOT:
+        raise HTTPException(status_code=403, detail="Access denied")
+    return candidate
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        cfg = config.load()
+        from pipeline.state import start_iopaint
+
+        start_iopaint(preferred_port=cfg.get("iopaint_port", 8081))
+    except Exception:
+        logger.exception("iopaint startup failed")
+    yield
+
+
+app = FastAPI(title="Manga Translator Backend", lifespan=lifespan)
 job_manager = JobManager()
 
 app.add_middleware(
@@ -30,16 +58,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.on_event("startup")
-def startup() -> None:
-    try:
-        cfg = config.load()
-        from pipeline.state import start_iopaint
-        start_iopaint(preferred_port=cfg.get("iopaint_port", 8081))
-    except Exception:
-        pass
 
 
 @app.get("/api/health")
@@ -124,15 +142,11 @@ def export_result(request: ExportRequest) -> ExportResponse:
 
 @app.get("/api/files/image")
 def image_file(path: str) -> FileResponse:
-    image_path = Path(path)
-    if not image_path.is_file():
-        raise HTTPException(status_code=404, detail="Image not found")
+    image_path = _safe_path(path)
     return FileResponse(str(image_path))
 
 
 @app.get("/api/files/download")
 def download_file(path: str) -> FileResponse:
-    file_path = Path(path)
-    if not file_path.is_file():
-        raise HTTPException(status_code=404, detail="File not found")
+    file_path = _safe_path(path)
     return FileResponse(str(file_path), filename=file_path.name)
