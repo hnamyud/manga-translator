@@ -11,9 +11,6 @@ export function TopAppBar() {
           MangaPipeline v1.0
         </h1>
       </div>
-      <div className="flex items-center gap-2">
-        {/* Reserved for theme/panel toggles. Visual-only for now. */}
-      </div>
     </header>
   );
 }

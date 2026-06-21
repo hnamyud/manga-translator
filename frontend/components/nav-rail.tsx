@@ -1,21 +1,14 @@
 "use client";
 
 import { cn } from "@/lib/utils";
-import {
-  FolderOpen,
-  ScanText,
-  Paintbrush,
-  Languages,
-  Settings,
-} from "lucide-react";
-import { NAV_ITEMS, View } from "@/components/views";
+import { FolderOpen, ScanText, Paintbrush, Languages } from "lucide-react";
+import { MAIN_NAV_ITEMS, SETTINGS_NAV_ITEM, View } from "@/components/views";
 
 const ICONS: Record<string, typeof FolderOpen> = {
   FolderOpen,
   ScanText,
   Paintbrush,
   Languages,
-  Settings,
 };
 
 export function NavRail({
@@ -25,16 +18,15 @@ export function NavRail({
   active: View;
   onChange: (view: View) => void;
 }) {
-  const main = NAV_ITEMS.filter((item) => item.view !== "settings");
-  const settings = NAV_ITEMS.find((item) => item.view === "settings")!;
+  const settings = SETTINGS_NAV_ITEM;
 
   return (
-    <aside
+    <nav
       className="flex w-14 shrink-0 flex-col items-center gap-4 border-r border-border bg-card py-4"
       aria-label="Điều hướng chính"
     >
       <div className="flex flex-1 flex-col items-center gap-4">
-        {main.map((item) => {
+        {MAIN_NAV_ITEMS.map((item) => {
           const Icon = ICONS[item.icon];
           const isActive = active === item.view;
           return (
@@ -68,8 +60,11 @@ export function NavRail({
             : "text-muted-foreground hover:bg-muted hover:text-foreground",
         )}
       >
-        <Settings className="size-5" aria-hidden="true" />
+        {(() => {
+          const Icon = ICONS[settings.icon];
+          return <Icon className="size-5" aria-hidden="true" />;
+        })()}
       </button>
-    </aside>
+    </nav>
   );
 }
