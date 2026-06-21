@@ -17,7 +17,7 @@ export function ResultGallery({ images }: { images: string[] }) {
           <CardContent className="p-2">
             <img
               src={imageUrl(path)}
-              alt={path}
+              alt={path.split(/[\\/]/).pop() ?? path}
               className="h-80 w-full rounded-md object-contain"
             />
           </CardContent>

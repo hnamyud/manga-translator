@@ -53,10 +53,11 @@ export function TranslationWorkspace() {
             value={folderPath}
             onChange={(event) => setFolderPath(event.target.value)}
             placeholder="D:\\Manga\\OnePiece\\Chapter001"
+            aria-label="Thư mục manga"
           />
 
           <Select value={provider} onValueChange={(value) => setProvider(value as Provider)}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Provider">
               <SelectValue placeholder="Provider" />
             </SelectTrigger>
             <SelectContent>
@@ -67,7 +68,7 @@ export function TranslationWorkspace() {
           </Select>
 
           <Select value={style} onValueChange={(value) => setStyle(value as Style)}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Phong cách">
               <SelectValue placeholder="Phong cách" />
             </SelectTrigger>
             <SelectContent>
@@ -91,7 +92,7 @@ export function TranslationWorkspace() {
 
           <div className="flex items-center gap-2">
             <Select value={format} onValueChange={(value) => setFormat(value as ExportFormat)}>
-              <SelectTrigger>
+              <SelectTrigger aria-label="Định dạng export">
                 <SelectValue placeholder="Format" />
               </SelectTrigger>
               <SelectContent>
@@ -99,7 +100,7 @@ export function TranslationWorkspace() {
                 <SelectItem value="ZIP">ZIP</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="secondary" onClick={handleExport} disabled={job.images.length === 0}>
+            <Button variant="secondary" onClick={handleExport} disabled={job.images.length === 0 || job.running}>
               Export
             </Button>
           </div>

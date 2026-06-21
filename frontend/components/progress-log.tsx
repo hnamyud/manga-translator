@@ -8,7 +8,7 @@ export function ProgressLog({ events }: { events: JobEvent[] }) {
       ) : (
         events.map((event, index) => (
           <div key={`${event.type}-${index}`}>
-            {event.page && event.total ? `[${event.page}/${event.total}] ` : ""}
+            {event.page != null && event.total != null ? `[${event.page}/${event.total}] ` : ""}
             {event.message}
           </div>
         ))
