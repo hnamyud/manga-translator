@@ -19,3 +19,16 @@ output/
 /build/
 /*.spec
 /scripts/
+
+# local review/build logs
+*.out
+*.err
+*.log
+
+# frontend / tauri build artifacts
+/frontend/.next/
+/frontend/out/
+/frontend/node_modules/
+/frontend/src-tauri/target/
+/frontend/src-tauri/gen/
+/frontend/example-ui/
