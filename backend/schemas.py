@@ -31,20 +31,6 @@ class TranslateJobResponse(BaseModel):
     job_id: str
 
 
-class JobEvent(BaseModel):
-    type: str
-    job_id: str
-    page: int | None = None
-    total: int | None = None
-    message: str = ""
-    image_path: str | None = None
-    error: str | None = None
-    progress: float = Field(default=0.0, ge=0.0, le=1.0)
-    page_name: str | None = None
-    source_image_path: str | None = None
-    bubbles: list["BubbleTranslation"] | None = None
-
-
 class BubbleTranslation(BaseModel):
     id: int
     text_jp: str
@@ -59,6 +45,20 @@ class BubbleTranslation(BaseModel):
 
     def __hash__(self) -> int:
         return hash(tuple(self.model_dump().items()))
+
+
+class JobEvent(BaseModel):
+    type: str
+    job_id: str
+    page: int | None = None
+    total: int | None = None
+    message: str = ""
+    image_path: str | None = None
+    error: str | None = None
+    progress: float = Field(default=0.0, ge=0.0, le=1.0)
+    page_name: str | None = None
+    source_image_path: str | None = None
+    bubbles: list[BubbleTranslation] | None = None
 
 
 class ExportRequest(BaseModel):
