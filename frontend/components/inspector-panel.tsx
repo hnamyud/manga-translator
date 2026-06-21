@@ -121,7 +121,7 @@ export function InspectorPanel({ page, events, folderPath }: Props) {
           disabled={exporting}
           className="w-full"
         >
-          {exporting ? "Đang export..." : "Lưu thay đổi & Xuất file"}
+          {exporting ? "Đang export..." : "Xuất file"}
         </Button>
       </footer>
     </aside>
