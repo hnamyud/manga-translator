@@ -18,6 +18,8 @@ export function InspectorPanel({ page, events, folderPath }: Props) {
   const [format, setFormat] = useState<ExportFormat>("CBZ");
   const [exporting, setExporting] = useState(false);
 
+  const MAX_ROWS = 12;
+
   const bubbles = page?.bubbles ?? [];
   const showEditor = page != null && bubbles.length > 0;
 
@@ -67,7 +69,7 @@ export function InspectorPanel({ page, events, folderPath }: Props) {
                 key={bubble.id}
                 className="flex border-b border-border transition-colors hover:bg-muted/50"
               >
-                <div className="w-1/2 border-r border-border bg-card p-3 font-mono text-xs leading-relaxed text-muted-foreground select-none">
+                <div className="w-1/2 border-r border-border bg-muted p-3 font-mono text-xs leading-relaxed text-muted-foreground select-none">
                   {bubble.text_jp}
                 </div>
                 <div className="w-1/2 p-3">
@@ -75,7 +77,16 @@ export function InspectorPanel({ page, events, folderPath }: Props) {
                     aria-label={`Bản dịch cho bubble ${bubble.id}`}
                     value={edits[bubble.id] ?? bubble.text_vi}
                     onChange={(event) => handleEdit(bubble.id, event.target.value)}
-                    rows={Math.max(1, Math.ceil((edits[bubble.id] ?? bubble.text_vi).length / 24))}
+                    rows={Math.min(
+                      MAX_ROWS,
+                      Math.max(
+                        1,
+                        (edits[bubble.id] ?? bubble.text_vi).split("\n").reduce(
+                          (sum, line) => sum + Math.max(1, Math.ceil(line.length / 24)),
+                          0,
+                        ),
+                      ),
+                    )}
                     className="w-full resize-none border-none bg-transparent p-0 font-mono text-xs leading-relaxed text-foreground focus:outline-none"
                   />
                 </div>
