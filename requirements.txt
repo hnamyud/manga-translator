@@ -8,6 +8,7 @@ imagehash
 python-dotenv
 requests
 fastapi
+httpx<0.28
 uvicorn[standard]
 pydantic>=2.0
 pytest
