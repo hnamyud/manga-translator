@@ -42,6 +42,23 @@ export function TranslationWorkspace() {
     }
   }
 
+  async function handlePickFolder() {
+    if (typeof window === "undefined") return;
+    try {
+      const mod = await import("@tauri-apps/plugin-dialog");
+      const selected = await mod.open({
+        directory: true,
+        multiple: false,
+        title: "Chọn thư mục manga",
+      });
+      if (typeof selected === "string") {
+        setFolderPath(selected);
+      }
+    } catch (exc) {
+      toast.error(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
   return (
     <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
       <Card>
@@ -49,12 +66,17 @@ export function TranslationWorkspace() {
           <CardTitle>Cấu hình dịch</CardTitle>
         </CardHeader>
         <CardContent className="space-y-4">
-          <Input
-            value={folderPath}
-            onChange={(event) => setFolderPath(event.target.value)}
-            placeholder="D:\\Manga\\OnePiece\\Chapter001"
-            aria-label="Thư mục manga"
-          />
+          <div className="flex gap-2">
+            <Input
+              value={folderPath}
+              onChange={(event) => setFolderPath(event.target.value)}
+              placeholder="D:\\Manga\\OnePiece\\Chapter001"
+              aria-label="Thư mục manga"
+            />
+            <Button type="button" variant="outline" onClick={handlePickFolder}>
+              Chọn
+            </Button>
+          </div>
 
           <Select value={provider} onValueChange={(value) => setProvider(value as Provider)}>
             <SelectTrigger aria-label="Provider">
