@@ -20,11 +20,15 @@ const EMPTY_SETTINGS: Settings = {
 
 export function SettingsView() {
   const [settings, setSettings] = useState<Settings>(EMPTY_SETTINGS);
+  const [original, setOriginal] = useState<Settings>(EMPTY_SETTINGS);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     getSettings()
-      .then(setSettings)
+      .then((s) => {
+        setSettings(s);
+        setOriginal(s);
+      })
       .catch((exc) => toast.error(exc instanceof Error ? exc.message : String(exc)));
   }, []);
 
@@ -44,9 +48,10 @@ export function SettingsView() {
   async function handleSave() {
     setSaving(true);
     try {
-      const saved = await saveSettings(settings);
-      setSettings(saved);
-      toast.success("Đã lưu cài đặt");
+const saved = await saveSettings(settings);
+    setSettings(saved);
+    setOriginal(saved);
+    toast.success("Đã lưu cài đặt");
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -182,11 +187,11 @@ export function SettingsView() {
               <Input
                 type="number"
                 aria-label="IOPaint port"
-                value={settings.iopaint_port}
+                value={String(settings.iopaint_port)}
                 onChange={(event) =>
                   setSettings((current) => ({
                     ...current,
-                    iopaint_port: Number(event.target.value || 8081),
+                    iopaint_port: Math.max(1, Math.min(65535, Number(event.target.value) || 8081)),
                   }))
                 }
               />
@@ -203,7 +208,7 @@ export function SettingsView() {
           </Section>
 
           <div className="flex justify-end gap-4 border-t border-border pt-8">
-            <Button type="button" variant="outline" onClick={() => setSettings(EMPTY_SETTINGS)} disabled={saving}>
+            <Button type="button" variant="outline" onClick={() => setSettings(original)} disabled={saving}>
               DISCARD
             </Button>
             <Button type="button" variant="default" onClick={handleSave} disabled={saving}>
