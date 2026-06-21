@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { toast } from "sonner";
 import { CheckCircle, Image as ImageIcon, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
