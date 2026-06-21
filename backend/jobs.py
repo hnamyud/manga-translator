@@ -9,7 +9,7 @@ from queue import Queue
 
 import cv2
 
-from backend.schemas import JobEvent
+from backend.schemas import BubbleTranslation, JobEvent
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
@@ -49,6 +49,10 @@ def export_archive(folder_path: str, fmt: str) -> Path:
 
     with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for img in sorted(out_dir.iterdir()):
+            if not img.is_file():
+                continue
+            if img.name.startswith("."):
+                continue
             if img.suffix.lower() in IMAGE_EXTS:
                 zf.write(img, img.name)
 
@@ -95,6 +99,8 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
         manga_name = Path(folder_path).name
         out_dir = get_output_dir() / manga_name
         out_dir.mkdir(parents=True, exist_ok=True)
+        original_copy_dir = out_dir / ".original"
+        original_copy_dir.mkdir(parents=True, exist_ok=True)
 
         total = len(images)
         job.events.put(JobEvent(type="started", job_id=job.job_id, total=total, message="Bắt đầu dịch"))
@@ -106,7 +112,9 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
 
             page_num = idx + 1
             base_progress = idx / total
-            job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=page_num, total=total, message=f"Trang {page_num}: {img_path.name}", progress=base_progress))
+            source_image_path = original_copy_dir / img_path.name
+            shutil.copy2(img_path, source_image_path)
+            job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=page_num, total=total, message=f"Trang {page_num}: {img_path.name}", progress=base_progress, page_name=img_path.name, source_image_path=str(source_image_path)))
 
             job.events.put(JobEvent(type="ocr_started", job_id=job.job_id, page=page_num, total=total, message="OCR ...", progress=base_progress))
             bubbles = extract_text(img_path)
@@ -115,7 +123,7 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
             if not bubbles:
                 out_path = out_dir / img_path.name
                 shutil.copy2(img_path, out_path)
-                job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=page_num, total=total, message="Không có text, giữ nguyên ảnh gốc", image_path=str(out_path), progress=page_num / total))
+                job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=page_num, total=total, message="Không có text, giữ nguyên ảnh gốc", image_path=str(out_path), progress=page_num / total, page_name=img_path.name, source_image_path=str(source_image_path), bubbles=[]))
                 continue
 
             job.events.put(JobEvent(type="inpaint_started", job_id=job.job_id, page=page_num, total=total, message="Xóa text gốc ...", progress=base_progress + 0.25 / total))
@@ -131,7 +139,11 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
 
             out_path = out_dir / img_path.name
             cv2.imwrite(str(out_path), final)
-            job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=page_num, total=total, message=f"Lưu: {out_path.name}", image_path=str(out_path), progress=page_num / total))
+            page_bubbles = [
+                BubbleTranslation(id=b.id, text_jp=b.text_jp, text_vi=translations.get(b.id, ""))
+                for b in bubbles
+            ]
+            job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=page_num, total=total, message=f"Lưu: {out_path.name}", image_path=str(out_path), progress=page_num / total, page_name=img_path.name, source_image_path=str(source_image_path), bubbles=page_bubbles))
 
         job.events.put(JobEvent(type="completed", job_id=job.job_id, total=total, message=f"Hoàn tất: {total}/{total} trang", progress=1.0))
     except Exception as exc:

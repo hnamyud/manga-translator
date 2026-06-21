@@ -40,6 +40,25 @@ class JobEvent(BaseModel):
     image_path: str | None = None
     error: str | None = None
     progress: float = Field(default=0.0, ge=0.0, le=1.0)
+    page_name: str | None = None
+    source_image_path: str | None = None
+    bubbles: list["BubbleTranslation"] | None = None
+
+
+class BubbleTranslation(BaseModel):
+    id: int
+    text_jp: str
+    text_vi: str
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, BubbleTranslation):
+            return self.model_dump() == other.model_dump()
+        if isinstance(other, dict):
+            return self.model_dump() == other
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(tuple(self.model_dump().items()))
 
 
 class ExportRequest(BaseModel):
