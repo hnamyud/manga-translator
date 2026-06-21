@@ -9,6 +9,23 @@ export type Settings = {
   default_style: Style;
 };
 
+export type BubbleTranslation = {
+  id: number;
+  text_jp: string;
+  text_vi: string;
+};
+
+export type PageResult = {
+  page: number;
+  name: string;
+  source_image_path?: string | null;
+  image_path?: string | null;
+  bubbles: BubbleTranslation[];
+  status: "pending" | "running" | "done" | "failed";
+};
+
+export type Stage = "ocr" | "inpaint" | "translate" | "render" | "idle";
+
 export type JobEvent = {
   type: string;
   job_id: string;
@@ -17,6 +34,10 @@ export type JobEvent = {
   message: string;
   image_path?: string | null;
   progress: number;
+  page_name?: string | null;
+  source_image_path?: string | null;
+  bubbles?: BubbleTranslation[] | null;
+  error?: string | null;
 };
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
