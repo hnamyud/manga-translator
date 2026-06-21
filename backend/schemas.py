@@ -34,6 +34,7 @@ class JobEvent(BaseModel):
     total: int | None = None
     message: str = ""
     image_path: str | None = None
+    error: str | None = None
     progress: float = Field(default=0.0, ge=0.0, le=1.0)
 
 

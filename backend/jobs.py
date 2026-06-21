@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import shutil
-import time
 import uuid
 import zipfile
 from dataclasses import dataclass, field
@@ -127,11 +126,9 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
             cv2.imwrite(str(out_path), final)
             job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=page_num, total=total, message=f"Lưu: {out_path.name}", image_path=str(out_path), progress=page_num / total))
 
-            time.sleep(0.1)
-
         job.events.put(JobEvent(type="completed", job_id=job.job_id, total=total, message=f"Hoàn tất: {total}/{total} trang", progress=1.0))
     except Exception as exc:
         job.error = str(exc)
-        job.events.put(JobEvent(type="failed", job_id=job.job_id, message=str(exc), progress=0.0))
+        job.events.put(JobEvent(type="failed", job_id=job.job_id, message=str(exc), error=str(exc), progress=0.0))
     finally:
         job.done = True

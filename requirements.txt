@@ -7,4 +7,5 @@ opencv-python-headless
 imagehash
 python-dotenv
 requests
+pydantic>=2.0
 pytest
