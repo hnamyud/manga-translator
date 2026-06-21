@@ -19,6 +19,7 @@ export function useTranslationJob() {
   const [error, setError] = useState<string | null>(null);
 
   async function start(input: { folder_path: string; provider: Provider; style: Style }) {
+    setJobId(null);
     setEvents([]);
     setImages([]);
     setProgress(0);
@@ -36,7 +37,12 @@ export function useTranslationJob() {
 
   async function cancel() {
     if (!jobId) return;
-    await cancelJob(jobId);
+    try {
+      await cancelJob(jobId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+      setRunning(false);
+    }
   }
 
   useEffect(() => {
@@ -49,7 +55,8 @@ export function useTranslationJob() {
         setProgress(event.progress);
 
         if (event.image_path) {
-          setImages((current) => [...current, event.image_path as string]);
+          const path = event.image_path;
+          setImages((current) => [...current, path]);
         }
 
         if (event.type === "completed" || event.type === "cancelled" || event.type === "failed") {
@@ -60,8 +67,8 @@ export function useTranslationJob() {
           setError(event.message);
         }
       },
-      () => {
-        setError("Mất kết nối WebSocket progress");
+      (error) => {
+        setError(error instanceof Error ? error.message : String(error));
         setRunning(false);
       },
     );
