@@ -10,7 +10,8 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from backend.jobs import OUTPUT_DIR, JobManager, export_archive
+from backend.jobs import JobManager, export_archive
+from backend.jobs import get_output_dir
 from backend.jobs import run_translation_job as run_job
 from backend.schemas import (
     ExportRequest,
@@ -25,7 +26,7 @@ from pipeline.translate import STYLE_PROMPTS
 
 logger = logging.getLogger(__name__)
 
-_OUTPUT_ROOT = OUTPUT_DIR.resolve()
+_OUTPUT_ROOT = get_output_dir().resolve()
 
 
 def _safe_path(path_str: str) -> Path:

@@ -12,8 +12,15 @@ import cv2
 from backend.schemas import JobEvent
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT_DIR = ROOT / "output"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
+
+
+def get_output_dir() -> Path:
+    from pipeline.config import get_data_dir
+
+    output_dir = get_data_dir() / "output"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    return output_dir
 
 
 def scan_images(folder: str) -> list[Path]:
@@ -31,14 +38,14 @@ def scan_images(folder: str) -> list[Path]:
 
 
 def export_archive(folder_path: str, fmt: str) -> Path:
+    output_dir = get_output_dir()
     manga_name = Path(folder_path).name
-    out_dir = OUTPUT_DIR / manga_name
+    out_dir = output_dir / manga_name
     if not out_dir.is_dir() or not any(out_dir.iterdir()):
         raise ValueError("Chưa có kết quả dịch. Hãy dịch trước khi export.")
 
     ext = ".cbz" if fmt.upper() == "CBZ" else ".zip"
-    archive_path = OUTPUT_DIR / f"{manga_name}{ext}"
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    archive_path = output_dir / f"{manga_name}{ext}"
 
     with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for img in sorted(out_dir.iterdir()):
@@ -86,7 +93,7 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
     try:
         images = scan_images(folder_path)
         manga_name = Path(folder_path).name
-        out_dir = OUTPUT_DIR / manga_name
+        out_dir = get_output_dir() / manga_name
         out_dir.mkdir(parents=True, exist_ok=True)
 
         total = len(images)

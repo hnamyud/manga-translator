@@ -27,7 +27,7 @@ def test_export_archive_creates_cbz_from_output(tmp_path: Path, monkeypatch):
     (chapter_dir / "001.png").write_bytes(b"page")
     (chapter_dir / "notes.txt").write_text("skip", encoding="utf-8")
 
-    monkeypatch.setattr("backend.jobs.OUTPUT_DIR", output_root)
+    monkeypatch.setattr("backend.jobs.get_output_dir", lambda: output_root)
 
     archive = export_archive(str(tmp_path / "chapter"), "CBZ")
 

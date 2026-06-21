@@ -63,13 +63,23 @@ STYLE_PROMPTS: dict[str, str] = {
 # Cache (SQLite)
 # ──────────────────────────────────────────────
 
-_CACHE_DIR = Path(__file__).resolve().parent.parent / "cache"
-_CACHE_DB = _CACHE_DIR / "translations.db"
+
+def _cache_dir() -> Path:
+    from pipeline.config import get_data_dir
+
+    path = get_data_dir() / "cache"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _cache_db() -> Path:
+    return _cache_dir() / "translations.db"
 
 
 def _get_db() -> sqlite3.Connection:
-    _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_CACHE_DB))
+    db_path = _cache_db()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
     conn.execute(
         "CREATE TABLE IF NOT EXISTS cache "
         "(key TEXT PRIMARY KEY, result TEXT)"
