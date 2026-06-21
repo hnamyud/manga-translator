@@ -84,6 +84,11 @@ def start_iopaint(preferred_port: int | None = None) -> int:
     if _iopaint_process is not None and _iopaint_process.poll() is None:
         return _iopaint_port  # already running
 
+    if getattr(sys, "frozen", False):
+        logger.info("Running frozen (PyInstaller); skipping IOPaint subprocess "
+                    "— inpaint will fall back to cv2.rectangle fill.")
+        return None
+
     port = preferred_port or int(os.getenv("IOPAINT_PORT", "8081"))
     port = _find_free_port(port)
 
