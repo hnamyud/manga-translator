@@ -1,20 +1,22 @@
 # Manga Translator
 
-Python app for translating manga pages from a local image folder. The pipeline is:
+Desktop app + Python pipeline for translating manga pages from JP to VI.
 
-1. Detect and OCR manga text.
-2. Remove original text with IOPaint/LaMa when available.
-3. Translate Japanese to Vietnamese with Claude.
-4. Render Vietnamese text back onto the page.
-5. Export translated pages as ZIP or CBZ.
+Pipeline: OCR (manga-ocr) → inpaint (IOPaint/LaMa) → translate (Claude/Gemini/OpenAI) → render Vietnamese text → ZIP/CBZ export.
+
+UI: Tauri 2 desktop shell hosting a Next.js + shadcn frontend. FastAPI backend serves the pipeline over HTTP and WebSocket.
 
 ## Requirements
 
-- Windows with Python 3.11.
-- Internet for first model downloads and Claude API calls.
-- `ANTHROPIC_API_KEY` from Anthropic.
+- Windows (primary target) with Python 3.11.
+- Rust toolchain (cargo) for Tauri.
+- Node.js 20+ for the frontend.
+- Internet for first model downloads and Claude/Gemini/OpenAI API calls.
+- API key from at least one LLM provider.
 
 ## Setup
+
+### Python
 
 Use `.venv` for all dependencies:
 
@@ -32,67 +34,109 @@ If your Python distribution creates a POSIX-style venv layout on Windows, run pi
 .\.venv\bin\python.exe -m pip install -r requirements.txt
 ```
 
-Create `.env` from the sample:
+### Frontend
 
 ```powershell
-Copy-Item .env.example .env
+cd frontend
+npm install
 ```
 
-Then edit `.env`:
+## Run (dev mode)
 
-```dotenv
-ANTHROPIC_API_KEY=sk-ant-...
-IOPAINT_PORT=8081
-```
+Three terminals.
 
-## Fonts
-
-For Vietnamese text rendering, place a Unicode font in:
-
-```text
-assets/fonts/NotoSans-Regular.ttf
-```
-
-or:
-
-```text
-assets/fonts/NotoSansCJK-Regular.ttf
-```
-
-If neither file exists, the app falls back to common Windows fonts such as Arial or Segoe UI.
-
-## Run
+### Terminal 1 — Backend
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+py -3.11 -m uvicorn backend.main:app --reload --port 8000
+```
+
+Swagger UI: `http://127.0.0.1:8000/docs`
+
+### Terminal 2 — Frontend (web)
+
+```powershell
+cd frontend
+npm run dev
+```
+
+Open `http://localhost:3000`.
+
+### Terminal 3 — Tauri desktop shell (optional)
+
+```powershell
+cd frontend
+npx @tauri-apps/cli dev
+```
+
+Tauri spawns the FastAPI sidecar binary automatically; the Python interpreter is not required at runtime for this path.
+
+## Run (legacy Gradio UI)
+
+The original Gradio interface still works as a fallback:
+
+```powershell
 python app.py
 ```
 
-For POSIX-style venv layout on Windows:
+Open `http://localhost:7860`.
+
+## Configuration
+
+The settings UI (Cài đặt tab) writes `config.json`. In dev mode this file lives at the project root; in Tauri builds it lives at:
+
+- Windows: `%APPDATA%\com.mangatranslator.app\config.json`
+- macOS: `~/Library/Application Support/com.mangatranslator.app/config.json`
+- Linux: `~/.local/share/com.mangatranslator.app/config.json`
+
+Translate cache (`translations.db`) and output images follow the same rule.
+
+## Build (release)
 
 ```powershell
-.\.venv\bin\python.exe app.py
+# Backend tests
+py -3.11 -m pytest tests/ -v
+
+# Frontend lint + build
+cd frontend
+npm run lint
+npm run build
+
+# Rebuild the FastAPI sidecar binary if Python deps changed
+cd ..
+py -3.11 -m PyInstaller --onefile --name manga-backend --paths . --collect-all manga_ocr --collect-all cv2 --collect-all PIL --collect-all pydantic --collect-all fastapi --hidden-import=uvicorn.logging --hidden-import=uvicorn.loops --hidden-import=uvicorn.loops.auto --hidden-import=uvicorn.protocols --hidden-import=uvicorn.protocols.http --hidden-import=uvicorn.protocols.http.auto --hidden-import=uvicorn.protocols.websockets --hidden-import=uvicorn.protocols.websockets.auto --hidden-import=uvicorn.lifespan --hidden-import=uvicorn.lifespan.on --collect-all backend --collect-all pipeline backend/run_server.py
+
+# Copy the sidecar binary into the Tauri bundle
+Copy-Item -Force dist\manga-backend.exe frontend\src-tauri\binaries\manga-backend-x86_64-pc-windows-msvc.exe
+
+# Tauri release build
+cd frontend
+npx @tauri-apps/cli build
 ```
 
-Open:
+Installer/artifact lands in `frontend/src-tauri/target/release/bundle/`.
 
-```text
-http://localhost:7860
+## Architecture
+
+```
+Tauri shell (Rust)
+  └── WebView → Next.js static export (frontend/out)
+       └── HTTP/WS → FastAPI sidecar (manga-backend.exe)
+            └── Pipeline: OCR → inpaint → translate → render
 ```
 
-## Usage
+The Python pipeline under `pipeline/` is the source of truth for AI logic. UI changes do not touch it. Adding a new LLM provider = one new function in `pipeline/translate.py`.
 
-1. Enter a folder path containing manga images.
-2. Choose a translation style.
-3. Click translate.
-4. Review the gallery and log.
-5. Export as CBZ or ZIP.
+## Tests
 
-Supported image extensions: `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.tiff`.
+```powershell
+py -3.11 -m pytest tests/ -v
+```
+
+15 tests cover backend service layer, FastAPI endpoints, configuration data-dir resolution, and pipeline helpers.
 
 ## Notes
 
-- The first `manga-ocr` run may download model weights and take several minutes.
-- IOPaint runs as a local subprocess. If the configured port is busy, the app tries the next free port.
-- If IOPaint is unavailable, the app uses a white-fill fallback for speech bubbles.
-- Translation results are cached in `cache/translations.db` by image perceptual hash and style.
+- First `manga-ocr` run may download model weights (~400 MB).
+- IOPaint subprocess is skipped in PyInstaller-bundled binaries (frozen `sys.executable`); inpaint falls back to cv2 rectangle fill. Bundle size stays manageable.
+- Frontend dev URL `http://localhost:3000` must match `NEXT_PUBLIC_API_URL` default or be overridden via env. For Tauri prod, set `NEXT_PUBLIC_API_URL` to the sidecar port before `npm run build`.
