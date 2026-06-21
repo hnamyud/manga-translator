@@ -74,7 +74,7 @@ def _wait_for_iopaint(port: int, timeout: int = 60) -> bool:
     return False
 
 
-def start_iopaint(preferred_port: int | None = None) -> int:
+def start_iopaint(preferred_port: int | None = None) -> int | None:
     """
     Start IOPaint as a background subprocess and return the port it's
     listening on.  If already running, return the existing port.
