@@ -1,0 +1,97 @@
+export type Provider = "anthropic" | "google" | "openai";
+export type Style = "scanlation" | "literal" | "casual" | "formal";
+export type ExportFormat = "ZIP" | "CBZ";
+
+export type Settings = {
+  providers: Record<string, Record<string, string>>;
+  iopaint_port: number;
+  default_provider: Provider;
+  default_style: Style;
+};
+
+export type JobEvent = {
+  type: string;
+  job_id: string;
+  page?: number | null;
+  total?: number | null;
+  message: string;
+  image_path?: string | null;
+  progress: number;
+};
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const WS_BASE = API_BASE.replace(/^http/, "ws");
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`API error ${res.status}: ${text}`);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+export async function getSettings(): Promise<Settings> {
+  return requestJson<Settings>("/api/settings");
+}
+
+export async function saveSettings(settings: Settings): Promise<Settings> {
+  return requestJson<Settings>("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  });
+}
+
+export async function startTranslateJob(input: {
+  folder_path: string;
+  provider: Provider;
+  style: Style;
+}): Promise<{ job_id: string }> {
+  return requestJson<{ job_id: string }>("/api/jobs/translate", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function cancelJob(jobId: string): Promise<{ cancelled: boolean }> {
+  return requestJson<{ cancelled: boolean }>(`/api/jobs/${jobId}/cancel`, {
+    method: "POST",
+  });
+}
+
+export async function exportArchive(input: {
+  folder_path: string;
+  format: ExportFormat;
+}): Promise<{ archive_path: string }> {
+  return requestJson<{ archive_path: string }>("/api/export", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function imageUrl(path: string): string {
+  return `${API_BASE}/api/files/image?path=${encodeURIComponent(path)}`;
+}
+
+export function downloadUrl(path: string): string {
+  return `${API_BASE}/api/files/download?path=${encodeURIComponent(path)}`;
+}
+
+export function subscribeProgress(
+  jobId: string,
+  onUpdate: (event: JobEvent) => void,
+  onError: (error: Event) => void,
+): () => void {
+  const ws = new WebSocket(`${WS_BASE}/ws/progress/${jobId}`);
+  ws.onmessage = (event) => onUpdate(JSON.parse(event.data) as JobEvent);
+  ws.onerror = onError;
+  return () => ws.close();
+}
