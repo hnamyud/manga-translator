@@ -7,6 +7,20 @@ from backend.jobs import scan_images, export_archive
 from pipeline.ocr import BubbleBox
 
 
+class EventList:
+    def __init__(self) -> None:
+        self.items: list = []
+
+    def put(self, event) -> None:
+        self.items.append(event)
+
+    def empty(self) -> bool:
+        return not self.items
+
+    def get(self):
+        return self.items.pop(0) if self.items else None
+
+
 def test_scan_images_returns_supported_files_sorted(tmp_path: Path):
     (tmp_path / "002.png").write_bytes(b"x")
     (tmp_path / "001.jpg").write_bytes(b"x")
@@ -74,22 +88,13 @@ def test_run_translation_job_emits_bubbles_and_source_path(tmp_path, monkeypatch
     monkeypatch.setattr("pipeline.translate.translate_page", lambda *a, **kw: translations)
     monkeypatch.setattr("pipeline.render.render_text", lambda img, t, b: np.zeros((100, 100, 3), dtype=np.uint8))
 
-    from queue import Queue
-
-    class FakeJob:
-        job_id = "job-x"
-        cancelled = False
-        done = False
-        error = None
-
-    fake = FakeJob()
-    fake.events = Queue()
-    captured = []
-    fake.events.put = lambda event: captured.append(event)  # type: ignore[assignment]
+    fake = type("J", (), {"job_id": "x", "cancelled": False, "done": False, "error": None})()
+    fake.events = EventList()
 
     from backend.jobs import run_translation_job
     run_translation_job(fake, str(src.parent), "scanlation", "anthropic")
 
+    captured = fake.events.items
     page_done = next(e for e in captured if e.type == "page_done")
     assert page_done.image_path is not None
     assert page_done.source_image_path is not None
@@ -113,15 +118,14 @@ def test_run_translation_job_page_done_includes_page_name(tmp_path, monkeypatch)
     monkeypatch.setattr("pipeline.ocr.extract_text", lambda p: [])
     monkeypatch.setattr("pipeline.translate.translate_page", lambda *a, **kw: {})
 
-    from queue import Queue
-
     fake = type("J", (), {"job_id": "x", "cancelled": False, "done": False, "error": None})()
-    fake.events = Queue()
-    captured = []
-    fake.events.put = lambda event: captured.append(event)  # type: ignore[assignment]
+    fake.events = EventList()
 
     from backend.jobs import run_translation_job
     run_translation_job(fake, str(src.parent), "scanlation", "anthropic")
 
+    captured = fake.events.items
     page_done = next(e for e in captured if e.type == "page_done")
     assert page_done.page_name == "page_42.png"
+    assert page_done.bubbles == []
+    assert page_done.source_image_path is None

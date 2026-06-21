@@ -32,6 +32,8 @@ class TranslateJobResponse(BaseModel):
 
 
 class BubbleTranslation(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     id: int
     text_jp: str
     text_vi: str

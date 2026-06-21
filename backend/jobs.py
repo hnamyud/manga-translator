@@ -112,9 +112,6 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
 
             page_num = idx + 1
             base_progress = idx / total
-            source_image_path = original_copy_dir / img_path.name
-            shutil.copy2(img_path, source_image_path)
-            job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=page_num, total=total, message=f"Trang {page_num}: {img_path.name}", progress=base_progress, page_name=img_path.name, source_image_path=str(source_image_path)))
 
             job.events.put(JobEvent(type="ocr_started", job_id=job.job_id, page=page_num, total=total, message="OCR ...", progress=base_progress))
             bubbles = extract_text(img_path)
@@ -123,8 +120,13 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
             if not bubbles:
                 out_path = out_dir / img_path.name
                 shutil.copy2(img_path, out_path)
-                job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=page_num, total=total, message="Không có text, giữ nguyên ảnh gốc", image_path=str(out_path), progress=page_num / total, page_name=img_path.name, source_image_path=str(source_image_path), bubbles=[]))
+                job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=page_num, total=total, message=f"Trang {page_num}: {img_path.name}", progress=base_progress, page_name=img_path.name, source_image_path=None))
+                job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=page_num, total=total, message="Không có text, giữ nguyên ảnh gốc", image_path=str(out_path), progress=page_num / total, page_name=img_path.name, source_image_path=None, bubbles=[]))
                 continue
+
+            source_image_path = original_copy_dir / img_path.name
+            shutil.copy2(img_path, source_image_path)
+            job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=page_num, total=total, message=f"Trang {page_num}: {img_path.name}", progress=base_progress, page_name=img_path.name, source_image_path=str(source_image_path)))
 
             job.events.put(JobEvent(type="inpaint_started", job_id=job.job_id, page=page_num, total=total, message="Xóa text gốc ...", progress=base_progress + 0.25 / total))
             inpainted = remove_text(img_path, bubbles)
