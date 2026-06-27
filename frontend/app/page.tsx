@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
+import { Button } from "@/components/ui/button";
 import { AppShell } from "@/components/app-shell";
 import { WorkspaceSidebar } from "@/components/workspace-sidebar";
 import { CompareCanvas } from "@/components/compare-canvas";
@@ -31,6 +32,7 @@ type WorkspaceViewProps = {
   latestMessage: string | undefined;
   events: ReturnType<typeof useTranslationJob>["events"];
   backendReady: ReturnType<typeof useTranslationJob>["backendReady"];
+  onRetryBackendHealthCheck: ReturnType<typeof useTranslationJob>["retryBackendHealthCheck"];
   editsByPage: ReturnType<typeof useTranslationJob>["editsByPage"];
   onEditBubble: ReturnType<typeof useTranslationJob>["setBubbleEdit"];
 };
@@ -39,7 +41,7 @@ function renderView(view: View, workspaceProps: WorkspaceViewProps) {
   if (view === "settings") return <SettingsView />;
   if (view === "workspace") {
     return workspaceProps.backendReady === false ? (
-      <BackendWaitingView />
+      <BackendWaitingView onRetry={workspaceProps.onRetryBackendHealthCheck} />
     ) : (
       <WorkspaceView {...workspaceProps} />
     );
@@ -131,6 +133,7 @@ export default function Home() {
     latestMessage,
     events: job.events,
     backendReady: job.backendReady,
+    onRetryBackendHealthCheck: job.retryBackendHealthCheck,
     editsByPage: job.editsByPage,
     onEditBubble: job.setBubbleEdit,
   };
@@ -143,11 +146,14 @@ export default function Home() {
   );
 }
 
-function BackendWaitingView() {
+function BackendWaitingView({ onRetry }: { onRetry: () => void }) {
   return (
     <div className="flex h-full flex-1 items-center justify-center bg-background text-foreground">
       <div className="rounded-lg border border-border bg-card/60 px-6 py-4 text-center shadow-sm">
         <p className="text-sm text-muted-foreground">Đang chờ backend khởi động…</p>
+        <Button type="button" variant="outline" className="mt-4" onClick={onRetry}>
+          Thử lại
+        </Button>
       </div>
     </div>
   );

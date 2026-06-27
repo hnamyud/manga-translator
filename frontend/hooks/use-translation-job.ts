@@ -34,6 +34,7 @@ export function useTranslationJob() {
   const [selectedPageIndex, setSelectedPageIndex] = useState<number | null>(null);
   const [stage, setStage] = useState<Stage>("idle");
   const [backendReady, setBackendReady] = useState<boolean | null>(null);
+  const [backendHealthCheckAttempt, setBackendHealthCheckAttempt] = useState(0);
   const startControllerRef = useRef<AbortController | null>(null);
   const cancelControllerRef = useRef<AbortController | null>(null);
   const cancelRequestedRef = useRef(false);
@@ -99,6 +100,7 @@ export function useTranslationJob() {
     cancelControllerRef.current = controller;
     try {
       await cancelJob(jobId, controller.signal);
+      setRunning(false);
     } catch (exc) {
       if (controller.signal.aborted) return;
       cancelRequestedRef.current = false;
@@ -108,6 +110,11 @@ export function useTranslationJob() {
         cancelControllerRef.current = null;
       }
     }
+  }
+
+  function retryBackendHealthCheck() {
+    setBackendReady(null);
+    setBackendHealthCheckAttempt((current) => current + 1);
   }
 
   useEffect(() => {
@@ -145,7 +152,7 @@ export function useTranslationJob() {
       cancelled = true;
       controller?.abort();
     };
-  }, []);
+  }, [backendHealthCheckAttempt]);
 
   useEffect(() => {
     if (!jobId) return;
@@ -327,5 +334,6 @@ export function useTranslationJob() {
     selectPage,
     setBubbleEdit,
     clearEdits,
+    retryBackendHealthCheck,
   };
 }
