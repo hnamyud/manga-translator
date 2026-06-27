@@ -1,27 +1,87 @@
+use std::sync::Mutex;
+
+use tauri::Manager;
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+use tauri_plugin_shell::ShellExt;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  tauri::Builder::default()
+  let app = tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_shell::init())
     .setup(|app| {
-      use tauri::Manager;
-      use tauri_plugin_shell::ShellExt;
-      if cfg!(debug_assertions) {
-        app.handle().plugin(
-          tauri_plugin_log::Builder::default()
-            .level(log::LevelFilter::Info)
-            .build(),
-        )?;
-      }
       let data_dir = app.path().app_data_dir()?;
       std::fs::create_dir_all(&data_dir)?;
+      app.handle().plugin(
+        tauri_plugin_log::Builder::new()
+          .targets([tauri_plugin_log::Target::new(
+            tauri_plugin_log::TargetKind::Folder {
+              path: data_dir.clone(),
+              file_name: Some("app".to_string()),
+            },
+          )])
+          .level(log::LevelFilter::Info)
+          .build(),
+      )?;
       let sidecar = app
         .shell()
         .sidecar("manga-backend")?
-        .env("MANGA_TRANSLATOR_DATA_DIR", data_dir.to_string_lossy().to_string());
-      let (_rx, _child) = sidecar.spawn()?;
+        .env(
+          "MANGA_TRANSLATOR_DATA_DIR",
+          data_dir.to_string_lossy().to_string(),
+        );
+      let (mut rx, child) = sidecar.spawn()?;
+      app
+        .handle()
+        .manage(Mutex::<Option<CommandChild>>::new(Some(child)));
+      tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.recv().await {
+          match event {
+            CommandEvent::Stdout(line) => {
+              log::info!("sidecar stdout: {}", String::from_utf8_lossy(&line).trim_end());
+            }
+            CommandEvent::Stderr(line) => {
+              log::error!("sidecar stderr: {}", String::from_utf8_lossy(&line).trim_end());
+            }
+            CommandEvent::Error(msg) => {
+              log::error!("sidecar error: {msg}");
+            }
+            CommandEvent::Terminated(payload) => {
+              log::info!(
+                "sidecar terminated: code={:?} signal={:?}",
+                payload.code,
+                payload.signal
+              );
+            }
+            _ => log::warn!("sidecar: unhandled command event"),
+          }
+        }
+      });
       Ok(())
     })
-    .run(tauri::generate_context!())
-    .expect("error while running tauri application");
+    .build(tauri::generate_context!());
+
+  let app = match app {
+    Ok(app) => app,
+    Err(e) => {
+      log::error!("failed to build tauri application: {e}");
+      std::process::exit(1);
+    }
+  };
+
+  app.run(|app_handle, event| match event {
+    tauri::RunEvent::Exit => kill_sidecar(app_handle),
+    tauri::RunEvent::ExitRequested { .. } => kill_sidecar(app_handle),
+    _ => {},
+  });
+}
+
+fn kill_sidecar(app_handle: &tauri::AppHandle) {
+  if let Some(state) = app_handle.try_state::<Mutex<Option<CommandChild>>>() {
+    if let Some(child) = state.lock().unwrap().take() {
+      if let Err(e) = child.kill() {
+        log::error!("failed to kill sidecar: {e}");
+      }
+    }
+  }
 }
