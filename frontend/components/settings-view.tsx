@@ -22,13 +22,14 @@ export function SettingsView() {
   const [settings, setSettings] = useState<Settings>(EMPTY_SETTINGS);
   const [original, setOriginal] = useState<Settings>(EMPTY_SETTINGS);
   const [saving, setSaving] = useState(false);
-  const selectedProvider = settings.default_provider;
+  const [editingProvider, setEditingProvider] = useState<Provider>(EMPTY_SETTINGS.default_provider);
 
   useEffect(() => {
     getSettings()
       .then((s) => {
         setSettings(s);
         setOriginal(s);
+        setEditingProvider(s.default_provider);
       })
       .catch((exc) => toast.error(exc instanceof Error ? exc.message : String(exc)));
   }, []);
@@ -49,10 +50,10 @@ export function SettingsView() {
   async function handleSave() {
     setSaving(true);
     try {
-const saved = await saveSettings(settings);
-    setSettings(saved);
-    setOriginal(saved);
-    toast.success("Đã lưu cài đặt");
+      const saved = await saveSettings(settings);
+      setSettings(saved);
+      setOriginal(saved);
+      toast.success("Đã lưu cài đặt");
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -109,7 +110,20 @@ const saved = await saveSettings(settings);
                 </select>
               </Field>
 
-              {selectedProvider === "anthropic" ? (
+              <Field label="Provider Config">
+                <select
+                  aria-label="Provider Config"
+                  value={editingProvider}
+                  onChange={(event) => setEditingProvider(event.target.value as Provider)}
+                  className="rounded border border-border bg-background px-3 py-2 text-sm text-foreground"
+                >
+                  <option value="anthropic">Anthropic</option>
+                  <option value="google">Google</option>
+                  <option value="openai">OpenAI / Compatible</option>
+                </select>
+              </Field>
+
+              {editingProvider === "anthropic" ? (
                 <div className="md:col-span-2">
                   <Field label="Anthropic API Key">
                     <Input
@@ -130,7 +144,7 @@ const saved = await saveSettings(settings);
                 </div>
               ) : null}
 
-              {selectedProvider === "google" ? (
+              {editingProvider === "google" ? (
                 <div className="md:col-span-2">
                   <Field label="Google API Key">
                     <Input
@@ -151,7 +165,7 @@ const saved = await saveSettings(settings);
                 </div>
               ) : null}
 
-              {selectedProvider === "openai" ? (
+              {editingProvider === "openai" ? (
                 <div className="md:col-span-2">
                   <Field label="OpenAI / Compatible API Key">
                     <Input
@@ -215,7 +229,15 @@ const saved = await saveSettings(settings);
           </Section>
 
           <div className="flex justify-end gap-4 border-t border-border pt-8">
-            <Button type="button" variant="outline" onClick={() => setSettings(original)} disabled={saving}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setSettings(original);
+                setEditingProvider(original.default_provider);
+              }}
+              disabled={saving}
+            >
               DISCARD
             </Button>
             <Button type="button" variant="default" onClick={handleSave} disabled={saving}>
