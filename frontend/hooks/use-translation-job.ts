@@ -36,6 +36,7 @@ export function useTranslationJob() {
   const [backendReady, setBackendReady] = useState<boolean | null>(null);
   const startControllerRef = useRef<AbortController | null>(null);
   const cancelControllerRef = useRef<AbortController | null>(null);
+  const cancelRequestedRef = useRef(false);
 
   const selectedPage = useMemo<PageResult | undefined>(() => {
     if (selectedPageIndex == null) return undefined;
@@ -48,6 +49,7 @@ export function useTranslationJob() {
 
   async function start(input: { folder_path: string; provider: Provider; style: Style }) {
     startControllerRef.current?.abort();
+    cancelRequestedRef.current = false;
     setJobId(null);
     setEvents([]);
     setImages([]);
@@ -77,6 +79,7 @@ export function useTranslationJob() {
 
   async function cancel() {
     if (!jobId) return;
+    cancelRequestedRef.current = true;
     cancelControllerRef.current?.abort();
     const controller = new AbortController();
     cancelControllerRef.current = controller;
@@ -84,8 +87,8 @@ export function useTranslationJob() {
       await cancelJob(jobId, controller.signal);
     } catch (exc) {
       if (controller.signal.aborted) return;
+      cancelRequestedRef.current = false;
       setError(exc instanceof Error ? exc.message : String(exc));
-      setRunning(false);
     } finally {
       if (cancelControllerRef.current === controller) {
         cancelControllerRef.current = null;
@@ -138,7 +141,7 @@ export function useTranslationJob() {
     let attempts = 0;
     let closedByCleanup = false;
 
-    const isJobActive = () => !cancelled && running;
+    const isJobActive = () => !cancelled && running && !cancelRequestedRef.current;
 
     const connect = () => {
       if (!isJobActive()) return () => {};
@@ -230,6 +233,7 @@ export function useTranslationJob() {
           }
 
           if (event.type === "completed" || event.type === "cancelled" || event.type === "failed") {
+            cancelRequestedRef.current = false;
             setRunning(false);
           }
 
