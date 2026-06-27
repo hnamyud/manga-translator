@@ -259,7 +259,13 @@ export function useTranslationJob() {
           }
         },
         () => {
-          if (closedByCleanup || !isJobActive() || attempts >= WS_RETRY_DELAYS.length) {
+          if (closedByCleanup || !isJobActive()) {
+            return;
+          }
+
+          if (attempts >= WS_RETRY_DELAYS.length) {
+            setError("Mất kết nối tới backend");
+            setRunning(false);
             return;
           }
 
