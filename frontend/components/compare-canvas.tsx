@@ -90,14 +90,14 @@ export function CompareCanvas({ page }: Props) {
           appearance: none;
           width: 4px;
           height: 100%;
-          background: #e4e3db;
+          background: var(--foreground);
           cursor: col-resize;
           border-radius: 2px;
         }
         .compare-canvas-slider::-moz-range-thumb {
           width: 4px;
           height: 100%;
-          background: #e4e3db;
+          background: var(--foreground);
           cursor: col-resize;
           border: none;
           border-radius: 2px;

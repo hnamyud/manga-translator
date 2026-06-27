@@ -71,16 +71,6 @@ npx @tauri-apps/cli dev
 
 Tauri spawns the FastAPI sidecar binary automatically; the Python interpreter is not required at runtime for this path.
 
-## Run (legacy Gradio UI)
-
-The original Gradio interface still works as a fallback:
-
-```powershell
-python app.py
-```
-
-Open `http://localhost:7860`.
-
 ## Configuration
 
 The settings UI (Cài đặt tab) writes `config.json`. In dev mode this file lives at the project root; in Tauri builds it lives at:
