@@ -31,6 +31,7 @@ pub fn run() {
           data_dir.to_string_lossy().to_string(),
         );
       let (mut rx, child) = sidecar.spawn()?;
+      let app_handle = app.handle().clone();
       app
         .handle()
         .manage(Mutex::<Option<CommandChild>>::new(Some(child)));
@@ -52,6 +53,7 @@ pub fn run() {
                 payload.code,
                 payload.signal
               );
+              take_sidecar(&app_handle);
             }
             _ => log::warn!("sidecar: unhandled command event"),
           }
@@ -71,17 +73,27 @@ pub fn run() {
 
   app.run(|app_handle, event| match event {
     tauri::RunEvent::Exit => kill_sidecar(app_handle),
-    tauri::RunEvent::ExitRequested { .. } => kill_sidecar(app_handle),
+    tauri::RunEvent::ExitRequested { .. } => {},
     _ => {},
   });
 }
 
 fn kill_sidecar(app_handle: &tauri::AppHandle) {
-  if let Some(state) = app_handle.try_state::<Mutex<Option<CommandChild>>>() {
-    if let Some(child) = state.lock().unwrap().take() {
-      if let Err(e) = child.kill() {
-        log::error!("failed to kill sidecar: {e}");
-      }
+  if let Some(child) = take_sidecar(app_handle) {
+    if let Err(e) = child.kill() {
+      log::error!("failed to kill sidecar: {e}");
     }
   }
+}
+
+fn take_sidecar(app_handle: &tauri::AppHandle) -> Option<CommandChild> {
+  let state = app_handle.try_state::<Mutex<Option<CommandChild>>>()?;
+  let child = match state.lock() {
+    Ok(mut guard) => guard.take(),
+    Err(poisoned) => {
+      log::error!("sidecar state lock poisoned during shutdown");
+      poisoned.into_inner().take()
+    }
+  };
+  child
 }
