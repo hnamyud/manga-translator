@@ -11,10 +11,11 @@ type Props = {
   page: PageResult | null | undefined;
   events: JobEvent[];
   folderPath: string;
+  editsByPage: Record<number, Record<number, string>>;
+  onEditBubble: (pageNumber: number, bubbleId: number, text: string) => void;
 };
 
-export function InspectorPanel({ page, events, folderPath }: Props) {
-  const [edits, setEdits] = useState<Record<number, string>>({});
+export function InspectorPanel({ page, events, folderPath, editsByPage, onEditBubble }: Props) {
   const [format, setFormat] = useState<ExportFormat>("CBZ");
   const [exporting, setExporting] = useState(false);
 
@@ -22,10 +23,6 @@ export function InspectorPanel({ page, events, folderPath }: Props) {
 
   const bubbles = page?.bubbles ?? [];
   const showEditor = page != null && bubbles.length > 0;
-
-  function handleEdit(id: number, value: string) {
-    setEdits((current) => ({ ...current, [id]: value }));
-  }
 
   async function handleExport() {
     if (!folderPath.trim()) {
@@ -64,34 +61,38 @@ export function InspectorPanel({ page, events, folderPath }: Props) {
             <div className="w-1/2 p-2">BẢN DỊCH (VI)</div>
           </div>
           <div className="flex-1 overflow-y-auto">
-            {bubbles.map((bubble) => (
-              <div
-                key={bubble.id}
-                className="flex border-b border-border transition-colors hover:bg-muted/50"
-              >
-                <div className="w-1/2 border-r border-border bg-muted p-3 font-mono text-xs leading-relaxed text-muted-foreground select-none">
-                  {bubble.text_jp}
-                </div>
-                <div className="w-1/2 p-3">
-                  <textarea
-                    aria-label={`Bản dịch cho bubble ${bubble.id}`}
-                    value={edits[bubble.id] ?? bubble.text_vi}
-                    onChange={(event) => handleEdit(bubble.id, event.target.value)}
-                    rows={Math.min(
-                      MAX_ROWS,
-                      Math.max(
-                        1,
-                        (edits[bubble.id] ?? bubble.text_vi).split("\n").reduce(
-                          (sum, line) => sum + Math.max(1, Math.ceil(line.length / 24)),
-                          0,
+            {bubbles.map((bubble) => {
+              const text = editsByPage[page.page]?.[bubble.id] ?? bubble.text_vi;
+
+              return (
+                <div
+                  key={bubble.id}
+                  className="flex border-b border-border transition-colors hover:bg-muted/50"
+                >
+                  <div className="w-1/2 border-r border-border bg-muted p-3 font-mono text-xs leading-relaxed text-muted-foreground select-none">
+                    {bubble.text_jp}
+                  </div>
+                  <div className="w-1/2 p-3">
+                    <textarea
+                      aria-label={`Bản dịch cho bubble ${bubble.id}`}
+                      value={text}
+                      onChange={(event) => onEditBubble(page.page, bubble.id, event.target.value)}
+                      rows={Math.min(
+                        MAX_ROWS,
+                        Math.max(
+                          1,
+                          text.split("\n").reduce(
+                            (sum, line) => sum + Math.max(1, Math.ceil(line.length / 24)),
+                            0,
+                          ),
                         ),
-                      ),
-                    )}
-                    className="w-full resize-none border-none bg-transparent p-0 font-mono text-xs leading-relaxed text-foreground focus:outline-none"
-                  />
+                      )}
+                      className="w-full resize-none border-none bg-transparent p-0 font-mono text-xs leading-relaxed text-foreground focus:outline-none"
+                    />
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </>
       ) : (
@@ -123,6 +124,9 @@ export function InspectorPanel({ page, events, folderPath }: Props) {
         >
           {exporting ? "Đang export..." : "Xuất file"}
         </Button>
+        <p className="text-xs text-muted-foreground">
+          Lưu ý: bản dịch đã chỉnh chưa được ghi vào file xuất
+        </p>
       </footer>
     </aside>
   );

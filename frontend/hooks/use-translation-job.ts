@@ -30,6 +30,7 @@ export function useTranslationJob() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pages, setPages] = useState<PageResult[]>([]);
+  const [editsByPage, setEditsByPage] = useState<Record<number, Record<number, string>>>({});
   const [selectedPageIndex, setSelectedPageIndex] = useState<number | null>(null);
   const [stage, setStage] = useState<Stage>("idle");
   const [backendReady, setBackendReady] = useState<boolean | null>(null);
@@ -42,6 +43,20 @@ export function useTranslationJob() {
     setSelectedPageIndex(index);
   }
 
+  function setBubbleEdit(pageNumber: number, bubbleId: number, text: string) {
+    setEditsByPage((current) => ({
+      ...current,
+      [pageNumber]: {
+        ...current[pageNumber],
+        [bubbleId]: text,
+      },
+    }));
+  }
+
+  function clearEdits() {
+    setEditsByPage({});
+  }
+
   async function start(input: { folder_path: string; provider: Provider; style: Style }) {
     startControllerRef.current?.abort();
     cancelRequestedRef.current = false;
@@ -51,6 +66,7 @@ export function useTranslationJob() {
     setError(null);
     setRunning(true);
     setPages([]);
+    clearEdits();
     setSelectedPageIndex(null);
     setStage("idle");
 
@@ -302,11 +318,14 @@ export function useTranslationJob() {
     running,
     error,
     pages,
+    editsByPage,
     selectedPageIndex,
     stage,
     backendReady,
     start,
     cancel,
     selectPage,
+    setBubbleEdit,
+    clearEdits,
   };
 }

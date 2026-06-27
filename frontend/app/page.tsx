@@ -31,6 +31,8 @@ type WorkspaceViewProps = {
   latestMessage: string | undefined;
   events: ReturnType<typeof useTranslationJob>["events"];
   backendReady: ReturnType<typeof useTranslationJob>["backendReady"];
+  editsByPage: ReturnType<typeof useTranslationJob>["editsByPage"];
+  onEditBubble: ReturnType<typeof useTranslationJob>["setBubbleEdit"];
 };
 
 function renderView(view: View, workspaceProps: WorkspaceViewProps) {
@@ -63,6 +65,8 @@ function WorkspaceView({
   stage,
   latestMessage,
   events,
+  editsByPage,
+  onEditBubble,
 }: WorkspaceViewProps) {
   return (
     <div className="flex flex-1 overflow-hidden">
@@ -85,7 +89,13 @@ function WorkspaceView({
         <CompareCanvas page={selectedPage} />
         <PipelineStatusBar stage={stage} message={latestMessage} />
       </div>
-      <InspectorPanel page={selectedPage} events={events} folderPath={folderPath} />
+      <InspectorPanel
+        page={selectedPage}
+        events={events}
+        folderPath={folderPath}
+        editsByPage={editsByPage}
+        onEditBubble={onEditBubble}
+      />
     </div>
   );
 }
@@ -121,6 +131,8 @@ export default function Home() {
     latestMessage,
     events: job.events,
     backendReady: job.backendReady,
+    editsByPage: job.editsByPage,
+    onEditBubble: job.setBubbleEdit,
   };
 
   return (
