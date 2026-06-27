@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   checkBackendHealth,
   cancelJob,
@@ -26,7 +26,6 @@ const WS_RETRY_DELAYS = [1000, 2000, 4000];
 export function useTranslationJob() {
   const [jobId, setJobId] = useState<string | null>(null);
   const [events, setEvents] = useState<JobEvent[]>([]);
-  const [images, setImages] = useState<string[]>([]);
   const [progress, setProgress] = useState(0);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,11 +38,6 @@ export function useTranslationJob() {
   const cancelRequestedRef = useRef(false);
   const retryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const selectedPage = useMemo<PageResult | undefined>(() => {
-    if (selectedPageIndex == null) return undefined;
-    return pages[selectedPageIndex];
-  }, [pages, selectedPageIndex]);
-
   function selectPage(index: number) {
     setSelectedPageIndex(index);
   }
@@ -53,7 +47,6 @@ export function useTranslationJob() {
     cancelRequestedRef.current = false;
     setJobId(null);
     setEvents([]);
-    setImages([]);
     setProgress(0);
     setError(null);
     setRunning(true);
@@ -160,10 +153,6 @@ export function useTranslationJob() {
           attempts = 0;
           setEvents((current) => [...current, event]);
           setProgress(event.progress);
-
-          if (event.image_path) {
-            setImages((current) => [...current, event.image_path as string]);
-          }
 
           const nextStage = STAGE_BY_TYPE[event.type];
           if (nextStage) {
@@ -309,13 +298,11 @@ export function useTranslationJob() {
   return {
     jobId,
     events,
-    images,
     progress,
     running,
     error,
     pages,
     selectedPageIndex,
-    selectedPage,
     stage,
     backendReady,
     start,

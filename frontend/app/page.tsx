@@ -12,6 +12,84 @@ import { View } from "@/components/views";
 import { useTranslationJob } from "@/hooks/use-translation-job";
 import { Provider, Style } from "@/lib/api-client";
 
+type WorkspaceViewProps = {
+  folderPath: string;
+  onFolderPathChange: (value: string) => void;
+  provider: Provider;
+  style: Style;
+  onProviderChange: (value: Provider) => void;
+  onStyleChange: (value: Style) => void;
+  pages: ReturnType<typeof useTranslationJob>["pages"];
+  selectedPageIndex: ReturnType<typeof useTranslationJob>["selectedPageIndex"];
+  onSelectPage: ReturnType<typeof useTranslationJob>["selectPage"];
+  running: ReturnType<typeof useTranslationJob>["running"];
+  error: ReturnType<typeof useTranslationJob>["error"];
+  onStart: () => void;
+  onCancel: ReturnType<typeof useTranslationJob>["cancel"];
+  selectedPage: ReturnType<typeof useTranslationJob>["pages"][number] | null;
+  stage: ReturnType<typeof useTranslationJob>["stage"];
+  latestMessage: string | undefined;
+  events: ReturnType<typeof useTranslationJob>["events"];
+  backendReady: ReturnType<typeof useTranslationJob>["backendReady"];
+};
+
+function renderView(view: View, workspaceProps: WorkspaceViewProps) {
+  if (view === "settings") return <SettingsView />;
+  if (view === "workspace") {
+    return workspaceProps.backendReady === false ? (
+      <BackendWaitingView />
+    ) : (
+      <WorkspaceView {...workspaceProps} />
+    );
+  }
+  return <PlaceholderView view={view} />;
+}
+
+function WorkspaceView({
+  folderPath,
+  onFolderPathChange,
+  provider,
+  style,
+  onProviderChange,
+  onStyleChange,
+  pages,
+  selectedPageIndex,
+  onSelectPage,
+  running,
+  error,
+  onStart,
+  onCancel,
+  selectedPage,
+  stage,
+  latestMessage,
+  events,
+}: WorkspaceViewProps) {
+  return (
+    <div className="flex flex-1 overflow-hidden">
+      <WorkspaceSidebar
+        folderPath={folderPath}
+        onFolderPathChange={onFolderPathChange}
+        provider={provider}
+        style={style}
+        onProviderChange={onProviderChange}
+        onStyleChange={onStyleChange}
+        pages={pages}
+        selectedPageIndex={selectedPageIndex}
+        onSelectPage={onSelectPage}
+        running={running}
+        error={error}
+        onStart={onStart}
+        onCancel={onCancel}
+      />
+      <div className="flex flex-1 flex-col overflow-hidden">
+        <CompareCanvas page={selectedPage} />
+        <PipelineStatusBar stage={stage} message={latestMessage} />
+      </div>
+      <InspectorPanel page={selectedPage} events={events} folderPath={folderPath} />
+    </div>
+  );
+}
+
 export default function Home() {
   const job = useTranslationJob();
   const [folderPath, setFolderPath] = useState("");
@@ -24,50 +102,30 @@ export default function Home() {
   }, [job.pages, job.selectedPageIndex]);
 
   const latestMessage = job.events.length > 0 ? job.events[job.events.length - 1].message : undefined;
-
-  function renderView(view: View) {
-    if (view === "settings") return <SettingsView />;
-    if (view === "workspace") {
-      if (job.backendReady === false) {
-        return <BackendWaitingView />;
-      }
-      return <Workspace />;
-    }
-    return <PlaceholderView view={view} />;
-  }
-
-  function Workspace() {
-    return (
-      <div className="flex flex-1 overflow-hidden">
-        <WorkspaceSidebar
-          folderPath={folderPath}
-          onFolderPathChange={setFolderPath}
-          provider={provider}
-          style={style}
-          onProviderChange={setProvider}
-          onStyleChange={setStyle}
-          pages={job.pages}
-          selectedPageIndex={job.selectedPageIndex}
-          onSelectPage={job.selectPage}
-          running={job.running}
-          error={job.error}
-          onStart={() =>
-            job.start({ folder_path: folderPath.trim(), provider, style })
-          }
-          onCancel={job.cancel}
-        />
-        <div className="flex flex-1 flex-col overflow-hidden">
-          <CompareCanvas page={selectedPage} />
-          <PipelineStatusBar stage={job.stage} message={latestMessage} />
-        </div>
-        <InspectorPanel page={selectedPage} events={job.events} folderPath={folderPath} />
-      </div>
-    );
-  }
+  const workspaceProps: WorkspaceViewProps = {
+    folderPath,
+    onFolderPathChange: setFolderPath,
+    provider,
+    style,
+    onProviderChange: setProvider,
+    onStyleChange: setStyle,
+    pages: job.pages,
+    selectedPageIndex: job.selectedPageIndex,
+    onSelectPage: job.selectPage,
+    running: job.running,
+    error: job.error,
+    onStart: () => job.start({ folder_path: folderPath.trim(), provider, style }),
+    onCancel: job.cancel,
+    selectedPage,
+    stage: job.stage,
+    latestMessage,
+    events: job.events,
+    backendReady: job.backendReady,
+  };
 
   return (
     <>
-      <AppShell>{renderView}</AppShell>
+      <AppShell>{(view) => renderView(view, workspaceProps)}</AppShell>
       <Toaster />
     </>
   );
