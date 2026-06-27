@@ -22,6 +22,7 @@ export function SettingsView() {
   const [settings, setSettings] = useState<Settings>(EMPTY_SETTINGS);
   const [original, setOriginal] = useState<Settings>(EMPTY_SETTINGS);
   const [saving, setSaving] = useState(false);
+  const selectedProvider = settings.default_provider;
 
   useEffect(() => {
     getSettings()
@@ -108,70 +109,76 @@ const saved = await saveSettings(settings);
                 </select>
               </Field>
 
-              <div className="md:col-span-2">
-                <Field label="Anthropic API Key">
-                  <Input
-                    type="password"
-                    placeholder="sk-ant-..."
-                    aria-label="Anthropic API Key"
-                    value={settings.providers.anthropic?.api_key ?? ""}
-                    onChange={(event) => updateProvider("anthropic", "api_key", event.target.value)}
-                  />
-                </Field>
-                <Field label="Anthropic Model">
-                  <Input
-                    aria-label="Anthropic default model"
-                    value={settings.providers.anthropic?.default_model ?? ""}
-                    onChange={(event) => updateProvider("anthropic", "default_model", event.target.value)}
-                  />
-                </Field>
-              </div>
+              {selectedProvider === "anthropic" ? (
+                <div className="md:col-span-2">
+                  <Field label="Anthropic API Key">
+                    <Input
+                      type="password"
+                      placeholder="sk-ant-..."
+                      aria-label="Anthropic API Key"
+                      value={settings.providers.anthropic?.api_key ?? ""}
+                      onChange={(event) => updateProvider("anthropic", "api_key", event.target.value)}
+                    />
+                  </Field>
+                  <Field label="Anthropic Model">
+                    <Input
+                      aria-label="Anthropic default model"
+                      value={settings.providers.anthropic?.default_model ?? ""}
+                      onChange={(event) => updateProvider("anthropic", "default_model", event.target.value)}
+                    />
+                  </Field>
+                </div>
+              ) : null}
 
-              <div className="md:col-span-2">
-                <Field label="Google API Key">
-                  <Input
-                    type="password"
-                    placeholder="AIza..."
-                    aria-label="Google API Key"
-                    value={settings.providers.google?.api_key ?? ""}
-                    onChange={(event) => updateProvider("google", "api_key", event.target.value)}
-                  />
-                </Field>
-                <Field label="Google Model">
-                  <Input
-                    aria-label="Google default model"
-                    value={settings.providers.google?.default_model ?? ""}
-                    onChange={(event) => updateProvider("google", "default_model", event.target.value)}
-                  />
-                </Field>
-              </div>
+              {selectedProvider === "google" ? (
+                <div className="md:col-span-2">
+                  <Field label="Google API Key">
+                    <Input
+                      type="password"
+                      placeholder="AIza..."
+                      aria-label="Google API Key"
+                      value={settings.providers.google?.api_key ?? ""}
+                      onChange={(event) => updateProvider("google", "api_key", event.target.value)}
+                    />
+                  </Field>
+                  <Field label="Google Model">
+                    <Input
+                      aria-label="Google default model"
+                      value={settings.providers.google?.default_model ?? ""}
+                      onChange={(event) => updateProvider("google", "default_model", event.target.value)}
+                    />
+                  </Field>
+                </div>
+              ) : null}
 
-              <div className="md:col-span-2">
-                <Field label="OpenAI / Compatible API Key">
-                  <Input
-                    type="password"
-                    placeholder="sk-..."
-                    aria-label="OpenAI API Key"
-                    value={settings.providers.openai?.api_key ?? ""}
-                    onChange={(event) => updateProvider("openai", "api_key", event.target.value)}
-                  />
-                </Field>
-                <Field label="OpenAI Model">
-                  <Input
-                    aria-label="OpenAI default model"
-                    value={settings.providers.openai?.default_model ?? ""}
-                    onChange={(event) => updateProvider("openai", "default_model", event.target.value)}
-                  />
-                </Field>
-                <Field label="OpenAI Base URL">
-                  <Input
-                    placeholder="https://api.openai.com/v1"
-                    aria-label="OpenAI Base URL"
-                    value={settings.providers.openai?.base_url ?? ""}
-                    onChange={(event) => updateProvider("openai", "base_url", event.target.value)}
-                  />
-                </Field>
-              </div>
+              {selectedProvider === "openai" ? (
+                <div className="md:col-span-2">
+                  <Field label="OpenAI / Compatible API Key">
+                    <Input
+                      type="password"
+                      placeholder="sk-..."
+                      aria-label="OpenAI API Key"
+                      value={settings.providers.openai?.api_key ?? ""}
+                      onChange={(event) => updateProvider("openai", "api_key", event.target.value)}
+                    />
+                  </Field>
+                  <Field label="OpenAI Model">
+                    <Input
+                      aria-label="OpenAI default model"
+                      value={settings.providers.openai?.default_model ?? ""}
+                      onChange={(event) => updateProvider("openai", "default_model", event.target.value)}
+                    />
+                  </Field>
+                  <Field label="OpenAI Base URL">
+                    <Input
+                      placeholder="https://api.openai.com/v1"
+                      aria-label="OpenAI Base URL"
+                      value={settings.providers.openai?.base_url ?? ""}
+                      onChange={(event) => updateProvider("openai", "base_url", event.target.value)}
+                    />
+                  </Field>
+                </div>
+              ) : null}
             </div>
           </Section>
 
@@ -203,7 +210,7 @@ const saved = await saveSettings(settings);
 
           <Section icon={<Monitor className="size-5 text-foreground" aria-hidden="true" />} title="Application">
             <p className="text-xs text-muted-foreground">
-              Theme: <span className="text-foreground">Dark</span> (chỉ hỗ trợ dark mode).
+              Theme: dùng toggle <span className="text-foreground">Light / Dark</span> trên top bar để đổi giao diện.
             </p>
           </Section>
 
@@ -235,7 +242,7 @@ function Section({ icon, title, children }: { icon: React.ReactNode; title: stri
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-1">
       <label className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">{label}</label>
       {children}
     </div>
