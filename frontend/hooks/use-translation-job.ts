@@ -37,6 +37,7 @@ export function useTranslationJob() {
   const startControllerRef = useRef<AbortController | null>(null);
   const cancelControllerRef = useRef<AbortController | null>(null);
   const cancelRequestedRef = useRef(false);
+  const retryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const selectedPage = useMemo<PageResult | undefined>(() => {
     if (selectedPageIndex == null) return undefined;
@@ -80,6 +81,10 @@ export function useTranslationJob() {
   async function cancel() {
     if (!jobId) return;
     cancelRequestedRef.current = true;
+    if (retryTimeoutRef.current) {
+      clearTimeout(retryTimeoutRef.current);
+      retryTimeoutRef.current = null;
+    }
     cancelControllerRef.current?.abort();
     const controller = new AbortController();
     cancelControllerRef.current = controller;
@@ -137,7 +142,6 @@ export function useTranslationJob() {
     if (!jobId) return;
 
     let cancelled = false;
-    let retryTimeout: ReturnType<typeof setTimeout> | null = null;
     let attempts = 0;
     let closedByCleanup = false;
 
@@ -149,6 +153,10 @@ export function useTranslationJob() {
       return subscribeProgress(
         jobId,
         (event) => {
+          if (retryTimeoutRef.current) {
+            clearTimeout(retryTimeoutRef.current);
+            retryTimeoutRef.current = null;
+          }
           attempts = 0;
           setEvents((current) => [...current, event]);
           setProgress(event.progress);
@@ -255,8 +263,12 @@ export function useTranslationJob() {
             return;
           }
 
+          if (retryTimeoutRef.current) {
+            clearTimeout(retryTimeoutRef.current);
+          }
           setError("Mất kết nối tới backend");
-          retryTimeout = setTimeout(() => {
+          retryTimeoutRef.current = setTimeout(() => {
+            retryTimeoutRef.current = null;
             attempts += 1;
             cleanupSocket = connect();
           }, WS_RETRY_DELAYS[attempts]);
@@ -269,8 +281,9 @@ export function useTranslationJob() {
     return () => {
       cancelled = true;
       closedByCleanup = true;
-      if (retryTimeout) {
-        clearTimeout(retryTimeout);
+      if (retryTimeoutRef.current) {
+        clearTimeout(retryTimeoutRef.current);
+        retryTimeoutRef.current = null;
       }
       cleanupSocket();
     };
@@ -280,6 +293,10 @@ export function useTranslationJob() {
     return () => {
       startControllerRef.current?.abort();
       cancelControllerRef.current?.abort();
+      if (retryTimeoutRef.current) {
+        clearTimeout(retryTimeoutRef.current);
+        retryTimeoutRef.current = null;
+      }
     };
   }, []);
 
