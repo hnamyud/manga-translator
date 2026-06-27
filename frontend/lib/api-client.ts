@@ -75,17 +75,24 @@ export async function startTranslateJob(input: {
   folder_path: string;
   provider: Provider;
   style: Style;
-}): Promise<{ job_id: string }> {
+}, signal?: AbortSignal): Promise<{ job_id: string }> {
   return requestJson<{ job_id: string }>("/api/jobs/translate", {
     method: "POST",
     body: JSON.stringify(input),
+    signal,
   });
 }
 
-export async function cancelJob(jobId: string): Promise<{ cancelled: boolean }> {
+export async function cancelJob(jobId: string, signal?: AbortSignal): Promise<{ cancelled: boolean }> {
   return requestJson<{ cancelled: boolean }>(`/api/jobs/${jobId}/cancel`, {
     method: "POST",
+    signal,
   });
+}
+
+export async function checkBackendHealth(signal?: AbortSignal): Promise<boolean> {
+  const res = await fetch(`${API_BASE}/api/health`, { signal });
+  return res.ok;
 }
 
 export async function exportArchive(input: {
@@ -110,9 +117,18 @@ export function subscribeProgress(
   jobId: string,
   onUpdate: (event: JobEvent) => void,
   onError: (error: Event) => void,
+  onParseError?: (err: unknown, raw: string) => void,
+  onClose?: (event: CloseEvent) => void,
 ): () => void {
   const ws = new WebSocket(`${WS_BASE}/ws/progress/${jobId}`);
-  ws.onmessage = (event) => onUpdate(JSON.parse(event.data) as JobEvent);
+  ws.onmessage = (event) => {
+    try {
+      onUpdate(JSON.parse(event.data) as JobEvent);
+    } catch (err) {
+      onParseError?.(err, String(event.data));
+    }
+  };
   ws.onerror = onError;
+  ws.onclose = onClose ?? null;
   return () => ws.close();
 }

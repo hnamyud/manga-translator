@@ -27,7 +27,12 @@ export default function Home() {
 
   function renderView(view: View) {
     if (view === "settings") return <SettingsView />;
-    if (view === "workspace") return <Workspace />;
+    if (view === "workspace") {
+      if (job.backendReady === false) {
+        return <BackendWaitingView />;
+      }
+      return <Workspace />;
+    }
     return <PlaceholderView view={view} />;
   }
 
@@ -65,6 +70,16 @@ export default function Home() {
       <AppShell>{renderView}</AppShell>
       <Toaster />
     </>
+  );
+}
+
+function BackendWaitingView() {
+  return (
+    <div className="flex h-full flex-1 items-center justify-center bg-background text-foreground">
+      <div className="rounded-lg border border-border bg-card/60 px-6 py-4 text-center shadow-sm">
+        <p className="text-sm text-muted-foreground">Đang chờ backend khởi động…</p>
+      </div>
+    </div>
   );
 }
 

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  checkBackendHealth,
   cancelJob,
   JobEvent,
   PageResult,
@@ -20,6 +21,8 @@ const STAGE_BY_TYPE: Record<string, Stage> = {
   page_started: "render",
 };
 
+const WS_RETRY_DELAYS = [1000, 2000, 4000];
+
 export function useTranslationJob() {
   const [jobId, setJobId] = useState<string | null>(null);
   const [events, setEvents] = useState<JobEvent[]>([]);
@@ -30,6 +33,9 @@ export function useTranslationJob() {
   const [pages, setPages] = useState<PageResult[]>([]);
   const [selectedPageIndex, setSelectedPageIndex] = useState<number | null>(null);
   const [stage, setStage] = useState<Stage>("idle");
+  const [backendReady, setBackendReady] = useState<boolean | null>(null);
+  const startControllerRef = useRef<AbortController | null>(null);
+  const cancelControllerRef = useRef<AbortController | null>(null);
 
   const selectedPage = useMemo<PageResult | undefined>(() => {
     if (selectedPageIndex == null) return undefined;
@@ -41,6 +47,7 @@ export function useTranslationJob() {
   }
 
   async function start(input: { folder_path: string; provider: Provider; style: Style }) {
+    startControllerRef.current?.abort();
     setJobId(null);
     setEvents([]);
     setImages([]);
@@ -51,127 +58,226 @@ export function useTranslationJob() {
     setSelectedPageIndex(null);
     setStage("idle");
 
+    const controller = new AbortController();
+    startControllerRef.current = controller;
+
     try {
-      const response = await startTranslateJob(input);
+      const response = await startTranslateJob(input, controller.signal);
       setJobId(response.job_id);
     } catch (exc) {
+      if (controller.signal.aborted) return;
       setError(exc instanceof Error ? exc.message : String(exc));
       setRunning(false);
+    } finally {
+      if (startControllerRef.current === controller) {
+        startControllerRef.current = null;
+      }
     }
   }
 
   async function cancel() {
     if (!jobId) return;
+    cancelControllerRef.current?.abort();
+    const controller = new AbortController();
+    cancelControllerRef.current = controller;
     try {
-      await cancelJob(jobId);
+      await cancelJob(jobId, controller.signal);
     } catch (exc) {
+      if (controller.signal.aborted) return;
       setError(exc instanceof Error ? exc.message : String(exc));
       setRunning(false);
+    } finally {
+      if (cancelControllerRef.current === controller) {
+        cancelControllerRef.current = null;
+      }
     }
   }
 
   useEffect(() => {
+    let cancelled = false;
+    let controller: AbortController | null = new AbortController();
+
+    async function pollHealth() {
+      const startedAt = Date.now();
+      setBackendReady(null);
+
+      while (!cancelled && Date.now() - startedAt < 20000) {
+        try {
+          const ready = await checkBackendHealth(controller?.signal);
+          if (ready) {
+            setBackendReady(true);
+            return;
+          }
+        } catch {
+          if (controller?.signal.aborted) return;
+        }
+
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        if (controller?.signal.aborted) return;
+        controller = new AbortController();
+      }
+
+      if (!cancelled) {
+        setBackendReady(false);
+      }
+    }
+
+    void pollHealth();
+
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!jobId) return;
 
-    return subscribeProgress(
-      jobId,
-      (event) => {
-        setEvents((current) => [...current, event]);
-        setProgress(event.progress);
+    let cancelled = false;
+    let retryTimeout: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+    let closedByCleanup = false;
 
-        if (event.image_path) {
-          setImages((current) => [...current, event.image_path as string]);
-        }
+    const isJobActive = () => !cancelled && running;
 
-        const nextStage = STAGE_BY_TYPE[event.type];
-        if (nextStage) {
-          setStage(nextStage);
-        }
-        if (event.type === "completed") setStage("idle");
+    const connect = () => {
+      if (!isJobActive()) return () => {};
 
-        if (event.type === "page_started" && event.page != null) {
-          const eventPage = event.page;
-          const eventPageName = event.page_name ?? "";
-          setPages((current) => {
-            const idx = current.findIndex((p) => p.page === eventPage);
-            if (idx >= 0) {
-              const next = current.slice();
-              next[idx] = {
-                ...next[idx],
-                status: "running",
-                name: eventPageName || next[idx].name,
-              };
-              return next;
-            }
-            return [
-              ...current,
-              {
+      return subscribeProgress(
+        jobId,
+        (event) => {
+          attempts = 0;
+          setEvents((current) => [...current, event]);
+          setProgress(event.progress);
+
+          if (event.image_path) {
+            setImages((current) => [...current, event.image_path as string]);
+          }
+
+          const nextStage = STAGE_BY_TYPE[event.type];
+          if (nextStage) {
+            setStage(nextStage);
+          }
+          if (event.type === "completed") setStage("idle");
+
+          if (event.type === "page_started" && event.page != null) {
+            const eventPage = event.page;
+            const eventPageName = event.page_name ?? "";
+            setPages((current) => {
+              const idx = current.findIndex((p) => p.page === eventPage);
+              if (idx >= 0) {
+                const next = current.slice();
+                next[idx] = {
+                  ...next[idx],
+                  status: "running",
+                  name: eventPageName || next[idx].name,
+                };
+                return next;
+              }
+              return [
+                ...current,
+                {
+                  page: eventPage,
+                  name: eventPageName,
+                  source_image_path: null,
+                  image_path: null,
+                  bubbles: [],
+                  status: "running",
+                },
+              ];
+            });
+            setSelectedPageIndex((current) =>
+              current == null ? eventPage - 1 : current,
+            );
+          }
+
+          if (event.type === "page_done" && event.page != null) {
+            const eventPage = event.page;
+            const eventPageName = event.page_name;
+            const eventSourcePath = event.source_image_path ?? null;
+            const eventImagePath = event.image_path ?? null;
+            const eventBubbles = event.bubbles ?? [];
+            setPages((current) => {
+              const idx = current.findIndex((p) => p.page === eventPage);
+              const updated: PageResult = {
                 page: eventPage,
-                name: eventPageName,
-                source_image_path: null,
-                image_path: null,
-                bubbles: [],
-                status: "running",
-              },
-            ];
-          });
-          setSelectedPageIndex((current) =>
-            current == null ? eventPage - 1 : current,
-          );
-        }
+                name: eventPageName ?? (idx >= 0 ? current[idx].name : ""),
+                source_image_path: eventSourcePath,
+                image_path: eventImagePath,
+                bubbles: eventBubbles,
+                status: "done",
+              };
+              if (idx >= 0) {
+                const next = current.slice();
+                next[idx] = updated;
+                return next;
+              }
+              return [...current, updated];
+            });
+          }
 
-        if (event.type === "page_done" && event.page != null) {
-          const eventPage = event.page;
-          const eventPageName = event.page_name;
-          const eventSourcePath = event.source_image_path ?? null;
-          const eventImagePath = event.image_path ?? null;
-          const eventBubbles = event.bubbles ?? [];
-          setPages((current) => {
-            const idx = current.findIndex((p) => p.page === eventPage);
-            const updated: PageResult = {
-              page: eventPage,
-              name: eventPageName ?? (idx >= 0 ? current[idx].name : ""),
-              source_image_path: eventSourcePath,
-              image_path: eventImagePath,
-              bubbles: eventBubbles,
-              status: "done",
-            };
-            if (idx >= 0) {
-              const next = current.slice();
-              next[idx] = updated;
-              return next;
-            }
-            return [...current, updated];
-          });
-        }
+          if (event.type === "failed" && event.page != null) {
+            const eventPage = event.page;
+            setPages((current) => {
+              const idx = current.findIndex((p) => p.page === eventPage);
+              if (idx >= 0) {
+                const next = current.slice();
+                next[idx] = { ...next[idx], status: "failed" };
+                return next;
+              }
+              return current;
+            });
+          }
 
-        if (event.type === "failed" && event.page != null) {
-          const eventPage = event.page;
-          setPages((current) => {
-            const idx = current.findIndex((p) => p.page === eventPage);
-            if (idx >= 0) {
-              const next = current.slice();
-              next[idx] = { ...next[idx], status: "failed" };
-              return next;
-            }
-            return current;
-          });
-        }
+          if (event.type === "completed" || event.type === "cancelled" || event.type === "failed") {
+            setRunning(false);
+          }
 
-        if (event.type === "completed" || event.type === "cancelled" || event.type === "failed") {
-          setRunning(false);
-        }
+          if (event.type === "failed") {
+            setError(event.message);
+          }
+        },
+        (errorEvent) => {
+          if (cancelled) return;
+          setError(errorEvent instanceof Error ? errorEvent.message : String(errorEvent));
+        },
+        () => {
+          if (!cancelled) {
+            setError("Mất kết nối tới backend");
+          }
+        },
+        () => {
+          if (closedByCleanup || !isJobActive() || attempts >= WS_RETRY_DELAYS.length) {
+            return;
+          }
 
-        if (event.type === "failed") {
-          setError(event.message);
-        }
-      },
-      (error) => {
-        setError(error instanceof Error ? error.message : String(error));
-        setRunning(false);
-      },
-    );
-  }, [jobId]);
+          setError("Mất kết nối tới backend");
+          retryTimeout = setTimeout(() => {
+            attempts += 1;
+            cleanupSocket = connect();
+          }, WS_RETRY_DELAYS[attempts]);
+        },
+      );
+    };
+
+    let cleanupSocket = connect();
+
+    return () => {
+      cancelled = true;
+      closedByCleanup = true;
+      if (retryTimeout) {
+        clearTimeout(retryTimeout);
+      }
+      cleanupSocket();
+    };
+  }, [jobId, running]);
+
+  useEffect(() => {
+    return () => {
+      startControllerRef.current?.abort();
+      cancelControllerRef.current?.abort();
+    };
+  }, []);
 
   return {
     jobId,
@@ -184,6 +290,7 @@ export function useTranslationJob() {
     selectedPageIndex,
     selectedPage,
     stage,
+    backendReady,
     start,
     cancel,
     selectPage,
