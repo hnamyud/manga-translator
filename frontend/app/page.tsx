@@ -10,6 +10,9 @@ import { CompareCanvas } from "@/components/compare-canvas";
 import { InspectorPanel } from "@/components/inspector-panel";
 import { PipelineStatusBar } from "@/components/pipeline-status-bar";
 import { SettingsView } from "@/components/settings-view";
+import { OcrWorkbench } from "@/components/ocr-workbench";
+import { InpaintWorkbench } from "@/components/inpaint-workbench";
+import { TranslateWorkbench } from "@/components/translate-workbench";
 import { View } from "@/components/views";
 import { useTranslationJob } from "@/hooks/use-translation-job";
 import { getSettings, Provider, Settings, Style } from "@/lib/api-client";
@@ -46,6 +49,35 @@ function renderView(view: View, workspaceProps: WorkspaceViewProps) {
       <BackendWaitingView onRetry={workspaceProps.onRetryBackendHealthCheck} />
     ) : (
       <WorkspaceView {...workspaceProps} />
+    );
+  }
+  if (view === "ocr") {
+    return (
+      <OcrWorkbench
+        folderPath={workspaceProps.folderPath}
+        selectedPage={workspaceProps.selectedPage}
+      />
+    );
+  }
+  if (view === "inpaint") {
+    return (
+      <InpaintWorkbench
+        folderPath={workspaceProps.folderPath}
+        selectedPage={workspaceProps.selectedPage}
+      />
+    );
+  }
+  if (view === "translate") {
+    return (
+      <TranslateWorkbench
+        folderPath={workspaceProps.folderPath}
+        selectedPage={workspaceProps.selectedPage}
+        editsByPage={workspaceProps.editsByPage}
+        onEditBubble={workspaceProps.onEditBubble}
+        provider={workspaceProps.provider}
+        style={workspaceProps.style}
+        modelName={workspaceProps.modelName}
+      />
     );
   }
   return <PlaceholderView view={view} />;
