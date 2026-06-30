@@ -9,6 +9,7 @@ from threading import Thread
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from backend.jobs import JobManager, export_archive
 from backend.jobs import get_output_dir
@@ -27,6 +28,17 @@ from pipeline.translate import STYLE_PROMPTS
 logger = logging.getLogger(__name__)
 
 _OUTPUT_ROOT = get_output_dir().resolve()
+_IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff")
+
+
+class PageArtifactsResponse(BaseModel):
+    page_id: str
+    source_image_path: str | None = None
+    metadata_path: str | None = None
+    detect_debug_path: str | None = None
+    mask_debug_path: str | None = None
+    clean_image_path: str | None = None
+    final_image_path: str | None = None
 
 
 def _safe_path(path_str: str) -> Path:
@@ -36,6 +48,22 @@ def _safe_path(path_str: str) -> Path:
     if _OUTPUT_ROOT not in candidate.parents and candidate != _OUTPUT_ROOT:
         raise HTTPException(status_code=403, detail="Access denied")
     return candidate
+
+
+def _existing_path(path: Path) -> str | None:
+    return str(path) if path.is_file() else None
+
+
+def _find_source_image_path(chapter_dir: Path, page_id: str) -> str | None:
+    original_dir = chapter_dir / ".original"
+    if not original_dir.is_dir():
+        return None
+
+    for ext in _IMAGE_EXTS:
+        candidate = original_dir / f"{page_id}{ext}"
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
 
 @asynccontextmanager
@@ -145,6 +173,20 @@ def export_result(request: ExportRequest) -> ExportResponse:
 def image_file(path: str) -> FileResponse:
     image_path = _safe_path(path)
     return FileResponse(str(image_path))
+
+
+@app.get("/api/pages/artifacts", response_model=PageArtifactsResponse)
+def get_page_artifacts(folder_path: str, page_id: str) -> PageArtifactsResponse:
+    chapter_dir = get_output_dir() / Path(folder_path).name
+    return PageArtifactsResponse(
+        page_id=page_id,
+        source_image_path=_find_source_image_path(chapter_dir, page_id),
+        metadata_path=_existing_path(chapter_dir / "metadata" / f"{page_id}.json"),
+        detect_debug_path=_existing_path(chapter_dir / "debug" / f"{page_id}_detect.png"),
+        mask_debug_path=_existing_path(chapter_dir / "debug" / f"{page_id}_mask.png"),
+        clean_image_path=_existing_path(chapter_dir / "clean_pages" / f"{page_id}.png"),
+        final_image_path=_existing_path(chapter_dir / "vi" / f"{page_id}.png"),
+    )
 
 
 @app.get("/api/files/download")

@@ -129,7 +129,7 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
                 is_single_empty_page = len(metadata_pages) == 1 and not metadata.regions
                 event_source_image_path = None if is_single_empty_page else str(source_image_path) if len(metadata_pages) == 1 else metadata.image_path
 
-                job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=event_page, total=event_total, message=f"Trang {event_page}: {page_label}", progress=base_progress, page_name=page_label, source_image_path=event_source_image_path))
+                job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=event_page, total=event_total, message=f"Trang {event_page}: {page_label}", progress=base_progress, page_name=page_label, source_image_path=event_source_image_path, page_id=metadata.page_id))
 
                 if metadata.regions:
                     job.events.put(JobEvent(type="ocr_started", job_id=job.job_id, page=event_page, total=event_total, message="OCR ...", progress=base_progress + 0.1 / total))
@@ -149,7 +149,7 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
                 shutil.copy2(phase_b_result.output_path, out_path)
 
                 message = "Không có text, giữ nguyên ảnh gốc" if not metadata.regions else f"Lưu: {out_path.name}"
-                job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=event_page, total=event_total, message=message, image_path=str(out_path), progress=page_num / total, page_name=page_label, source_image_path=event_source_image_path, bubbles=phase_b_result.bubbles))
+                job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=event_page, total=event_total, message=message, image_path=str(out_path), progress=page_num / total, page_name=page_label, source_image_path=event_source_image_path, bubbles=phase_b_result.bubbles, page_id=metadata.page_id))
 
         job.events.put(JobEvent(type="completed", job_id=job.job_id, total=output_page_num, message=f"Hoàn tất: {output_page_num}/{output_page_num} trang", progress=1.0))
     except Exception as exc:
