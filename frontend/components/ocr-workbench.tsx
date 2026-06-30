@@ -104,7 +104,7 @@ function OcrWorkbenchBody({
   ].filter((item) => Boolean(item.path));
 
   const defaultPreview = previewOptions[0]?.key ?? "none";
-  const regions = metadata?.regions ?? [];
+  const regions = Array.isArray(metadata?.regions) ? metadata.regions : [];
 
   useEffect(() => {
     if (!previewOptions.some((item) => item.key === previewTab)) {
