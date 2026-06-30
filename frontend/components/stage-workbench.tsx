@@ -83,10 +83,6 @@ export function StageWorkbench({
         <div className="flex flex-1 overflow-hidden rounded-lg border border-border bg-card/40">
           {emptyMessage ? (
             <StageWorkbenchMessage message={emptyMessage} />
-          ) : loading ? (
-            <StageWorkbenchMessage message="Đang tải dữ liệu trang." />
-          ) : error ? (
-            <StageWorkbenchMessage message={error} tone="error" />
           ) : (
             children({ artifacts, loading, error })
           )}
