@@ -5,6 +5,7 @@ const hook = readFileSync(new URL("../hooks/use-translation-job.ts", import.meta
 const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const views = readFileSync(new URL("../components/views.ts", import.meta.url), "utf8");
 const stageWorkbench = readFileSync(new URL("../components/stage-workbench.tsx", import.meta.url), "utf8");
+const ocrWorkbench = readFileSync(new URL("../components/ocr-workbench.tsx", import.meta.url), "utf8");
 
 if (!apiClient.includes("export type PageArtifacts")) {
   throw new Error("api-client must export PageArtifacts.");
@@ -44,4 +45,12 @@ if (!stageWorkbench.includes("export function StageWorkbench")) {
 
 if (!/getPageArtifacts\(/.test(stageWorkbench)) {
   throw new Error("stage-workbench must load page artifacts via getPageArtifacts.");
+}
+
+if (!/export function OcrWorkbench/.test(ocrWorkbench)) {
+  throw new Error("ocr-workbench component must export OcrWorkbench.");
+}
+
+if (!ocrWorkbench.includes("metadata_path")) {
+  throw new Error("ocr-workbench must reference metadata_path.");
 }
