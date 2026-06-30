@@ -4,6 +4,7 @@ const apiClient = readFileSync(new URL("../lib/api-client.ts", import.meta.url),
 const hook = readFileSync(new URL("../hooks/use-translation-job.ts", import.meta.url), "utf8");
 const stageWorkbench = readFileSync(new URL("../components/stage-workbench.tsx", import.meta.url), "utf8");
 const ocrWorkbench = readFileSync(new URL("../components/ocr-workbench.tsx", import.meta.url), "utf8");
+const inpaintWorkbench = readFileSync(new URL("../components/inpaint-workbench.tsx", import.meta.url), "utf8");
 
 if (!apiClient.includes("export type PageArtifacts")) {
   throw new Error("api-client must export PageArtifacts.");
@@ -47,4 +48,12 @@ if (!ocrWorkbench.includes("metadata_path")) {
 
 if (!ocrWorkbench.includes("detect_debug_path") || !ocrWorkbench.includes("mask_debug_path") || !ocrWorkbench.includes("source_image_path")) {
   throw new Error("ocr-workbench must reference OCR preview artifact paths.");
+}
+
+if (!/export function InpaintWorkbench/.test(inpaintWorkbench)) {
+  throw new Error("inpaint-workbench component must export InpaintWorkbench.");
+}
+
+if (!inpaintWorkbench.includes("clean_image_path")) {
+  throw new Error("inpaint-workbench must reference clean_image_path.");
 }
