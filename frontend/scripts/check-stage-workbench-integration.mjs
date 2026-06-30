@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 const apiClient = readFileSync(new URL("../lib/api-client.ts", import.meta.url), "utf8");
 const hook = readFileSync(new URL("../hooks/use-translation-job.ts", import.meta.url), "utf8");
+const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const stageWorkbench = readFileSync(new URL("../components/stage-workbench.tsx", import.meta.url), "utf8");
 const ocrWorkbench = readFileSync(new URL("../components/ocr-workbench.tsx", import.meta.url), "utf8");
 const inpaintWorkbench = readFileSync(new URL("../components/inpaint-workbench.tsx", import.meta.url), "utf8");
@@ -65,4 +66,16 @@ if (!/export function TranslateWorkbench/.test(translateWorkbench)) {
 
 if (!translateWorkbench.includes("bubbles")) {
   throw new Error("translate-workbench must reference bubbles.");
+}
+
+if (!page.includes('"ocr" <') && !/view === "ocr"[\s\S]*<OcrWorkbench/.test(page)) {
+  throw new Error("app page must render OcrWorkbench for the OCR view.");
+}
+
+if (!/view === "inpaint"[\s\S]*<InpaintWorkbench/.test(page)) {
+  throw new Error("app page must render InpaintWorkbench for the inpaint view.");
+}
+
+if (!/view === "translate"[\s\S]*<TranslateWorkbench/.test(page)) {
+  throw new Error("app page must render TranslateWorkbench for the translate view.");
 }
