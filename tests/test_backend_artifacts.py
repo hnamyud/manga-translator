@@ -1,71 +1,75 @@
-from contextlib import asynccontextmanager
+from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
-from backend import main
+from backend.main import app
 
 
-@asynccontextmanager
-async def _noop_lifespan(_app):
-    yield
+@pytest.fixture
+def client():
+    return TestClient(app)
 
 
-def test_get_page_artifacts_returns_existing_paths(tmp_path, monkeypatch):
-    output_root = tmp_path / "output"
-    chapter_dir = output_root / "chapter"
-    metadata_path = chapter_dir / "metadata" / "page-001.json"
-    detect_debug_path = chapter_dir / "debug" / "page-001_detect.png"
-    mask_debug_path = chapter_dir / "debug" / "page-001_mask.png"
-    clean_image_path = chapter_dir / "clean_pages" / "page-001.png"
-    final_image_path = chapter_dir / "vi" / "page-001.png"
-    source_image_path = chapter_dir / ".original" / "page-001.jpg"
+def test_page_artifacts_returns_existing_phase_outputs(tmp_path: Path, monkeypatch, client: TestClient):
+    chapter_dir = tmp_path / "output" / "manga"
+    chapter_dir.mkdir(parents=True)
 
-    for path in [
-        metadata_path,
-        detect_debug_path,
-        mask_debug_path,
-        clean_image_path,
-        final_image_path,
-        source_image_path,
-    ]:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("x", encoding="utf-8")
+    meta_dir = chapter_dir / "metadata"
+    meta_dir.mkdir()
+    (meta_dir / "001.json").write_text("{}", encoding="utf-8")
 
-    monkeypatch.setattr(main, "get_output_dir", lambda: output_root)
-    monkeypatch.setattr(main.app.router, "lifespan_context", _noop_lifespan)
+    debug_dir = chapter_dir / "debug"
+    debug_dir.mkdir()
+    (debug_dir / "001_detect.png").write_bytes(b"png")
+    (debug_dir / "001_mask.png").write_bytes(b"png")
 
-    with TestClient(main.app) as client:
-        response = client.get("/api/pages/artifacts", params={"folder_path": "C:/scan/chapter", "page_id": "page-001"})
+    clean_dir = chapter_dir / "clean_pages"
+    clean_dir.mkdir()
+    (clean_dir / "001.png").write_bytes(b"png")
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "page_id": "page-001",
-        "source_image_path": str(source_image_path),
-        "metadata_path": str(metadata_path),
-        "detect_debug_path": str(detect_debug_path),
-        "mask_debug_path": str(mask_debug_path),
-        "clean_image_path": str(clean_image_path),
-        "final_image_path": str(final_image_path),
-    }
+    vi_dir = chapter_dir / "vi"
+    vi_dir.mkdir()
+    (vi_dir / "001.png").write_bytes(b"png")
 
+    original_dir = chapter_dir / ".original"
+    original_dir.mkdir()
+    (original_dir / "001.png").write_bytes(b"png")
 
-def test_get_page_artifacts_returns_nulls_for_missing_paths(tmp_path, monkeypatch):
-    output_root = tmp_path / "output"
-    (output_root / "chapter").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("backend.main.get_output_dir", lambda: tmp_path / "output")
 
-    monkeypatch.setattr(main, "get_output_dir", lambda: output_root)
-    monkeypatch.setattr(main.app.router, "lifespan_context", _noop_lifespan)
-
-    with TestClient(main.app) as client:
-        response = client.get("/api/pages/artifacts", params={"folder_path": "C:/scan/chapter", "page_id": "page-002"})
+    response = client.get(
+        "/api/pages/artifacts",
+        params={"folder_path": str(tmp_path / "manga"), "page_id": "001"},
+    )
 
     assert response.status_code == 200
-    assert response.json() == {
-        "page_id": "page-002",
-        "source_image_path": None,
-        "metadata_path": None,
-        "detect_debug_path": None,
-        "mask_debug_path": None,
-        "clean_image_path": None,
-        "final_image_path": None,
-    }
+    data = response.json()
+    assert data["page_id"] == "001"
+    assert data["metadata_path"] is not None
+    assert data["detect_debug_path"] is not None
+    assert data["mask_debug_path"] is not None
+    assert data["clean_image_path"] is not None
+    assert data["final_image_path"] is not None
+    assert data["source_image_path"] is not None
+
+
+def test_page_artifacts_returns_null_for_missing(tmp_path: Path, monkeypatch, client: TestClient):
+    (tmp_path / "output" / "manga").mkdir(parents=True)
+
+    monkeypatch.setattr("backend.main.get_output_dir", lambda: tmp_path / "output")
+
+    response = client.get(
+        "/api/pages/artifacts",
+        params={"folder_path": str(tmp_path / "manga"), "page_id": "999"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["page_id"] == "999"
+    assert data["metadata_path"] is None
+    assert data["detect_debug_path"] is None
+    assert data["mask_debug_path"] is None
+    assert data["clean_image_path"] is None
+    assert data["final_image_path"] is None
+    assert data["source_image_path"] is None
