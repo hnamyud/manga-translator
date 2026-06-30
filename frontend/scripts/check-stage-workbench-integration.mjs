@@ -5,6 +5,7 @@ const hook = readFileSync(new URL("../hooks/use-translation-job.ts", import.meta
 const stageWorkbench = readFileSync(new URL("../components/stage-workbench.tsx", import.meta.url), "utf8");
 const ocrWorkbench = readFileSync(new URL("../components/ocr-workbench.tsx", import.meta.url), "utf8");
 const inpaintWorkbench = readFileSync(new URL("../components/inpaint-workbench.tsx", import.meta.url), "utf8");
+const translateWorkbench = readFileSync(new URL("../components/translate-workbench.tsx", import.meta.url), "utf8");
 
 if (!apiClient.includes("export type PageArtifacts")) {
   throw new Error("api-client must export PageArtifacts.");
@@ -56,4 +57,12 @@ if (!/export function InpaintWorkbench/.test(inpaintWorkbench)) {
 
 if (!inpaintWorkbench.includes("clean_image_path")) {
   throw new Error("inpaint-workbench must reference clean_image_path.");
+}
+
+if (!/export function TranslateWorkbench/.test(translateWorkbench)) {
+  throw new Error("translate-workbench component must export TranslateWorkbench.");
+}
+
+if (!translateWorkbench.includes("bubbles")) {
+  throw new Error("translate-workbench must reference bubbles.");
 }
