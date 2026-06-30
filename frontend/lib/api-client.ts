@@ -15,9 +15,20 @@ export type BubbleTranslation = {
   text_vi: string;
 };
 
+export type PageArtifacts = {
+  page_id: string;
+  source_image_path: string | null;
+  metadata_path: string | null;
+  detect_debug_path: string | null;
+  mask_debug_path: string | null;
+  clean_image_path: string | null;
+  final_image_path: string | null;
+};
+
 export type PageResult = {
   page: number;
   name: string;
+  page_id?: string | null;
   source_image_path?: string | null;
   image_path?: string | null;
   bubbles: BubbleTranslation[];
@@ -35,6 +46,7 @@ export type JobEvent = {
   image_path?: string | null;
   progress: number;
   page_name?: string | null;
+  page_id?: string | null;
   source_image_path?: string | null;
   bubbles?: BubbleTranslation[] | null;
   error?: string | null;
@@ -103,6 +115,14 @@ export async function exportArchive(input: {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export async function getPageArtifacts(input: {
+  folder_path: string;
+  page_id: string;
+}): Promise<PageArtifacts> {
+  const params = new URLSearchParams(input);
+  return requestJson<PageArtifacts>(`/api/pages/artifacts?${params.toString()}`);
 }
 
 export function imageUrl(path: string): string {

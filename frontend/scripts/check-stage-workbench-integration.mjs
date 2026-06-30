@@ -1,0 +1,28 @@
+import { readFileSync } from "node:fs";
+
+const apiClient = readFileSync(new URL("../lib/api-client.ts", import.meta.url), "utf8");
+const hook = readFileSync(new URL("../hooks/use-translation-job.ts", import.meta.url), "utf8");
+
+if (!apiClient.includes("export type PageArtifacts")) {
+  throw new Error("api-client must export PageArtifacts.");
+}
+
+if (!apiClient.includes("page_id?: string | null")) {
+  throw new Error("PageResult must include optional page_id.");
+}
+
+if (!apiClient.includes("export async function getPageArtifacts")) {
+  throw new Error("api-client must expose getPageArtifacts.");
+}
+
+if (!apiClient.includes("/api/pages/artifacts?")) {
+  throw new Error("getPageArtifacts must call backend page artifacts endpoint.");
+}
+
+if (!hook.includes('event.type === "page_started"') || !hook.includes("event.page_id")) {
+  throw new Error("translation job hook must capture page_id on page_started.");
+}
+
+if (!hook.includes('event.type === "page_done"') || !hook.includes("page_id:")) {
+  throw new Error("translation job hook must preserve page_id on page_done.");
+}
