@@ -97,14 +97,6 @@ function OcrWorkbenchBody({
     };
   }, [artifacts.metadata_path]);
 
-  if (loading) {
-    return <WorkbenchMessage message="Đang tải dữ liệu OCR." />;
-  }
-
-  if (error) {
-    return <WorkbenchMessage message={error} tone="error" />;
-  }
-
   const previewOptions = [
     { key: "detect", label: "Detect debug", path: artifacts.detect_debug_path },
     { key: "mask", label: "Mask debug", path: artifacts.mask_debug_path },
@@ -119,6 +111,14 @@ function OcrWorkbenchBody({
       setPreviewTab(defaultPreview);
     }
   }, [defaultPreview, previewOptions, previewTab]);
+
+  if (loading) {
+    return <WorkbenchMessage message="Đang tải dữ liệu OCR." />;
+  }
+
+  if (error) {
+    return <WorkbenchMessage message={error} tone="error" />;
+  }
 
   return (
     <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)]">

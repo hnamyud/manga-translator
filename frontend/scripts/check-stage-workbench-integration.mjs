@@ -54,3 +54,7 @@ if (!/export function OcrWorkbench/.test(ocrWorkbench)) {
 if (!ocrWorkbench.includes("metadata_path")) {
   throw new Error("ocr-workbench must reference metadata_path.");
 }
+
+if (!/detect_debug_path|mask_debug_path|source_image_path/.test(ocrWorkbench)) {
+  throw new Error("ocr-workbench must reference OCR preview artifact paths.");
+}
