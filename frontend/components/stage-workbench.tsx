@@ -38,6 +38,7 @@ export function StageWorkbench({
 
     let cancelled = false;
 
+    setArtifacts(null);
     setLoading(true);
     setError(null);
 
