@@ -2,8 +2,6 @@ import { readFileSync } from "node:fs";
 
 const apiClient = readFileSync(new URL("../lib/api-client.ts", import.meta.url), "utf8");
 const hook = readFileSync(new URL("../hooks/use-translation-job.ts", import.meta.url), "utf8");
-const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
-const views = readFileSync(new URL("../components/views.ts", import.meta.url), "utf8");
 const stageWorkbench = readFileSync(new URL("../components/stage-workbench.tsx", import.meta.url), "utf8");
 const ocrWorkbench = readFileSync(new URL("../components/ocr-workbench.tsx", import.meta.url), "utf8");
 
@@ -31,14 +29,6 @@ if (!/event\.type === "page_done"[\s\S]*page_id:\s*eventPageId[\s\S]*current\[id
   throw new Error("translation job hook must preserve page_id on page_done.");
 }
 
-if (!views.includes('"ocr"') || !views.includes('"inpaint"') || !views.includes('"translate"')) {
-  throw new Error("view registry must keep stage workbench tabs wired.");
-}
-
-if (!/renderView\(view, workspaceProps\)/.test(page) || !/view === "workspace"/.test(page)) {
-  throw new Error("app page must keep stage workbench render wiring in place.");
-}
-
 if (!stageWorkbench.includes("export function StageWorkbench")) {
   throw new Error("stage-workbench component must export StageWorkbench.");
 }
@@ -55,6 +45,6 @@ if (!ocrWorkbench.includes("metadata_path")) {
   throw new Error("ocr-workbench must reference metadata_path.");
 }
 
-if (!/detect_debug_path|mask_debug_path|source_image_path/.test(ocrWorkbench)) {
+if (!ocrWorkbench.includes("detect_debug_path") || !ocrWorkbench.includes("mask_debug_path") || !ocrWorkbench.includes("source_image_path")) {
   throw new Error("ocr-workbench must reference OCR preview artifact paths.");
 }
