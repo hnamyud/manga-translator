@@ -26,6 +26,8 @@ output/
 *.err
 *.log
 
+.worktrees/
+
 # frontend / tauri build artifacts
 /frontend/.next/
 /frontend/out/
