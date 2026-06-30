@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Thread
@@ -59,11 +60,22 @@ def _find_source_image_path(chapter_dir: Path, page_id: str) -> str | None:
     if not original_dir.is_dir():
         return None
 
-    for ext in _IMAGE_EXTS:
-        candidate = original_dir / f"{page_id}{ext}"
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    match = re.match(r"^(\d+)", page_id)
+    if match is None:
+        return None
+
+    page_number = int(match.group(1))
+    if page_number <= 0:
+        return None
+
+    originals = sorted(
+        [path for path in original_dir.iterdir() if path.is_file() and path.suffix.lower() in _IMAGE_EXTS],
+        key=lambda path: path.name,
+    )
+    if page_number > len(originals):
+        return None
+
+    return str(originals[page_number - 1])
 
 
 @asynccontextmanager
