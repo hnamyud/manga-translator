@@ -7,9 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Queue
 
-import cv2
-
-from backend.schemas import BubbleTranslation, JobEvent
+from backend.schemas import JobEvent
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
@@ -41,7 +39,12 @@ def export_archive(folder_path: str, fmt: str) -> Path:
     output_dir = get_output_dir()
     manga_name = Path(folder_path).name
     out_dir = output_dir / manga_name
-    if not out_dir.is_dir() or not any(out_dir.iterdir()):
+    exported_images = [
+        img
+        for img in out_dir.iterdir()
+        if img.is_file() and not img.name.startswith(".") and img.suffix.lower() in IMAGE_EXTS
+    ] if out_dir.is_dir() else []
+    if not exported_images:
         raise ValueError("Chưa có kết quả dịch. Hãy dịch trước khi export.")
 
     ext = ".cbz" if fmt.upper() == "CBZ" else ".zip"
@@ -89,10 +92,8 @@ class JobManager:
 
 
 def run_translation_job(job: JobState, folder_path: str, style: str, provider: str) -> None:
-    from pipeline.inpaint import remove_text
-    from pipeline.ocr import extract_text
-    from pipeline.render import render_text
-    from pipeline.translate import translate_page
+    from pipeline import phase_b
+    from pipeline.phase_a import run_phase_a_for_image
 
     try:
         images = scan_images(folder_path)
@@ -105,49 +106,52 @@ def run_translation_job(job: JobState, folder_path: str, style: str, provider: s
         total = len(images)
         job.events.put(JobEvent(type="started", job_id=job.job_id, total=total, message="Bắt đầu dịch"))
 
+        output_page_num = 0
         for idx, img_path in enumerate(images):
             if job.cancelled:
-                job.events.put(JobEvent(type="cancelled", job_id=job.job_id, page=idx, total=total, message="Đã hủy"))
+                job.events.put(JobEvent(type="cancelled", job_id=job.job_id, page=idx + 1, total=total, message="Đã hủy"))
                 return
 
             page_num = idx + 1
             base_progress = idx / total
 
-            job.events.put(JobEvent(type="ocr_started", job_id=job.job_id, page=page_num, total=total, message="OCR ...", progress=base_progress))
-            bubbles = extract_text(img_path)
-            job.events.put(JobEvent(type="ocr_done", job_id=job.job_id, page=page_num, total=total, message=f"{len(bubbles)} bubble(s) found", progress=base_progress + 0.2 / total))
-
-            if not bubbles:
-                out_path = out_dir / img_path.name
-                shutil.copy2(img_path, out_path)
-                job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=page_num, total=total, message=f"Trang {page_num}: {img_path.name}", progress=base_progress, page_name=img_path.name, source_image_path=None))
-                job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=page_num, total=total, message="Không có text, giữ nguyên ảnh gốc", image_path=str(out_path), progress=page_num / total, page_name=img_path.name, source_image_path=None, bubbles=[]))
-                continue
-
             source_image_path = original_copy_dir / img_path.name
             shutil.copy2(img_path, source_image_path)
-            job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=page_num, total=total, message=f"Trang {page_num}: {img_path.name}", progress=base_progress, page_name=img_path.name, source_image_path=str(source_image_path)))
 
-            job.events.put(JobEvent(type="inpaint_started", job_id=job.job_id, page=page_num, total=total, message="Xóa text gốc ...", progress=base_progress + 0.25 / total))
-            inpainted = remove_text(img_path, bubbles)
-            job.events.put(JobEvent(type="inpaint_done", job_id=job.job_id, page=page_num, total=total, message="Xóa text xong", progress=base_progress + 0.45 / total))
+            metadata_pages = run_phase_a_for_image(img_path, out_dir, page_num)
+            remaining_input_pages = len(images) - idx - 1
+            event_total = output_page_num + len(metadata_pages) + remaining_input_pages
 
-            job.events.put(JobEvent(type="translate_started", job_id=job.job_id, page=page_num, total=total, message=f"Dịch [{provider}] ...", progress=base_progress + 0.5 / total))
-            translations = translate_page(img_path, bubbles, style, provider=provider)
-            job.events.put(JobEvent(type="translate_done", job_id=job.job_id, page=page_num, total=total, message=f"Dịch xong ({len(translations)}/{len(bubbles)} bubbles)", progress=base_progress + 0.75 / total))
+            for metadata in metadata_pages:
+                output_page_num += 1
+                event_page = output_page_num
+                page_label = f"{Path(img_path.name).stem}.png" if len(metadata_pages) == 1 else f"{metadata.page_id}.png"
+                is_single_empty_page = len(metadata_pages) == 1 and not metadata.regions
+                event_source_image_path = None if is_single_empty_page else str(source_image_path) if len(metadata_pages) == 1 else metadata.image_path
 
-            job.events.put(JobEvent(type="render_started", job_id=job.job_id, page=page_num, total=total, message="Render text ...", progress=base_progress + 0.8 / total))
-            final = render_text(inpainted, translations, bubbles)
+                job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=event_page, total=event_total, message=f"Trang {event_page}: {page_label}", progress=base_progress, page_name=page_label, source_image_path=event_source_image_path))
 
-            out_path = out_dir / img_path.name
-            cv2.imwrite(str(out_path), final)
-            page_bubbles = [
-                BubbleTranslation(id=b.id, text_jp=b.text_jp, text_vi=translations.get(b.id, ""))
-                for b in bubbles
-            ]
-            job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=page_num, total=total, message=f"Lưu: {out_path.name}", image_path=str(out_path), progress=page_num / total, page_name=img_path.name, source_image_path=str(source_image_path), bubbles=page_bubbles))
+                if metadata.regions:
+                    job.events.put(JobEvent(type="ocr_started", job_id=job.job_id, page=event_page, total=event_total, message="OCR ...", progress=base_progress + 0.1 / total))
+                    job.events.put(JobEvent(type="ocr_done", job_id=job.job_id, page=event_page, total=event_total, message=f"{len(metadata.regions)} bubble(s) found", progress=base_progress + 0.2 / total))
+                    job.events.put(JobEvent(type="inpaint_done", job_id=job.job_id, page=event_page, total=event_total, message="Xóa text xong", progress=base_progress + 0.45 / total))
 
-        job.events.put(JobEvent(type="completed", job_id=job.job_id, total=total, message=f"Hoàn tất: {total}/{total} trang", progress=1.0))
+                    job.events.put(JobEvent(type="translate_started", job_id=job.job_id, page=event_page, total=event_total, message=f"Dịch [{provider}] ...", progress=base_progress + 0.5 / total))
+
+                phase_b_result = phase_b.run_phase_b_for_page(metadata, out_dir, "vi", style, provider)
+
+                if metadata.regions:
+                    translated_count = sum(1 for bubble in phase_b_result.bubbles if bubble.text_vi.strip())
+                    job.events.put(JobEvent(type="translate_done", job_id=job.job_id, page=event_page, total=event_total, message=f"Dịch xong ({translated_count}/{len(metadata.regions)} bubbles)", progress=base_progress + 0.75 / total))
+                    job.events.put(JobEvent(type="render_started", job_id=job.job_id, page=event_page, total=event_total, message="Render text ...", progress=base_progress + 0.8 / total))
+
+                out_path = out_dir / page_label
+                shutil.copy2(phase_b_result.output_path, out_path)
+
+                message = "Không có text, giữ nguyên ảnh gốc" if not metadata.regions else f"Lưu: {out_path.name}"
+                job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=event_page, total=event_total, message=message, image_path=str(out_path), progress=page_num / total, page_name=page_label, source_image_path=event_source_image_path, bubbles=phase_b_result.bubbles))
+
+        job.events.put(JobEvent(type="completed", job_id=job.job_id, total=output_page_num, message=f"Hoàn tất: {output_page_num}/{output_page_num} trang", progress=1.0))
     except Exception as exc:
         job.error = str(exc)
         job.events.put(JobEvent(type="failed", job_id=job.job_id, message=str(exc), error=str(exc), progress=0.0))

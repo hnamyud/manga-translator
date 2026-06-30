@@ -16,6 +16,7 @@ import numpy as np
 import requests
 from PIL import Image
 
+from pipeline.models import Region
 from pipeline.ocr import BubbleBox
 from pipeline.state import get_iopaint_url
 
@@ -98,6 +99,122 @@ def _fallback_fill(img_bgr: np.ndarray, boxes: list[BubbleBox]) -> np.ndarray:
 # ──────────────────────────────────────────────
 # Public API
 # ──────────────────────────────────────────────
+
+def make_region_mask(img_shape: tuple[int, int, int],
+                     regions: list[Region],
+                     pad: int = 4) -> np.ndarray:
+    h, w = img_shape[:2]
+    mask = np.zeros((h, w), dtype=np.uint8)
+    for region in regions:
+        for box in region.text_boxes:
+            x1, y1, x2, y2 = box
+            xa = max(int(x1) - pad, 0)
+            ya = max(int(y1) - pad, 0)
+            xb = min(int(x2) + pad, w)
+            yb = min(int(y2) + pad, h)
+            cv2.rectangle(mask, (xa, ya), (xb, yb), 255, thickness=-1)
+    return mask
+
+
+def _fallback_fill_regions(img_bgr: np.ndarray,
+                           regions: list[Region],
+                           pad: int = 4) -> np.ndarray:
+    out = img_bgr.copy()
+    for region in regions:
+        for box in region.text_boxes:
+            x1, y1, x2, y2 = box
+            xa = max(int(x1) - pad, 0)
+            ya = max(int(y1) - pad, 0)
+            xb = min(int(x2) + pad, out.shape[1])
+            yb = min(int(y2) + pad, out.shape[0])
+            cv2.rectangle(out, (xa, ya), (xb, yb),
+                          (255, 255, 255), thickness=-1)
+    return out
+
+
+def _scale_regions(regions: list[Region],
+                   scale: float) -> list[Region]:
+    if scale == 1.0:
+        return regions
+    scaled: list[Region] = []
+    for region in regions:
+        scaled_boxes = tuple(
+            (int(x1 * scale), int(y1 * scale),
+             int(x2 * scale), int(y2 * scale))
+            for (x1, y1, x2, y2) in (region.text_boxes or ())
+        )
+        scaled.append(Region(
+            id=region.id,
+            numeric_id=region.numeric_id,
+            type=region.type,
+            bbox=region.bbox,
+            polygon=tuple((int(px), int(py)) for (px, py) in region.polygon),
+            text_boxes=scaled_boxes,
+            source_text=region.source_text,
+            confidence=region.confidence,
+            reading_order=region.reading_order,
+            bubble_bbox=region.bubble_bbox,
+        ))
+    return scaled
+
+
+def remove_text_regions(image_path: str | Path,
+                         regions: list[Region]) -> np.ndarray:
+    image_path = Path(image_path)
+    img_bgr = cv2.imread(str(image_path))
+    if img_bgr is None:
+        raise FileNotFoundError(f"Cannot read image: {image_path}")
+
+    # Tolerate missing text_boxes: treat region as having none.
+    safe_regions = [
+        Region(
+            id=r.id,
+            numeric_id=r.numeric_id,
+            type=r.type,
+            bbox=r.bbox,
+            polygon=r.polygon,
+            text_boxes=tuple(r.text_boxes or ()),
+            source_text=r.source_text,
+            confidence=r.confidence,
+            reading_order=r.reading_order,
+            bubble_bbox=r.bubble_bbox,
+        )
+        for r in regions
+    ]
+
+    has_text = any(r.text_boxes for r in safe_regions)
+    if not safe_regions or not has_text:
+        return img_bgr
+
+    # Resize very large images to avoid VRAM issues (mirrors legacy remove_text()).
+    h, w = img_bgr.shape[:2]
+    max_dim = 2000
+    scale = 1.0
+    work_img = img_bgr
+    if max(h, w) > max_dim:
+        scale = max_dim / max(h, w)
+        work_img = cv2.resize(img_bgr, None, fx=scale, fy=scale,
+                              interpolation=cv2.INTER_AREA)
+        work_regions = _scale_regions(safe_regions, scale)
+    else:
+        work_regions = safe_regions
+
+    mask = make_region_mask(work_img.shape, work_regions)
+
+    iopaint_url = get_iopaint_url()
+    result = None
+    if iopaint_url:
+        result = _iopaint_inpaint(work_img, mask, iopaint_url)
+
+    if result is None:
+        logger.info("Using white-fill fallback for inpainting (text boxes)")
+        result = _fallback_fill_regions(work_img, work_regions)
+
+    if scale < 1.0:
+        result = cv2.resize(result, (w, h), interpolation=cv2.INTER_LANCZOS4)
+
+    return result
+
 
 def remove_text(image_path: str | Path,
                 boxes: list[BubbleBox]) -> np.ndarray:

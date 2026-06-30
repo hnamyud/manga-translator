@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { Geist_Mono, Inter } from "next/font/google";
-import Script from "next/script";
 import "./globals.css";
 import { themeInitScript } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -32,9 +31,9 @@ export default function RootLayout({
         inter.variable,
       )}
     >
-      <Script id="theme-init" strategy="beforeInteractive">
-        {themeInitScript}
-      </Script>
+      <head>
+        <script id="theme-init" dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+      </head>
       <body className="h-full flex flex-col font-sans">
         {children}
       </body>

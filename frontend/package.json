@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "npx --yes serve@latest out -l 3000",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:layout": "node scripts/check-layout-script-placement.mjs",
+    "test:workspace": "node scripts/check-workspace-settings-integration.mjs"
   },
   "dependencies": {
     "@tauri-apps/plugin-dialog": "^2.7.1",

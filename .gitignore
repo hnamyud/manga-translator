@@ -19,6 +19,7 @@ output/
 /build/
 /*.spec
 /scripts/
+/tests/
 
 # local review/build logs
 *.out

@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 # Singleton instances
 # ──────────────────────────────────────────────
 _manga_ocr_model = None
+_easyocr_readers: dict[tuple[str, bool], object] = {}
 _iopaint_process: subprocess.Popen | None = None
 _iopaint_port: int | None = None
 
@@ -54,6 +55,28 @@ def get_ocr_model():
         _manga_ocr_model = MangaOcr()
         logger.info("manga-ocr loaded ✓")
     return _manga_ocr_model
+
+
+def get_easyocr_reader(lang: str = "ja", detector: bool = True):
+    lang_map = {
+        "ja": "ja",
+        "ko": "ko",
+        "zh": "ch_sim",
+        "en": "en",
+    }
+    mapped_lang = lang_map.get(lang, lang)
+    key = (mapped_lang, detector)
+
+    if key not in _easyocr_readers:
+        import easyocr
+
+        _easyocr_readers[key] = easyocr.Reader(
+            [mapped_lang],
+            gpu=False,
+            detector=detector,
+            recognizer=True,
+        )
+    return _easyocr_readers[key]
 
 
 # ──────────────────────────────────────────────

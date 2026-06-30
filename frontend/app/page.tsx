@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { Button } from "@/components/ui/button";
 import { AppShell } from "@/components/app-shell";
@@ -11,13 +12,14 @@ import { PipelineStatusBar } from "@/components/pipeline-status-bar";
 import { SettingsView } from "@/components/settings-view";
 import { View } from "@/components/views";
 import { useTranslationJob } from "@/hooks/use-translation-job";
-import { Provider, Style } from "@/lib/api-client";
+import { getSettings, Provider, Settings, Style } from "@/lib/api-client";
 
 type WorkspaceViewProps = {
   folderPath: string;
   onFolderPathChange: (value: string) => void;
   provider: Provider;
   style: Style;
+  modelName: string;
   onProviderChange: (value: Provider) => void;
   onStyleChange: (value: Style) => void;
   pages: ReturnType<typeof useTranslationJob>["pages"];
@@ -54,6 +56,7 @@ function WorkspaceView({
   onFolderPathChange,
   provider,
   style,
+  modelName,
   onProviderChange,
   onStyleChange,
   pages,
@@ -77,6 +80,7 @@ function WorkspaceView({
         onFolderPathChange={onFolderPathChange}
         provider={provider}
         style={style}
+        modelName={modelName}
         onProviderChange={onProviderChange}
         onStyleChange={onStyleChange}
         pages={pages}
@@ -107,6 +111,17 @@ export default function Home() {
   const [folderPath, setFolderPath] = useState("");
   const [provider, setProvider] = useState<Provider>("anthropic");
   const [style, setStyle] = useState<Style>("scanlation");
+  const [settings, setSettings] = useState<Settings | null>(null);
+
+  useEffect(() => {
+    getSettings()
+      .then((loaded) => {
+        setSettings(loaded);
+        setProvider(loaded.default_provider);
+        setStyle(loaded.default_style);
+      })
+      .catch((exc) => toast.error(exc instanceof Error ? exc.message : String(exc)));
+  }, []);
 
   const selectedPage = useMemo(() => {
     if (job.selectedPageIndex == null) return null;
@@ -114,11 +129,13 @@ export default function Home() {
   }, [job.pages, job.selectedPageIndex]);
 
   const latestMessage = job.events.length > 0 ? job.events[job.events.length - 1].message : undefined;
+  const modelName = settings?.providers[provider]?.default_model ?? "";
   const workspaceProps: WorkspaceViewProps = {
     folderPath,
     onFolderPathChange: setFolderPath,
     provider,
     style,
+    modelName,
     onProviderChange: setProvider,
     onStyleChange: setStyle,
     pages: job.pages,

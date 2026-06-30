@@ -123,6 +123,11 @@ def _fit_font_size(text: str, box_w: int, box_h: int,
     return best_font, best_lines
 
 
+def _region_render_box(region) -> tuple[int, int, int, int]:
+    x1, y1, x2, y2 = region.bubble_bbox or region.bbox
+    return x1, y1, x2 - x1, y2 - y1
+
+
 # ──────────────────────────────────────────────
 # Public API
 # ──────────────────────────────────────────────
@@ -187,4 +192,54 @@ def render_text(
             draw.text((lx, ly), line, fill="black", font=font)
 
     # Convert back to BGR
+    return cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+
+def render_regions(
+    inpainted_bgr: np.ndarray,
+    regions: list,
+    target_lang: str = "vi",
+) -> np.ndarray:
+    """
+    Draw text from each region's translations metadata onto the inpainted image.
+    """
+    pil_img = Image.fromarray(cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(pil_img)
+
+    font_path = _find_font()
+    if font_path is None:
+        logger.error(
+            "No suitable font found! Place NotoSansCJK-Regular.ttf in "
+            "assets/fonts/ for proper Vietnamese rendering."
+        )
+        font_path_fallback = True
+    else:
+        font_path_fallback = False
+        logger.info("Using font: %s", font_path.name)
+
+    for region in regions:
+        text_vi = region.translations.get(target_lang, "").strip()
+        if not text_vi:
+            continue
+
+        x, y, w, h = _region_render_box(region)
+
+        if font_path_fallback:
+            draw.text((x + 4, y + 4), text_vi, fill="black")
+            continue
+
+        font, lines = _fit_font_size(text_vi, w, h, font_path)
+
+        line_height = font.getbbox("Áy")[3] - font.getbbox("Áy")[1]
+        line_spacing = 2
+        total_h = line_height * len(lines) + line_spacing * (len(lines) - 1)
+
+        start_y = y + (h - total_h) // 2
+
+        for i, line in enumerate(lines):
+            lw = font.getbbox(line)[2] - font.getbbox(line)[0]
+            lx = x + (w - lw) // 2
+            ly = start_y + i * (line_height + line_spacing)
+            draw.text((lx, ly), line, fill="black", font=font)
+
     return cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)

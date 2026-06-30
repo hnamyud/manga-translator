@@ -1,6 +1,9 @@
 manga-ocr
+easyocr
 iopaint
 anthropic
+google-generativeai
+openai
 Pillow
 opencv-python-headless
 imagehash

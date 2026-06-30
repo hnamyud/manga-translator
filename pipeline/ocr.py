@@ -13,16 +13,32 @@ Strategy
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image
 
+from pipeline.models import Region
 from pipeline.state import get_ocr_model
 
 logger = logging.getLogger(__name__)
+
+
+def _get_recognizer(source_lang: str):
+    if source_lang == "ja":
+        return get_ocr_model()
+
+    from pipeline.state import get_easyocr_reader
+
+    reader = get_easyocr_reader(source_lang, detector=False)
+
+    def recognize(crop: Image.Image) -> str:
+        lines = reader.readtext(np.array(crop), detail=0, paragraph=True)
+        return " ".join(line.strip() for line in lines if line.strip())
+
+    return recognize
 
 # ──────────────────────────────────────────────
 # Data class
@@ -140,3 +156,35 @@ def extract_text(image_path: str | Path) -> list[BubbleBox]:
 
     logger.info("OCR %s → %d bubbles found", image_path.name, len(results))
     return results
+
+
+def recognize_regions(
+    image_path: str | Path,
+    regions: list[Region],
+    source_lang: str = "ja",
+    recognizer=None,
+) -> list[Region]:
+    image_path = Path(image_path)
+    ocr = recognizer or _get_recognizer(source_lang)
+
+    with Image.open(image_path) as image:
+        pil_img = image.convert("RGB")
+        recognized = []
+        for region in regions:
+            boxes = region.text_boxes or (region.bbox,)
+            parts = []
+            for x1, y1, x2, y2 in boxes:
+                crop = pil_img.crop((x1, y1, x2, y2))
+                part = ocr(crop).strip()
+                if part:
+                    parts.append(part)
+            text = " ".join(parts)
+            recognized.append(
+                replace(
+                    region,
+                    source_text=text,
+                    confidence=1.0 if text else 0.0,
+                )
+            )
+
+    return recognized

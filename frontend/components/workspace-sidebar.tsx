@@ -3,6 +3,7 @@
 import { toast } from "sonner";
 import { CheckCircle, Image as ImageIcon, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { PageResult, Provider, Style } from "@/lib/api-client";
 
@@ -11,6 +12,7 @@ type Props = {
   onFolderPathChange: (path: string) => void;
   provider: Provider;
   style: Style;
+  modelName: string;
   onProviderChange: (provider: Provider) => void;
   onStyleChange: (style: Style) => void;
   pages: PageResult[];
@@ -27,6 +29,7 @@ export function WorkspaceSidebar({
   onFolderPathChange,
   provider,
   style,
+  modelName,
   onProviderChange,
   onStyleChange,
   pages,
@@ -68,6 +71,14 @@ export function WorkspaceSidebar({
         >
           Chọn thư mục
         </Button>
+        <Input
+          aria-label="Đường dẫn thư mục"
+          value={folderPath}
+          onChange={(event) => onFolderPathChange(event.target.value)}
+          placeholder="D:\\Manga\\Chapter01"
+          disabled={running}
+          className="font-mono text-xs"
+        />
         {folderPath && (
           <div className="rounded border border-border bg-background px-2 py-1">
             <p className="truncate font-mono text-[11px] text-muted-foreground">
@@ -100,6 +111,14 @@ export function WorkspaceSidebar({
             <option value="formal">formal</option>
           </select>
         </div>
+        {modelName && (
+          <div className="rounded border border-border bg-background px-2 py-1">
+            <p className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+              Model
+            </p>
+            <p className="truncate font-mono text-[11px] text-foreground">{modelName}</p>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 pb-4">

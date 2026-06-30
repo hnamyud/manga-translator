@@ -2,7 +2,7 @@
 
 Desktop app + Python pipeline for translating manga pages from JP to VI.
 
-Pipeline: OCR (manga-ocr) → inpaint (IOPaint/LaMa) → translate (Claude/Gemini/OpenAI) → render Vietnamese text → ZIP/CBZ export.
+Pipeline: Phase A detect/OCR/inpaint once per source page → Phase B translate/render per target language → ZIP/CBZ export.
 
 UI: Tauri 2 desktop shell hosting a Next.js + shadcn frontend. FastAPI backend serves the pipeline over HTTP and WebSocket.
 
@@ -112,7 +112,7 @@ Installer/artifact lands in `frontend/src-tauri/target/release/bundle/`.
 Tauri shell (Rust)
   └── WebView → Next.js static export (frontend/out)
        └── HTTP/WS → FastAPI sidecar (manga-backend.exe)
-            └── Pipeline: OCR → inpaint → translate → render
+            └── Pipeline: Phase A detect/OCR/inpaint → Phase B translate/render
 ```
 
 The Python pipeline under `pipeline/` is the source of truth for AI logic. UI changes do not touch it. Adding a new LLM provider = one new function in `pipeline/translate.py`.

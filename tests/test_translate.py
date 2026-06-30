@@ -1,8 +1,11 @@
 from pathlib import Path
+import sys
+import types
 
 import pytest
 
 from pipeline import translate
+from pipeline.models import PageMetadata, Region
 from pipeline.ocr import BubbleBox
 
 
@@ -73,8 +76,270 @@ def test_call_anthropic_parses_response(monkeypatch):
         def __init__(self, api_key):
             self.messages = FakeMessages()
 
-    import anthropic as _anthropic
-    monkeypatch.setattr(_anthropic, "Anthropic", FakeClient)
+    monkeypatch.setitem(
+        sys.modules,
+        "anthropic",
+        types.SimpleNamespace(Anthropic=FakeClient),
+    )
 
     result = translate._call_anthropic([bubble], "scanlation", "sk-ant-test", "claude-test")
     assert result == {7: "Khoan đã"}
+
+
+def test_build_region_user_message_includes_lang_type_and_region_ids():
+    regions = [
+        Region(
+            id="p001_b001",
+            numeric_id=1,
+            type="dialogue",
+            bbox=(10, 20, 110, 120),
+            source_text="待って",
+            confidence=1.0,
+            reading_order=1,
+        ),
+        Region(
+            id="p001_s001",
+            numeric_id=2,
+            type="sfx",
+            bbox=(20, 30, 120, 130),
+            source_text="ドカッ",
+            confidence=1.0,
+            reading_order=2,
+        ),
+    ]
+
+    message = translate._build_region_user_message(regions, "vi")
+
+    assert "Dịch các vùng text manga sau sang vi." in message
+    assert '"id": "p001_b001"' in message
+    assert '"type": "dialogue"' in message
+    assert '"text": "待って"' in message
+    assert '"id": "p001_s001"' in message
+    assert '"type": "sfx"' in message
+
+
+def test_build_region_user_message_excludes_empty_source_text_regions():
+    regions = [
+        Region(
+            id="p001_b001",
+            numeric_id=1,
+            type="dialogue",
+            bbox=(0, 0, 10, 10),
+            source_text="待って",
+            reading_order=1,
+        ),
+        Region(
+            id="p001_b002",
+            numeric_id=2,
+            type="dialogue",
+            bbox=(10, 10, 20, 20),
+            source_text="  ",
+            reading_order=2,
+        ),
+    ]
+
+    message = translate._build_region_user_message(regions, "vi")
+
+    assert '"id": "p001_b001"' in message
+    assert "p001_b002" not in message
+
+
+def test_translation_text_regions_excludes_none_source_text_without_crashing():
+    regions = [
+        Region.from_dict({
+            "id": "p001_b001",
+            "numeric_id": 1,
+            "type": "dialogue",
+            "bbox": [0, 0, 10, 10],
+            "source_text": None,
+        }),
+        Region(
+            id="p001_b002",
+            numeric_id=2,
+            type="dialogue",
+            bbox=(10, 10, 20, 20),
+            source_text="待って",
+            reading_order=2,
+        ),
+    ]
+
+    result = translate._translation_text_regions(regions)
+
+    assert [region.id for region in result] == ["p001_b002"]
+
+
+def test_parse_region_response_handles_string_ids_and_translations_wrapper():
+    raw = '{"translations":[{"id":"p001_b001","text":"Khoan đã"}]}'
+
+    result = translate._parse_region_response(raw)
+
+    assert result == {"p001_b001": "Khoan đã"}
+
+
+def test_region_cache_key_changes_when_source_text_changes():
+    page_a = PageMetadata(
+        page_id="001",
+        image_path="input/001.png",
+        clean_image_path="output/chapter/clean_pages/001.png",
+        regions=[
+            Region(
+                id="p001_b001",
+                numeric_id=1,
+                type="dialogue",
+                bbox=(0, 0, 10, 10),
+                source_text="待って",
+                reading_order=1,
+            )
+        ],
+    )
+    page_b = PageMetadata(
+        page_id="001",
+        image_path="input/001.png",
+        clean_image_path="output/chapter/clean_pages/001.png",
+        regions=[
+            Region(
+                id="p001_b001",
+                numeric_id=1,
+                type="dialogue",
+                bbox=(0, 0, 10, 10),
+                source_text="行け",
+                reading_order=1,
+            )
+        ],
+    )
+
+    key_a = translate._region_cache_key(page_a, "vi", "anthropic", "claude-test", "scanlation", "")
+    key_b = translate._region_cache_key(page_b, "vi", "anthropic", "claude-test", "scanlation", "")
+
+    assert key_a != key_b
+    assert key_a.startswith("regions:")
+
+
+def test_region_cache_key_changes_when_base_url_changes():
+    page = PageMetadata(
+        page_id="001",
+        image_path="input/001.png",
+        clean_image_path="output/chapter/clean_pages/001.png",
+        regions=[
+            Region(
+                id="p001_b001",
+                numeric_id=1,
+                type="dialogue",
+                bbox=(0, 0, 10, 10),
+                source_text="待って",
+                reading_order=1,
+            )
+        ],
+    )
+
+    key_a = translate._region_cache_key(
+        page, "vi", "openai", "gpt-test", "scanlation", "https://one.example/v1"
+    )
+    key_b = translate._region_cache_key(
+        page, "vi", "openai", "gpt-test", "scanlation", "https://two.example/v1"
+    )
+
+    assert key_a != key_b
+
+
+def test_translate_regions_cache_hit_returns_string_keys_without_provider_call(monkeypatch):
+    page = PageMetadata(
+        page_id="001",
+        image_path="input/001.png",
+        clean_image_path="output/chapter/clean_pages/001.png",
+        regions=[
+            Region(
+                id="p001_b001",
+                numeric_id=1,
+                type="dialogue",
+                bbox=(0, 0, 10, 10),
+                source_text="待って",
+                reading_order=1,
+            )
+        ],
+    )
+
+    monkeypatch.setattr(translate._cfg, "resolve_api_key", lambda provider, cfg=None: "sk-ant-test")
+    monkeypatch.setattr(translate._cfg, "get_provider_cfg", lambda provider, cfg=None: {"default_model": "claude-test"})
+    monkeypatch.setattr(translate, "_region_cache_key", lambda *a: "regions:test")
+    monkeypatch.setattr(translate, "_cache_get", lambda key: {1: "Khoan đã"})
+
+    def fail_provider(*args):
+        raise AssertionError("provider should not be called on cache hit")
+
+    monkeypatch.setattr(translate, "_call_anthropic_regions", fail_provider)
+
+    result = translate.translate_regions(page, provider="anthropic")
+
+    assert result == {"1": "Khoan đã"}
+
+
+def test_translate_regions_cache_miss_dispatches_and_writes_cache(monkeypatch):
+    page = PageMetadata(
+        page_id="001",
+        image_path="input/001.png",
+        clean_image_path="output/chapter/clean_pages/001.png",
+        regions=[
+            Region(
+                id="p001_b001",
+                numeric_id=1,
+                type="dialogue",
+                bbox=(0, 0, 10, 10),
+                source_text="待って",
+                reading_order=1,
+            )
+        ],
+    )
+    written = {}
+    seen = {}
+
+    monkeypatch.setattr(translate._cfg, "resolve_api_key", lambda provider, cfg=None: "sk-ant-test")
+    monkeypatch.setattr(translate._cfg, "get_provider_cfg", lambda provider, cfg=None: {"default_model": "claude-test"})
+    monkeypatch.setattr(translate, "_region_cache_key", lambda *a: "regions:test")
+    monkeypatch.setattr(translate, "_cache_get", lambda key: None)
+    monkeypatch.setattr(translate, "_cache_set", lambda key, result: written.update({key: result}))
+
+    def fake_anthropic(regions, target_lang, style, api_key, model):
+        seen.update({
+            "region_ids": [region.id for region in regions],
+            "target_lang": target_lang,
+            "style": style,
+            "api_key": api_key,
+            "model": model,
+        })
+        return {"p001_b001": "Khoan đã"}
+
+    monkeypatch.setattr(translate, "_call_anthropic_regions", fake_anthropic)
+
+    result = translate.translate_regions(page, target_lang="vi", provider="anthropic")
+
+    assert result == {"p001_b001": "Khoan đã"}
+    assert seen == {
+        "region_ids": ["p001_b001"],
+        "target_lang": "vi",
+        "style": "scanlation",
+        "api_key": "sk-ant-test",
+        "model": "claude-test",
+    }
+    assert written == {"regions:test": {"p001_b001": "Khoan đã"}}
+
+
+def test_translate_regions_rejects_invalid_provider():
+    page = PageMetadata(
+        page_id="001",
+        image_path="input/001.png",
+        clean_image_path="output/chapter/clean_pages/001.png",
+        regions=[
+            Region(
+                id="p001_b001",
+                numeric_id=1,
+                type="dialogue",
+                bbox=(0, 0, 10, 10),
+                source_text="待って",
+                reading_order=1,
+            )
+        ],
+    )
+
+    with pytest.raises(ValueError, match="Provider không hợp lệ"):
+        translate.translate_regions(page, provider="bad")
