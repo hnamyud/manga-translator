@@ -21,11 +21,11 @@ if (!apiClient.includes("/api/pages/artifacts?")) {
   throw new Error("getPageArtifacts must call backend page artifacts endpoint.");
 }
 
-if (!hook.includes('event.type === "page_started"') || !hook.includes("event.page_id")) {
+if (!hook.includes('event.type === "page_started"') || !hook.includes("const eventPageId = event.page_id ?? null")) {
   throw new Error("translation job hook must capture page_id on page_started.");
 }
 
-if (!hook.includes('event.type === "page_done"') || !hook.includes("page_id:")) {
+if (!hook.includes('event.type === "page_done"') || !hook.includes("page_id: eventPageId ?? (idx >= 0 ? current[idx].page_id ?? null : null)")) {
   throw new Error("translation job hook must preserve page_id on page_done.");
 }
 
