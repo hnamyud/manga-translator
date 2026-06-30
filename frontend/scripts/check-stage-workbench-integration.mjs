@@ -42,6 +42,6 @@ if (!stageWorkbench.includes("export function StageWorkbench")) {
   throw new Error("stage-workbench component must export StageWorkbench.");
 }
 
-if (!stageWorkbench.includes("getPageArtifacts({")) {
+if (!stageWorkbench.includes("getPageArtifacts(")) {
   throw new Error("stage-workbench must load page artifacts via getPageArtifacts.");
 }
