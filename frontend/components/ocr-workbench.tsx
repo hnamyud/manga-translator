@@ -63,6 +63,7 @@ function OcrWorkbenchBody({
   const [metadata, setMetadata] = useState<OcrMetadata | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [previewTab, setPreviewTab] = useState<string>("none");
 
   useEffect(() => {
     let cancelled = false;
@@ -113,11 +114,17 @@ function OcrWorkbenchBody({
   const defaultPreview = previewOptions[0]?.key ?? "none";
   const regions = metadata?.regions ?? [];
 
+  useEffect(() => {
+    if (!previewOptions.some((item) => item.key === previewTab)) {
+      setPreviewTab(defaultPreview);
+    }
+  }, [defaultPreview, previewOptions, previewTab]);
+
   return (
     <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)]">
       <div className="border-b border-border lg:border-b-0 lg:border-r">
         {previewOptions.length > 0 ? (
-          <Tabs defaultValue={defaultPreview} className="h-full gap-0">
+          <Tabs value={previewTab} onValueChange={setPreviewTab} className="h-full gap-0">
             <div className="border-b border-border p-4">
               <TabsList variant="line">
                 {previewOptions.map((item) => (
