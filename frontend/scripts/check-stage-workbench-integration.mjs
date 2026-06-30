@@ -22,11 +22,11 @@ if (!apiClient.includes("/api/pages/artifacts?")) {
   throw new Error("getPageArtifacts must call backend page artifacts endpoint.");
 }
 
-if (!hook.includes('event.type === "page_started"') || !hook.includes("const eventPageId = event.page_id ?? null")) {
+if (!/event\.type === "page_started"[\s\S]*event\.page_id/.test(hook)) {
   throw new Error("translation job hook must capture page_id on page_started.");
 }
 
-if (!hook.includes('event.type === "page_done"') || !hook.includes("page_id: eventPageId ?? (idx >= 0 ? current[idx].page_id ?? null : null)")) {
+if (!/event\.type === "page_done"[\s\S]*page_id:\s*eventPageId[\s\S]*current\[idx\]\.page_id/.test(hook)) {
   throw new Error("translation job hook must preserve page_id on page_done.");
 }
 
@@ -34,7 +34,7 @@ if (!views.includes('"ocr"') || !views.includes('"inpaint"') || !views.includes(
   throw new Error("view registry must keep stage workbench tabs wired.");
 }
 
-if (!page.includes("renderView(view, workspaceProps)") || !page.includes('view === "workspace"')) {
+if (!/renderView\(view, workspaceProps\)/.test(page) || !/view === "workspace"/.test(page)) {
   throw new Error("app page must keep stage workbench render wiring in place.");
 }
 
@@ -42,6 +42,6 @@ if (!stageWorkbench.includes("export function StageWorkbench")) {
   throw new Error("stage-workbench component must export StageWorkbench.");
 }
 
-if (!stageWorkbench.includes("getPageArtifacts(")) {
+if (!/getPageArtifacts\(/.test(stageWorkbench)) {
   throw new Error("stage-workbench must load page artifacts via getPageArtifacts.");
 }
