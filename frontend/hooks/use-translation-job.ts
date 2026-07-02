@@ -38,6 +38,7 @@ export function useTranslationJob() {
   const startControllerRef = useRef<AbortController | null>(null);
   const cancelControllerRef = useRef<AbortController | null>(null);
   const cancelRequestedRef = useRef(false);
+  const terminalEventSeenRef = useRef(false);
   const retryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   function selectPage(index: number) {
@@ -61,6 +62,7 @@ export function useTranslationJob() {
   async function start(input: { folder_path: string; provider: Provider; style: Style }) {
     startControllerRef.current?.abort();
     cancelRequestedRef.current = false;
+    terminalEventSeenRef.current = false;
     setJobId(null);
     setEvents([]);
     setProgress(0);
@@ -186,6 +188,7 @@ export function useTranslationJob() {
           if (event.type === "page_started" && event.page != null) {
             const eventPage = event.page;
             const eventPageName = event.page_name ?? "";
+            const eventPageId = event.page_id ?? null;
             setPages((current) => {
               const idx = current.findIndex((p) => p.page === eventPage);
               if (idx >= 0) {
@@ -194,6 +197,7 @@ export function useTranslationJob() {
                   ...next[idx],
                   status: "running",
                   name: eventPageName || next[idx].name,
+                  page_id: eventPageId ?? next[idx].page_id ?? null,
                 };
                 return next;
               }
@@ -202,6 +206,7 @@ export function useTranslationJob() {
                 {
                   page: eventPage,
                   name: eventPageName,
+                  page_id: eventPageId,
                   source_image_path: null,
                   image_path: null,
                   bubbles: [],
@@ -217,6 +222,7 @@ export function useTranslationJob() {
           if (event.type === "page_done" && event.page != null) {
             const eventPage = event.page;
             const eventPageName = event.page_name;
+            const eventPageId = event.page_id ?? null;
             const eventSourcePath = event.source_image_path ?? null;
             const eventImagePath = event.image_path ?? null;
             const eventBubbles = event.bubbles ?? [];
@@ -225,6 +231,7 @@ export function useTranslationJob() {
               const updated: PageResult = {
                 page: eventPage,
                 name: eventPageName ?? (idx >= 0 ? current[idx].name : ""),
+                page_id: eventPageId ?? (idx >= 0 ? current[idx].page_id ?? null : null),
                 source_image_path: eventSourcePath,
                 image_path: eventImagePath,
                 bubbles: eventBubbles,
@@ -254,6 +261,7 @@ export function useTranslationJob() {
 
           if (event.type === "completed" || event.type === "cancelled" || event.type === "failed") {
             cancelRequestedRef.current = false;
+            terminalEventSeenRef.current = true;
             setRunning(false);
           }
 
@@ -271,7 +279,7 @@ export function useTranslationJob() {
           }
         },
         () => {
-          if (closedByCleanup || !isJobActive()) {
+          if (closedByCleanup || terminalEventSeenRef.current || !isJobActive()) {
             return;
           }
 

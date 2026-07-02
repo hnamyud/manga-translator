@@ -61,6 +61,7 @@ class JobEvent(BaseModel):
     page_name: str | None = None
     source_image_path: str | None = None
     bubbles: list[BubbleTranslation] | None = None
+    page_id: str | None = None
 
 
 class ExportRequest(BaseModel):
