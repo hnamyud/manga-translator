@@ -79,3 +79,7 @@ if (!/view === "inpaint"[\s\S]*<InpaintWorkbench/.test(page)) {
 if (!/view === "translate"[\s\S]*<TranslateWorkbench/.test(page)) {
   throw new Error("app page must render TranslateWorkbench for the translate view.");
 }
+
+if (!hook.includes("terminalEventSeenRef")) {
+  throw new Error("translation job hook must not report backend disconnect after terminal events.");
+}

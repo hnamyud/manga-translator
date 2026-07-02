@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { imageUrl, PageResult } from "@/lib/api-client";
 import { StageWorkbench } from "@/components/stage-workbench";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -53,18 +53,13 @@ function InpaintWorkbenchBody({
     path: string | null | undefined;
   }>;
 }) {
-  const [previewTab, setPreviewTab] = useState(previewOptions[0]?.key ?? "none");
-
-  useEffect(() => {
-    if (!previewOptions.some((item) => item.key === previewTab)) {
-      setPreviewTab(previewOptions[0]?.key ?? "none");
-    }
-  }, [previewOptions, previewTab]);
+  const defaultPreview = useMemo(() => previewOptions[0]?.key ?? "none", [previewOptions]);
+  const [previewTab, setPreviewTab] = useState(defaultPreview);
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col">
       <div className="border-b border-border px-4 py-3">
-        <Tabs value={previewTab} onValueChange={setPreviewTab} className="gap-0">
+        <Tabs key={defaultPreview} value={previewTab} onValueChange={setPreviewTab} className="gap-0">
           <TabsList variant="line" className="flex w-full flex-wrap justify-start gap-2">
             {previewOptions.map((item) => (
               <TabsTrigger key={item.key} value={item.key}>

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { downloadUrl, imageUrl, PageResult } from "@/lib/api-client";
+import { useEffect, useMemo, useState } from "react";
+import { downloadUrl, imageUrl, PageArtifacts, PageResult } from "@/lib/api-client";
 import { StageWorkbench } from "@/components/stage-workbench";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
@@ -44,7 +44,8 @@ export function OcrWorkbench({ folderPath, selectedPage }: OcrWorkbenchProps) {
           return <WorkbenchMessage message="Không tìm thấy metadata OCR." />;
         }
 
-        return <OcrWorkbenchBody artifacts={artifacts} />;
+        const readyArtifacts = artifacts as PageArtifacts & { metadata_path: string };
+        return <OcrWorkbenchBody key={readyArtifacts.metadata_path} artifacts={readyArtifacts} />;
       }}
     </StageWorkbench>
   );
@@ -53,24 +54,25 @@ export function OcrWorkbench({ folderPath, selectedPage }: OcrWorkbenchProps) {
 function OcrWorkbenchBody({
   artifacts,
 }: {
-  artifacts: {
-    metadata_path: string;
-    detect_debug_path: string | null;
-    mask_debug_path: string | null;
-    source_image_path: string | null;
-  };
+  artifacts: PageArtifacts & { metadata_path: string };
 }) {
   const [metadata, setMetadata] = useState<OcrMetadata | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [previewTab, setPreviewTab] = useState<string>("none");
+  const previewOptions = useMemo(
+    () =>
+      [
+        { key: "detect", label: "Detect debug", path: artifacts.detect_debug_path },
+        { key: "mask", label: "Mask debug", path: artifacts.mask_debug_path },
+        { key: "source", label: "Ảnh gốc", path: artifacts.source_image_path },
+      ].filter((item) => Boolean(item.path)),
+    [artifacts.detect_debug_path, artifacts.mask_debug_path, artifacts.source_image_path],
+  );
+  const defaultPreview = previewOptions[0]?.key ?? "none";
+  const [previewTab, setPreviewTab] = useState<string>(defaultPreview);
 
   useEffect(() => {
     let cancelled = false;
-
-    setMetadata(null);
-    setLoading(true);
-    setError(null);
 
     fetch(downloadUrl(artifacts.metadata_path))
       .then(async (res) => {
@@ -97,20 +99,7 @@ function OcrWorkbenchBody({
     };
   }, [artifacts.metadata_path]);
 
-  const previewOptions = [
-    { key: "detect", label: "Detect debug", path: artifacts.detect_debug_path },
-    { key: "mask", label: "Mask debug", path: artifacts.mask_debug_path },
-    { key: "source", label: "Ảnh gốc", path: artifacts.source_image_path },
-  ].filter((item) => Boolean(item.path));
-
-  const defaultPreview = previewOptions[0]?.key ?? "none";
   const regions = Array.isArray(metadata?.regions) ? metadata.regions : [];
-
-  useEffect(() => {
-    if (!previewOptions.some((item) => item.key === previewTab)) {
-      setPreviewTab(defaultPreview);
-    }
-  }, [defaultPreview, previewOptions, previewTab]);
 
   if (loading) {
     return <WorkbenchMessage message="Đang tải dữ liệu OCR." />;
@@ -124,7 +113,7 @@ function OcrWorkbenchBody({
     <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)]">
       <div className="border-b border-border lg:border-b-0 lg:border-r">
         {previewOptions.length > 0 ? (
-          <Tabs value={previewTab} onValueChange={setPreviewTab} className="h-full gap-0">
+          <Tabs key={defaultPreview} value={previewTab} onValueChange={setPreviewTab} className="h-full gap-0">
             <div className="border-b border-border p-4">
               <TabsList variant="line">
                 {previewOptions.map((item) => (

@@ -38,6 +38,7 @@ export function useTranslationJob() {
   const startControllerRef = useRef<AbortController | null>(null);
   const cancelControllerRef = useRef<AbortController | null>(null);
   const cancelRequestedRef = useRef(false);
+  const terminalEventSeenRef = useRef(false);
   const retryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   function selectPage(index: number) {
@@ -61,6 +62,7 @@ export function useTranslationJob() {
   async function start(input: { folder_path: string; provider: Provider; style: Style }) {
     startControllerRef.current?.abort();
     cancelRequestedRef.current = false;
+    terminalEventSeenRef.current = false;
     setJobId(null);
     setEvents([]);
     setProgress(0);
@@ -259,6 +261,7 @@ export function useTranslationJob() {
 
           if (event.type === "completed" || event.type === "cancelled" || event.type === "failed") {
             cancelRequestedRef.current = false;
+            terminalEventSeenRef.current = true;
             setRunning(false);
           }
 
@@ -276,7 +279,7 @@ export function useTranslationJob() {
           }
         },
         () => {
-          if (closedByCleanup || !isJobActive()) {
+          if (closedByCleanup || terminalEventSeenRef.current || !isJobActive()) {
             return;
           }
 
