@@ -22,49 +22,6 @@ export function StageWorkbench({
   selectedPage,
   children,
 }: StageWorkbenchProps) {
-  const [artifacts, setArtifacts] = useState<PageArtifacts | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const trimmedFolderPath = folderPath.trim();
-
-    if (!trimmedFolderPath || !selectedPage || !selectedPage.page_id) {
-      setArtifacts(null);
-      setLoading(false);
-      setError(null);
-      return;
-    }
-
-    let cancelled = false;
-
-    setArtifacts(null);
-    setLoading(true);
-    setError(null);
-
-    getPageArtifacts({
-      folder_path: trimmedFolderPath,
-      page_id: selectedPage.page_id,
-    })
-      .then((result) => {
-        if (cancelled) return;
-        setArtifacts(result);
-      })
-      .catch((exc) => {
-        if (cancelled) return;
-        setArtifacts(null);
-        setError(exc instanceof Error ? exc.message : String(exc));
-      })
-      .finally(() => {
-        if (cancelled) return;
-        setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [folderPath, selectedPage]);
-
   const emptyMessage = !folderPath.trim()
     ? "Chưa chọn thư mục."
     : !selectedPage
@@ -85,12 +42,60 @@ export function StageWorkbench({
           {emptyMessage ? (
             <StageWorkbenchMessage message={emptyMessage} />
           ) : (
-            children({ artifacts, loading, error })
+            <StageWorkbenchFetcher
+              key={`${folderPath.trim()}|${selectedPage?.page_id ?? ""}`}
+              folderPath={folderPath.trim()}
+              pageId={selectedPage!.page_id!}
+            >
+              {children}
+            </StageWorkbenchFetcher>
           )}
         </div>
       </div>
     </div>
   );
+}
+
+function StageWorkbenchFetcher({
+  folderPath,
+  pageId,
+  children,
+}: {
+  folderPath: string;
+  pageId: string;
+  children: (data: {
+    artifacts: PageArtifacts | null;
+    loading: boolean;
+    error: string | null;
+  }) => ReactNode;
+}) {
+  const [artifacts, setArtifacts] = useState<PageArtifacts | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    getPageArtifacts({ folder_path: folderPath, page_id: pageId })
+      .then((result) => {
+        if (cancelled) return;
+        setArtifacts(result);
+      })
+      .catch((exc) => {
+        if (cancelled) return;
+        setError(exc instanceof Error ? exc.message : String(exc));
+      })
+      .finally(() => {
+        if (cancelled) return;
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [folderPath, pageId]);
+
+  return children({ artifacts, loading, error });
 }
 
 function StageWorkbenchMessage({
