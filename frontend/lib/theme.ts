@@ -100,4 +100,4 @@ export function subscribeThemeMode(listener: () => void) {
   };
 }
 
-export const themeInitScript = `try { var key = ${JSON.stringify(THEME_STORAGE_KEY)}; var value = window.localStorage.getItem(key); if (value === "light" || value === "dark") { document.documentElement.classList.toggle("dark", value === "dark"); } } catch {}`;
+export const themeInitScript = `try { var key = ${JSON.stringify(THEME_STORAGE_KEY)}; var value = window.localStorage.getItem(key); var theme = value === "light" || value === "dark" ? value : "dark"; document.documentElement.classList.toggle("dark", theme === "dark"); } catch { document.documentElement.classList.add("dark"); }`;
