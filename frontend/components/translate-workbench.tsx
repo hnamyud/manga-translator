@@ -83,13 +83,13 @@ function TranslateWorkbenchBody({
       <div className="flex min-h-0 flex-col border-b border-border lg:border-b-0 lg:border-r">
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
           <div>
-            <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Ban dich</h2>
+            <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Bản dịch</h2>
             <p className="mt-1 text-xs text-muted-foreground">
               Provider `{provider}` · Style `{style}` · Model `{modelName || "-"}`
             </p>
           </div>
           <p className="max-w-xs text-right text-xs text-muted-foreground">
-            Chinh sua chi luu local. Chua co save hoac rerender.
+            Chỉnh sửa chỉ lưu local. Chưa có save hoặc rerender.
           </p>
         </div>
 
@@ -101,7 +101,7 @@ function TranslateWorkbenchBody({
               className="max-h-full w-full rounded border border-border bg-background object-contain"
             />
           ) : (
-            <WorkbenchMessage message="Khong co anh final cho trang nay." />
+            <WorkbenchMessage message="Không có ảnh final cho trang này." />
           )}
         </div>
       </div>
@@ -109,8 +109,8 @@ function TranslateWorkbenchBody({
       <div className="flex min-h-0 flex-col bg-card/20">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
-            <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Danh sach bubble</h2>
-            <p className="mt-1 text-xs text-muted-foreground">{bubbles.length} bubble tu `selectedPage.bubbles`</p>
+            <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Danh sách bubble</h2>
+            <p className="mt-1 text-xs text-muted-foreground">{bubbles.length} bubble từ `selectedPage.bubbles`</p>
           </div>
           <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
             Page {selectedPage.page}
@@ -118,7 +118,7 @@ function TranslateWorkbenchBody({
         </div>
 
         {bubbles.length === 0 ? (
-          <WorkbenchMessage message="Trang nay chua co bubble de dich." />
+          <WorkbenchMessage message="Trang này chưa có bubble để dịch." />
         ) : (
           <div className="min-h-0 flex-1 overflow-auto p-4">
             <div className="space-y-4">
@@ -144,7 +144,7 @@ function TranslateWorkbenchBody({
                       <div className="space-y-1">
                         <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">VI</p>
                         <Textarea
-                          aria-label={`Ban dich cho bubble ${bubble.id}`}
+                          aria-label={`Bản dịch cho bubble ${bubble.id}`}
                           value={text}
                           onChange={(event) => onEditBubble(selectedPage.page, bubble.id, event.target.value)}
                           rows={Math.max(3, text.split("\n").length)}
