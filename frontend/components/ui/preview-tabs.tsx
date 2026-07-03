@@ -1,0 +1,73 @@
+"use client"
+
+import * as React from "react"
+
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
+import { WorkbenchMessage } from "@/components/ui/empty-state"
+import { cn } from "@/lib/utils"
+
+export type PreviewCategory = "input" | "intermediate" | "output"
+
+export type PreviewOption = {
+  key: string
+  label: string
+  path: string | null
+  category: PreviewCategory
+}
+
+const categoryDotClass: Record<PreviewCategory, string> = {
+  input: "bg-muted-foreground/50",
+  intermediate: "bg-muted-foreground/30",
+  output: "bg-chart-3",
+}
+
+export function PreviewTabs({
+  options,
+  imageUrlFn,
+}: {
+  options: PreviewOption[]
+  imageUrlFn: (path: string) => string
+}) {
+  const valid = options.filter((option) => option.path)
+  const [active, setActive] = React.useState(valid[0]?.key)
+
+  if (valid.length === 0) {
+    return <WorkbenchMessage message="Không có ảnh xem trước." />
+  }
+
+  return (
+    <Tabs
+      key={valid[0]?.key}
+      value={active}
+      onValueChange={setActive}
+      className="h-full gap-0"
+    >
+      <div className="border-b border-border px-4 py-3">
+        <TabsList variant="line">
+          {valid.map((option) => (
+            <TabsTrigger key={option.key} value={option.key}>
+              <span
+                className={cn(
+                  "size-1.5 rounded-full",
+                  categoryDotClass[option.category]
+                )}
+              />
+              {option.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </div>
+      {valid.map((option) => (
+        <TabsContent key={option.key} value={option.key} className="m-0 h-full">
+          <div className="flex h-full min-h-0 items-center justify-center bg-muted/20 p-4">
+            <img
+              src={imageUrlFn(option.path!)}
+              alt={option.label}
+              className="max-h-full w-full rounded border border-border bg-background object-contain"
+            />
+          </div>
+        </TabsContent>
+      ))}
+    </Tabs>
+  )
+}
