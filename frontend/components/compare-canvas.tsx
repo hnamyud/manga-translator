@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { imageUrl, PageResult } from "@/lib/api-client";
 
 type Props = {
@@ -8,11 +8,11 @@ type Props = {
 };
 
 export function CompareCanvas({ page }: Props) {
-  const [split, setSplit] = useState(50);
+  return <CompareCanvasBody key={page?.page_id ?? page?.image_path ?? "empty"} page={page} />;
+}
 
-  useEffect(() => {
-    setSplit(50);
-  }, [page?.page_id]);
+function CompareCanvasBody({ page }: Props) {
+  const [split, setSplit] = useState(50);
 
   if (!page || !page.image_path) {
     return (
