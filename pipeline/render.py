@@ -218,6 +218,10 @@ def render_regions(
         logger.info("Using font: %s", font_path.name)
 
     for region in regions:
+        if not (region.source_text or "").strip():
+            continue
+        if region.type == "sfx":
+            continue
         text_vi = region.translations.get(target_lang, "").strip()
         if not text_vi:
             continue

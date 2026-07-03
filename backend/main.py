@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Thread
 
+import cv2
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -18,18 +19,25 @@ from backend.jobs import run_translation_job as run_job
 from backend.schemas import (
     ExportRequest,
     ExportResponse,
+    RegeneratePageRequest,
+    SavePageMetadataRequest,
     SaveSettingsRequest,
     SettingsResponse,
+    BubbleTranslation,
     TranslateJobRequest,
     TranslateJobResponse,
 )
 from pipeline import config
+from pipeline.inpaint import make_region_mask, remove_text_regions
+from pipeline.models import PageMetadata
+from pipeline.render import render_regions
 from pipeline.translate import STYLE_PROMPTS
 
 logger = logging.getLogger(__name__)
 
 _OUTPUT_ROOT = get_output_dir().resolve()
 _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff")
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class PageArtifactsResponse(BaseModel):
@@ -42,6 +50,11 @@ class PageArtifactsResponse(BaseModel):
     final_image_path: str | None = None
 
 
+class RegeneratePageResponse(BaseModel):
+    artifacts: PageArtifactsResponse
+    bubbles: list[BubbleTranslation]
+
+
 def _safe_path(path_str: str) -> Path:
     candidate = Path(path_str).resolve()
     if not candidate.is_file():
@@ -49,6 +62,20 @@ def _safe_path(path_str: str) -> Path:
     if _OUTPUT_ROOT not in candidate.parents and candidate != _OUTPUT_ROOT:
         raise HTTPException(status_code=403, detail="Access denied")
     return candidate
+
+
+def _safe_segment(value: str, label: str) -> str:
+    if not value or not _SAFE_SEGMENT_RE.fullmatch(value):
+        raise HTTPException(status_code=400, detail=f"Invalid {label}")
+    return value
+
+
+def _ensure_within(base: Path, candidate: Path) -> Path:
+    resolved_base = base.resolve()
+    resolved_candidate = candidate.resolve()
+    if resolved_candidate != resolved_base and resolved_base not in resolved_candidate.parents:
+        raise HTTPException(status_code=403, detail="Access denied")
+    return resolved_candidate
 
 
 def _existing_path(path: Path) -> str | None:
@@ -76,6 +103,60 @@ def _find_source_image_path(chapter_dir: Path, page_id: str) -> str | None:
         return None
 
     return str(originals[page_number - 1])
+
+
+def _chapter_dir_for(folder_path: str) -> Path:
+    return get_output_dir() / Path(folder_path).name
+
+
+def _metadata_path(chapter_dir: Path, page_id: str) -> Path:
+    safe_page_id = _safe_segment(page_id, "page_id")
+    return _ensure_within(chapter_dir / "metadata", chapter_dir / "metadata" / f"{safe_page_id}.json")
+
+
+def _read_page_metadata(chapter_dir: Path, page_id: str) -> PageMetadata:
+    metadata_path = _metadata_path(chapter_dir, page_id)
+    if not metadata_path.is_file():
+        raise HTTPException(status_code=404, detail="Metadata not found")
+    return PageMetadata.read_json(metadata_path)
+
+
+def _translatable_regions(metadata: PageMetadata):
+    return [
+        region
+        for region in metadata.regions
+        if region.type != "sfx" and (region.source_text or "").strip()
+    ]
+
+
+def _bubble_payload(metadata: PageMetadata, target_lang: str) -> list[BubbleTranslation]:
+    return [
+        BubbleTranslation(
+            id=region.numeric_id,
+            text_jp=region.source_text or "",
+            text_vi=region.translations.get(target_lang, ""),
+        )
+        for region in metadata.regions
+    ]
+
+
+def _page_artifacts(
+    chapter_dir: Path,
+    page_id: str,
+    folder_path: str,
+    target_lang: str = "vi",
+) -> PageArtifactsResponse:
+    safe_page_id = _safe_segment(page_id, "page_id")
+    safe_target_lang = _safe_segment(target_lang, "target_lang")
+    return PageArtifactsResponse(
+        page_id=safe_page_id,
+        source_image_path=_find_source_image_path(chapter_dir, safe_page_id),
+        metadata_path=_existing_path(chapter_dir / "metadata" / f"{safe_page_id}.json"),
+        detect_debug_path=_existing_path(chapter_dir / "debug" / f"{safe_page_id}_detect.png"),
+        mask_debug_path=_existing_path(chapter_dir / "debug" / f"{safe_page_id}_mask.png"),
+        clean_image_path=_existing_path(chapter_dir / "clean_pages" / f"{safe_page_id}.png"),
+        final_image_path=_existing_path(chapter_dir / safe_target_lang / f"{safe_page_id}.png"),
+    )
 
 
 @asynccontextmanager
@@ -189,15 +270,92 @@ def image_file(path: str) -> FileResponse:
 
 @app.get("/api/pages/artifacts", response_model=PageArtifactsResponse)
 def get_page_artifacts(folder_path: str, page_id: str) -> PageArtifactsResponse:
-    chapter_dir = get_output_dir() / Path(folder_path).name
-    return PageArtifactsResponse(
-        page_id=page_id,
-        source_image_path=_find_source_image_path(chapter_dir, page_id),
-        metadata_path=_existing_path(chapter_dir / "metadata" / f"{page_id}.json"),
-        detect_debug_path=_existing_path(chapter_dir / "debug" / f"{page_id}_detect.png"),
-        mask_debug_path=_existing_path(chapter_dir / "debug" / f"{page_id}_mask.png"),
-        clean_image_path=_existing_path(chapter_dir / "clean_pages" / f"{page_id}.png"),
-        final_image_path=_existing_path(chapter_dir / "vi" / f"{page_id}.png"),
+    chapter_dir = _chapter_dir_for(folder_path)
+    return _page_artifacts(chapter_dir, page_id, folder_path)
+
+
+@app.get("/api/pages/metadata")
+def get_page_metadata(folder_path: str, page_id: str) -> dict:
+    chapter_dir = _chapter_dir_for(folder_path)
+    return _read_page_metadata(chapter_dir, page_id).to_dict()
+
+
+@app.put("/api/pages/metadata")
+def save_page_metadata(request: SavePageMetadataRequest) -> dict:
+    chapter_dir = _chapter_dir_for(request.folder_path)
+    existing = _read_page_metadata(chapter_dir, request.page_id)
+    metadata = PageMetadata.from_dict(request.metadata)
+    if metadata.page_id != request.page_id:
+        raise HTTPException(status_code=400, detail="Metadata page_id mismatch")
+    metadata.image_path = existing.image_path
+    metadata.clean_image_path = existing.clean_image_path
+    metadata_path = _metadata_path(chapter_dir, request.page_id)
+    metadata.write_json(metadata_path)
+    return metadata.to_dict()
+
+
+@app.post("/api/pages/regenerate", response_model=RegeneratePageResponse)
+def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
+    chapter_dir = _chapter_dir_for(request.folder_path)
+    page_id = _safe_segment(request.page_id, "page_id")
+    target_lang = _safe_segment(request.target_lang, "target_lang")
+    metadata = _read_page_metadata(chapter_dir, request.page_id)
+    if metadata.page_id != page_id:
+        raise HTTPException(status_code=400, detail="Metadata page_id mismatch")
+    work_dir = chapter_dir / "work"
+    clean_dir = chapter_dir / "clean_pages"
+    source_path = _ensure_within(work_dir, Path(metadata.image_path))
+    current_clean_path = _ensure_within(clean_dir, Path(metadata.clean_image_path))
+
+    if request.translate_missing:
+        from pipeline.phase_b import run_phase_b_for_page
+
+        metadata.image_path = str(source_path)
+        metadata.clean_image_path = str(current_clean_path)
+        result = run_phase_b_for_page(
+            metadata,
+            chapter_dir,
+            target_lang,
+            request.style,
+            request.provider,
+        )
+        return RegeneratePageResponse(
+            artifacts=_page_artifacts(chapter_dir, page_id, request.folder_path, target_lang),
+            bubbles=result.bubbles,
+        )
+
+    regions = _translatable_regions(metadata)
+    source_image = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
+    if source_image is None:
+        raise HTTPException(status_code=500, detail="Could not read source image")
+
+    clean_image = remove_text_regions(source_path, regions)
+
+    clean_path = clean_dir / f"{page_id}.png"
+    _ensure_within(clean_dir, clean_path)
+    clean_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(clean_path), clean_image):
+        raise HTTPException(status_code=500, detail="Could not write clean image")
+
+    debug_dir = chapter_dir / "debug"
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    mask = make_region_mask(source_image, regions)
+    if not cv2.imwrite(str(debug_dir / f"{page_id}_mask.png"), mask):
+        raise HTTPException(status_code=500, detail="Could not write mask debug image")
+
+    metadata.clean_image_path = str(clean_path)
+    rendered = render_regions(clean_image, metadata.regions, target_lang)
+    final_dir = chapter_dir / target_lang
+    final_path = final_dir / f"{page_id}.png"
+    _ensure_within(final_dir, final_path)
+    final_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(final_path), rendered):
+        raise HTTPException(status_code=500, detail="Could not write final image")
+
+    metadata.write_json(_metadata_path(chapter_dir, page_id))
+    return RegeneratePageResponse(
+        artifacts=_page_artifacts(chapter_dir, page_id, request.folder_path, target_lang),
+        bubbles=_bubble_payload(metadata, target_lang),
     )
 
 

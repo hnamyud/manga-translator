@@ -71,3 +71,18 @@ class ExportRequest(BaseModel):
 
 class ExportResponse(BaseModel):
     archive_path: str
+
+
+class SavePageMetadataRequest(BaseModel):
+    folder_path: str
+    page_id: str
+    metadata: dict
+
+
+class RegeneratePageRequest(BaseModel):
+    folder_path: str
+    page_id: str
+    target_lang: str = "vi"
+    style: str = "scanlation"
+    provider: str = "anthropic"
+    translate_missing: bool = False

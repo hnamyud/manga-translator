@@ -20,8 +20,36 @@ if (!apiClient.includes("export async function getPageArtifacts")) {
   throw new Error("api-client must expose getPageArtifacts.");
 }
 
+if (!apiClient.includes("export type Region")) {
+  throw new Error("api-client must export Region metadata type.");
+}
+
+if (!apiClient.includes("export type PageMetadata")) {
+  throw new Error("api-client must export PageMetadata metadata type.");
+}
+
+if (!apiClient.includes("export async function getPageMetadata")) {
+  throw new Error("api-client must expose getPageMetadata.");
+}
+
+if (!apiClient.includes("export async function savePageMetadata")) {
+  throw new Error("api-client must expose savePageMetadata.");
+}
+
+if (!apiClient.includes("export async function regeneratePage")) {
+  throw new Error("api-client must expose regeneratePage.");
+}
+
 if (!apiClient.includes("/api/pages/artifacts?")) {
   throw new Error("getPageArtifacts must call backend page artifacts endpoint.");
+}
+
+if (!apiClient.includes("/api/pages/metadata?")) {
+  throw new Error("getPageMetadata must call backend page metadata endpoint.");
+}
+
+if (!apiClient.includes("/api/pages/regenerate")) {
+  throw new Error("regeneratePage must call backend page regenerate endpoint.");
 }
 
 if (!/event\.type === "page_started"[\s\S]*event\.page_id/.test(hook)) {
@@ -46,6 +74,34 @@ if (!/export function OcrWorkbench/.test(ocrWorkbench)) {
 
 if (!ocrWorkbench.includes("metadata_path")) {
   throw new Error("ocr-workbench must reference metadata_path.");
+}
+
+if (!/getPageMetadata\(/.test(ocrWorkbench)) {
+  throw new Error("ocr-workbench must load OCR metadata via getPageMetadata.");
+}
+
+if (/downloadUrl\(artifacts\.metadata_path/.test(ocrWorkbench)) {
+  throw new Error("ocr-workbench must not fetch OCR metadata through downloadUrl(metadata_path).");
+}
+
+if (!/savePageMetadata\(/.test(ocrWorkbench)) {
+  throw new Error("ocr-workbench must save OCR metadata via savePageMetadata.");
+}
+
+if (!/regeneratePage\(/.test(ocrWorkbench)) {
+  throw new Error("ocr-workbench must regenerate pages via regeneratePage.");
+}
+
+if (!ocrWorkbench.includes("source_text") || !ocrWorkbench.includes("bubble_bbox") || !ocrWorkbench.includes("text_boxes")) {
+  throw new Error("ocr-workbench must expose selected region source_text, bubble_bbox, and text_boxes editors.");
+}
+
+if (!ocrWorkbench.includes("jsonErrors") || !ocrWorkbench.includes("hasJsonErrors")) {
+  throw new Error("ocr-workbench must track invalid JSON editor state.");
+}
+
+if (!/disabled=\{saving \|\| regenerating \|\| !metadata \|\| hasJsonErrors\}/.test(ocrWorkbench)) {
+  throw new Error("ocr-workbench must block save/regenerate while JSON fields are invalid.");
 }
 
 if (!ocrWorkbench.includes("detect_debug_path") || !ocrWorkbench.includes("mask_debug_path") || !ocrWorkbench.includes("source_image_path")) {

@@ -27,6 +27,7 @@ output/
 *.log
 
 .worktrees/
+.opencode/
 
 # frontend / tauri build artifacts
 /frontend/.next/
@@ -36,3 +37,4 @@ output/
 /frontend/src-tauri/gen/
 /frontend/src-tauri/binaries/
 /frontend/example-ui/
+/tests/

@@ -173,7 +173,11 @@ def _parse_response(raw: str) -> dict[int, str]:
 
 def _translation_text_regions(metadata_or_regions: PageMetadata | list[Region]) -> list[Region]:
     regions = metadata_or_regions.regions if isinstance(metadata_or_regions, PageMetadata) else metadata_or_regions
-    return [region for region in regions if (region.source_text or "").strip()]
+    return [
+        region
+        for region in regions
+        if region.type != "sfx" and (region.source_text or "").strip()
+    ]
 
 
 def _build_region_user_message(regions: list[Region], target_lang: str) -> str:

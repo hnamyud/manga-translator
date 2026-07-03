@@ -100,36 +100,51 @@ def _fallback_fill(img_bgr: np.ndarray, boxes: list[BubbleBox]) -> np.ndarray:
 # Public API
 # ──────────────────────────────────────────────
 
-def make_region_mask(img_shape: tuple[int, int, int],
+def _region_should_inpaint(region: Region) -> bool:
+    return region.type != "sfx" and bool((region.source_text or "").strip())
+
+
+def make_region_mask(img_shape: tuple[int, int, int] | np.ndarray,
                      regions: list[Region],
                      pad: int = 4) -> np.ndarray:
-    h, w = img_shape[:2]
+    image = img_shape if isinstance(img_shape, np.ndarray) else None
+    h, w = img_shape.shape[:2] if image is not None else img_shape[:2]
     mask = np.zeros((h, w), dtype=np.uint8)
     for region in regions:
+        if not _region_should_inpaint(region):
+            continue
         for box in region.text_boxes:
             x1, y1, x2, y2 = box
-            xa = max(int(x1) - pad, 0)
-            ya = max(int(y1) - pad, 0)
-            xb = min(int(x2) + pad, w)
-            yb = min(int(y2) + pad, h)
-            cv2.rectangle(mask, (xa, ya), (xb, yb), 255, thickness=-1)
+            xa = max(int(x1), 0)
+            ya = max(int(y1), 0)
+            xb = min(int(x2) + 1, w)
+            yb = min(int(y2) + 1, h)
+            if xa >= xb or ya >= yb:
+                continue
+            if image is None:
+                cv2.rectangle(mask, (max(xa - pad, 0), max(ya - pad, 0)),
+                              (min(xb + pad, w), min(yb + pad, h)), 255,
+                              thickness=-1)
+                continue
+
+            crop = image[ya:yb, xa:xb]
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            glyph_mask = np.where(gray < 180, 255, 0).astype(np.uint8)
+            if pad > 0:
+                kernel_size = pad * 2 + 1
+                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+                glyph_mask = cv2.dilate(glyph_mask, kernel, iterations=1)
+            mask[ya:yb, xa:xb] = np.maximum(mask[ya:yb, xa:xb], glyph_mask)
     return mask
 
 
 def _fallback_fill_regions(img_bgr: np.ndarray,
                            regions: list[Region],
                            pad: int = 4) -> np.ndarray:
-    out = img_bgr.copy()
-    for region in regions:
-        for box in region.text_boxes:
-            x1, y1, x2, y2 = box
-            xa = max(int(x1) - pad, 0)
-            ya = max(int(y1) - pad, 0)
-            xb = min(int(x2) + pad, out.shape[1])
-            yb = min(int(y2) + pad, out.shape[0])
-            cv2.rectangle(out, (xa, ya), (xb, yb),
-                          (255, 255, 255), thickness=-1)
-    return out
+    mask = make_region_mask(img_bgr, regions, pad=pad)
+    if not np.any(mask):
+        return img_bgr
+    return cv2.inpaint(img_bgr, mask, 3, cv2.INPAINT_TELEA)
 
 
 def _scale_regions(regions: list[Region],
@@ -182,7 +197,7 @@ def remove_text_regions(image_path: str | Path,
         for r in regions
     ]
 
-    has_text = any(r.text_boxes for r in safe_regions)
+    has_text = any(r.text_boxes and _region_should_inpaint(r) for r in safe_regions)
     if not safe_regions or not has_text:
         return img_bgr
 
@@ -199,7 +214,7 @@ def remove_text_regions(image_path: str | Path,
     else:
         work_regions = safe_regions
 
-    mask = make_region_mask(work_img.shape, work_regions)
+    mask = make_region_mask(work_img, work_regions)
 
     iopaint_url = get_iopaint_url()
     result = None

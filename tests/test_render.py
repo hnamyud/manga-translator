@@ -99,3 +99,57 @@ def test_render_regions_skips_whitespace_translation(monkeypatch):
 
     assert np.array_equal(out, image)
     assert called["fit"] is False
+
+
+def test_render_regions_skips_empty_source_text_even_with_stale_translation(monkeypatch):
+    image = np.full((80, 80, 3), 255, dtype=np.uint8)
+    regions = [
+        Region(
+            id="p001_b001",
+            numeric_id=1,
+            type="dialogue",
+            bbox=(0, 0, 60, 60),
+            source_text="",
+            translations={"vi": "Cũ"},
+        )
+    ]
+
+    called = {"fit": False}
+
+    def fake_fit_font_size(*args, **kwargs):
+        called["fit"] = True
+        raise AssertionError("should not fit empty source text candidate")
+
+    monkeypatch.setattr(render, "_fit_font_size", fake_fit_font_size)
+
+    out = render.render_regions(image, regions, "vi")
+
+    assert np.array_equal(out, image)
+    assert called["fit"] is False
+
+
+def test_render_regions_skips_sfx_by_default(monkeypatch):
+    image = np.full((80, 80, 3), 255, dtype=np.uint8)
+    regions = [
+        Region(
+            id="p001_s001",
+            numeric_id=1,
+            type="sfx",
+            bbox=(0, 0, 60, 60),
+            source_text="ドカッ",
+            translations={"vi": "Rầm"},
+        )
+    ]
+
+    called = {"fit": False}
+
+    def fake_fit_font_size(*args, **kwargs):
+        called["fit"] = True
+        raise AssertionError("should not fit sfx translation")
+
+    monkeypatch.setattr(render, "_fit_font_size", fake_fit_font_size)
+
+    out = render.render_regions(image, regions, "vi")
+
+    assert np.array_equal(out, image)
+    assert called["fit"] is False

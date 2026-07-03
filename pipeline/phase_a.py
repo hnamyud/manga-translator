@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -24,6 +25,8 @@ def _detect_overlay(image: np.ndarray, regions: list[Region]) -> np.ndarray:
     for region in regions:
         x1, y1, x2, y2 = region.bbox
         cv2.rectangle(overlay, (x1, y1), (x2, y2), (0, 0, 255), thickness=2)
+        for tx1, ty1, tx2, ty2 in region.text_boxes:
+            cv2.rectangle(overlay, (tx1, ty1), (tx2, ty2), (0, 255, 0), thickness=2)
     return overlay
 
 
@@ -48,16 +51,27 @@ def run_phase_a_for_image(
         page_id = page.page_id
         page_image_path = Path(page.image_path)
         detected = detect_regions(page_image_path, page_id, source_lang=source_lang)
-        recognized = recognize_regions(page_image_path, detected, source_lang=source_lang)
-        populated = [region for region in recognized if (region.source_text or "").strip()]
-        ordered = apply_reading_order(populated, direction=reading_direction)
+        recognized = [
+            replace(
+                region,
+                source_text=(region.source_text or "").strip(),
+                confidence=region.confidence if (region.source_text or "").strip() else 0.0,
+            )
+            for region in recognize_regions(page_image_path, detected, source_lang=source_lang)
+        ]
+        reviewable = [
+            region
+            for region in recognized
+            if (region.source_text or "").strip() or region.text_boxes
+        ]
+        ordered = apply_reading_order(reviewable, direction=reading_direction)
 
         page_image = cv2.imread(str(page_image_path))
         if page_image is None:
             raise FileNotFoundError(f"Cannot read preprocessed image: {page_image_path}")
 
         _write_image(debug_dir / f"{page_id}_detect.png", _detect_overlay(page_image, detected))
-        _write_image(debug_dir / f"{page_id}_mask.png", make_region_mask(page_image.shape, ordered))
+        _write_image(debug_dir / f"{page_id}_mask.png", make_region_mask(page_image, ordered))
         clean_image = remove_text_regions(page_image_path, ordered)
         clean_path = clean_dir / f"{page_id}.png"
         _write_image(clean_path, clean_image)

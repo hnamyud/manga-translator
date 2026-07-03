@@ -86,7 +86,7 @@ def test_call_anthropic_parses_response(monkeypatch):
     assert result == {7: "Khoan đã"}
 
 
-def test_build_region_user_message_includes_lang_type_and_region_ids():
+def test_build_region_user_message_excludes_sfx_regions_by_default():
     regions = [
         Region(
             id="p001_b001",
@@ -114,8 +114,8 @@ def test_build_region_user_message_includes_lang_type_and_region_ids():
     assert '"id": "p001_b001"' in message
     assert '"type": "dialogue"' in message
     assert '"text": "待って"' in message
-    assert '"id": "p001_s001"' in message
-    assert '"type": "sfx"' in message
+    assert "p001_s001" not in message
+    assert "ドカッ" not in message
 
 
 def test_build_region_user_message_excludes_empty_source_text_regions():
@@ -166,6 +166,29 @@ def test_translation_text_regions_excludes_none_source_text_without_crashing():
     result = translate._translation_text_regions(regions)
 
     assert [region.id for region in result] == ["p001_b002"]
+
+
+def test_translation_text_regions_excludes_sfx_regions():
+    regions = [
+        Region(
+            id="p001_s001",
+            numeric_id=1,
+            type="sfx",
+            bbox=(0, 0, 10, 10),
+            source_text="ドカッ",
+        ),
+        Region(
+            id="p001_b001",
+            numeric_id=2,
+            type="dialogue",
+            bbox=(10, 10, 20, 20),
+            source_text="待って",
+        ),
+    ]
+
+    result = translate._translation_text_regions(regions)
+
+    assert [region.id for region in result] == ["p001_b001"]
 
 
 def test_parse_region_response_handles_string_ids_and_translations_wrapper():
