@@ -1,7 +1,7 @@
 "use client";
 
 import { cn } from "@/lib/utils";
-import { FolderOpen, ScanText, Paintbrush, Languages, Settings } from "lucide-react";
+import { FolderOpen, ScanText, Paintbrush, Languages, Settings as SettingsIcon } from "lucide-react";
 import { MAIN_NAV_ITEMS, SETTINGS_NAV_ITEM, View } from "@/components/views";
 
 const ICONS: Record<string, typeof FolderOpen> = {
@@ -9,7 +9,7 @@ const ICONS: Record<string, typeof FolderOpen> = {
   ScanText,
   Paintbrush,
   Languages,
-  Settings,
+  Settings: SettingsIcon,
 };
 
 export function NavRail({
@@ -61,10 +61,7 @@ export function NavRail({
             : "text-muted-foreground hover:bg-muted hover:text-foreground",
         )}
       >
-        {(() => {
-          const Icon = ICONS[settings.icon];
-          return <Icon className="size-5" aria-hidden="true" />;
-        })()}
+        <SettingsIcon className="size-5" aria-hidden="true" />
       </button>
     </nav>
   );

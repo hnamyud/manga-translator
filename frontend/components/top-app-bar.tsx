@@ -10,6 +10,8 @@ import {
   subscribeThemeMode,
 } from "@/lib/theme";
 
+const APP_VERSION = "v1.0";
+
 export function TopAppBar() {
   const themeMode = useSyncExternalStore(
     subscribeThemeMode,
@@ -28,7 +30,7 @@ export function TopAppBar() {
       <div className="flex items-center gap-2">
         <GitBranch className="size-4 text-foreground" aria-hidden="true" />
         <h1 className="font-mono text-[11px] tracking-tighter text-foreground">
-          MangaPipeline v1.0
+          MangaPipeline {APP_VERSION}
         </h1>
       </div>
       <button

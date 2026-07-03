@@ -80,7 +80,7 @@ function renderView(view: View, workspaceProps: WorkspaceViewProps) {
       />
     );
   }
-  return <PlaceholderView view={view} />;
+  return null;
 }
 
 function WorkspaceView({
@@ -208,20 +208,3 @@ function BackendWaitingView({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-function PlaceholderView({ view }: { view: View }) {
-  const labels: Record<Exclude<View, "workspace" | "settings">, string> = {
-    ocr: "Quy trình OCR",
-    inpaint: "Trình chỉnh sửa Inpaint",
-    translate: "Dịch thuật",
-  };
-  return (
-    <div className="flex h-full flex-1 items-center justify-center bg-background text-foreground">
-      <div className="rounded-lg border border-dashed border-border bg-card/40 px-12 py-16 text-center">
-        <p className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
-          {labels[view as keyof typeof labels]}
-        </p>
-        <p className="mt-2 text-xs text-muted-foreground">Sắp ra mắt.</p>
-      </div>
-    </div>
-  );
-}
