@@ -23,6 +23,7 @@ export function SettingsView() {
   const [original, setOriginal] = useState<Settings>(EMPTY_SETTINGS);
   const [saving, setSaving] = useState(false);
   const [editingProvider, setEditingProvider] = useState<Provider>(EMPTY_SETTINGS.default_provider);
+  const dirty = JSON.stringify(settings) !== JSON.stringify(original);
 
   useEffect(() => {
     getSettings()
@@ -236,12 +237,12 @@ export function SettingsView() {
                 setSettings(original);
                 setEditingProvider(original.default_provider);
               }}
-              disabled={saving}
+              disabled={saving || !dirty}
             >
-              DISCARD
+              Hủy thay đổi
             </Button>
-            <Button type="button" variant="default" onClick={handleSave} disabled={saving}>
-              {saving ? "Đang lưu..." : "SAVE CHANGES"}
+            <Button type="button" variant="default" onClick={handleSave} disabled={saving || !dirty}>
+              {saving ? "Đang lưu..." : "Lưu thay đổi"}
             </Button>
           </div>
         </div>
