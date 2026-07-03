@@ -13,6 +13,7 @@ import {
 } from "@/lib/api-client";
 import { StageWorkbench } from "@/components/stage-workbench";
 import { Button } from "@/components/ui/button";
+import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -439,22 +440,4 @@ function formatJson(value: unknown): string {
 function firstRegionId(metadata: PageMetadata): string | null {
   const first = Array.isArray(metadata.regions) ? metadata.regions[0] : null;
   return first ? String(first.id) : null;
-}
-
-function WorkbenchMessage({
-  message,
-  tone = "muted",
-}: {
-  message: string;
-  tone?: "muted" | "error";
-}) {
-  return (
-    <div className="flex flex-1 items-center justify-center p-8">
-      <div className="rounded-lg border border-dashed border-border bg-card/40 px-8 py-10 text-center">
-        <p className={tone === "error" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
-          {message}
-        </p>
-      </div>
-    </div>
-  );
 }

@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { imageUrl, PageResult } from "@/lib/api-client";
 import { StageWorkbench } from "@/components/stage-workbench";
+import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 type InpaintWorkbenchProps = {
@@ -79,24 +80,6 @@ function InpaintWorkbenchBody({
             </TabsContent>
           ))}
         </Tabs>
-      </div>
-    </div>
-  );
-}
-
-function WorkbenchMessage({
-  message,
-  tone = "muted",
-}: {
-  message: string;
-  tone?: "muted" | "error";
-}) {
-  return (
-    <div className="flex flex-1 items-center justify-center p-8">
-      <div className="rounded-lg border border-dashed border-border bg-card/40 px-8 py-10 text-center">
-        <p className={tone === "error" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
-          {message}
-        </p>
       </div>
     </div>
   );

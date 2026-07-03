@@ -2,6 +2,7 @@
 
 import { ReactNode, useEffect, useState } from "react";
 import { getPageArtifacts, PageArtifacts, PageResult } from "@/lib/api-client";
+import { WorkbenchMessage } from "@/components/ui/empty-state";
 
 type StageWorkbenchProps = {
   title: string;
@@ -40,7 +41,7 @@ export function StageWorkbench({
       <div className="flex flex-1 overflow-hidden p-8">
         <div className="flex flex-1 overflow-hidden rounded-lg border border-border bg-card/40">
           {emptyMessage ? (
-            <StageWorkbenchMessage message={emptyMessage} />
+            <WorkbenchMessage message={emptyMessage} />
           ) : (
             <StageWorkbenchFetcher
               key={`${folderPath.trim()}|${selectedPage?.page_id ?? ""}`}
@@ -96,22 +97,4 @@ function StageWorkbenchFetcher({
   }, [folderPath, pageId]);
 
   return children({ artifacts, loading, error });
-}
-
-function StageWorkbenchMessage({
-  message,
-  tone = "muted",
-}: {
-  message: string;
-  tone?: "muted" | "error";
-}) {
-  return (
-    <div className="flex flex-1 items-center justify-center p-8">
-      <div className="rounded-lg border border-dashed border-border bg-card/40 px-12 py-16 text-center">
-        <p className={tone === "error" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
-          {message}
-        </p>
-      </div>
-    </div>
-  );
 }
