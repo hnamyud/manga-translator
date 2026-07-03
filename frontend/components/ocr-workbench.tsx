@@ -14,8 +14,8 @@ import {
 import { StageWorkbench } from "@/components/stage-workbench";
 import { Button } from "@/components/ui/button";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
+import { PreviewTabs, type PreviewOption } from "@/components/ui/preview-tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -78,17 +78,21 @@ function OcrWorkbenchBody({
   const [regenerating, setRegenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const previewOptions = useMemo(
+  const previewOptions = useMemo<PreviewOption[]>(
     () =>
-      [
-        { key: "detect", label: "Detect debug", path: localArtifacts.detect_debug_path },
-        { key: "mask", label: "Mask debug", path: localArtifacts.mask_debug_path },
-        { key: "source", label: "Ảnh gốc", path: localArtifacts.source_image_path },
-      ].filter((item) => Boolean(item.path)),
-    [localArtifacts.detect_debug_path, localArtifacts.mask_debug_path, localArtifacts.source_image_path],
+      ([
+        { key: "source", label: "Source", path: localArtifacts.source_image_path, category: "input" },
+        { key: "detect", label: "Detect", path: localArtifacts.detect_debug_path, category: "intermediate" },
+        { key: "bubble-mask", label: "Bubble mask", path: localArtifacts.bubble_mask_debug_path, category: "intermediate" },
+        { key: "mask", label: "Mask", path: localArtifacts.mask_debug_path, category: "intermediate" },
+      ] as PreviewOption[]).filter((item) => Boolean(item.path)),
+    [
+      localArtifacts.source_image_path,
+      localArtifacts.detect_debug_path,
+      localArtifacts.bubble_mask_debug_path,
+      localArtifacts.mask_debug_path,
+    ],
   );
-  const defaultPreview = previewOptions[0]?.key ?? "none";
-  const [previewTab, setPreviewTab] = useState<string>(defaultPreview);
 
   useEffect(() => {
     let cancelled = false;
@@ -221,32 +225,7 @@ function OcrWorkbenchBody({
   return (
     <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)]">
       <div className="border-b border-border lg:border-b-0 lg:border-r">
-        {previewOptions.length > 0 ? (
-          <Tabs key={defaultPreview} value={previewTab} onValueChange={setPreviewTab} className="h-full gap-0">
-            <div className="border-b border-border p-4">
-              <TabsList variant="line">
-                {previewOptions.map((item) => (
-                  <TabsTrigger key={item.key} value={item.key}>
-                    {item.label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </div>
-            {previewOptions.map((item) => (
-              <TabsContent key={item.key} value={item.key} className="m-0 h-full">
-                <div className="flex h-full items-center justify-center bg-muted/20 p-4">
-                  <img
-                    src={imageUrl(item.path!)}
-                    alt={item.label}
-                    className="max-h-full w-full rounded border border-border object-contain bg-background"
-                  />
-                </div>
-              </TabsContent>
-            ))}
-          </Tabs>
-        ) : (
-          <WorkbenchMessage message="Không có ảnh xem trước OCR." />
-        )}
+        <PreviewTabs options={previewOptions} imageUrlFn={imageUrl} />
       </div>
 
       <div className="flex min-h-0 flex-col">
