@@ -1,10 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
 import { imageUrl, PageResult } from "@/lib/api-client";
 import { StageWorkbench } from "@/components/stage-workbench";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { PreviewTabs, type PreviewOption } from "@/components/ui/preview-tabs";
 
 type InpaintWorkbenchProps = {
   folderPath: string;
@@ -28,59 +27,25 @@ export function InpaintWorkbench({ folderPath, selectedPage }: InpaintWorkbenchP
           return <WorkbenchMessage message={error} tone="error" />;
         }
 
-        const previewOptions = [
-          { key: "detect", label: "Detect debug", path: artifacts?.detect_debug_path },
-          { key: "mask", label: "Mask debug", path: artifacts?.mask_debug_path },
-          { key: "clean", label: "Clean image", path: artifacts?.clean_image_path },
-          { key: "final", label: "Final image", path: artifacts?.final_image_path },
-        ].filter((item) => Boolean(item.path));
+        if (!artifacts) {
+          return <WorkbenchMessage message="Không có ảnh debug inpaint cho trang này." />;
+        }
+
+        const previewOptions = ([
+          { key: "source", label: "Source", path: artifacts.source_image_path, category: "input" },
+          { key: "detect", label: "Detect", path: artifacts.detect_debug_path, category: "intermediate" },
+          { key: "bubble-mask", label: "Bubble mask", path: artifacts.bubble_mask_debug_path, category: "intermediate" },
+          { key: "mask", label: "Mask", path: artifacts.mask_debug_path, category: "intermediate" },
+          { key: "clean", label: "Clean", path: artifacts.clean_image_path, category: "output" },
+          { key: "final", label: "Final", path: artifacts.final_image_path, category: "output" },
+        ] satisfies PreviewOption[]).filter((item) => Boolean(item.path));
 
         if (previewOptions.length === 0) {
           return <WorkbenchMessage message="Không có ảnh debug inpaint cho trang này." />;
         }
 
-        return <InpaintWorkbenchBody previewOptions={previewOptions} />;
+        return <PreviewTabs options={previewOptions} imageUrlFn={imageUrl} />;
       }}
     </StageWorkbench>
-  );
-}
-
-function InpaintWorkbenchBody({
-  previewOptions,
-}: {
-  previewOptions: Array<{
-    key: string;
-    label: string;
-    path: string | null | undefined;
-  }>;
-}) {
-  const defaultPreview = useMemo(() => previewOptions[0]?.key ?? "none", [previewOptions]);
-  const [previewTab, setPreviewTab] = useState(defaultPreview);
-
-  return (
-    <div className="flex h-full min-h-0 flex-1 flex-col">
-      <div className="border-b border-border px-4 py-3">
-        <Tabs key={defaultPreview} value={previewTab} onValueChange={setPreviewTab} className="gap-0">
-          <TabsList variant="line" className="flex w-full flex-wrap justify-start gap-2">
-            {previewOptions.map((item) => (
-              <TabsTrigger key={item.key} value={item.key}>
-                {item.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          {previewOptions.map((item) => (
-            <TabsContent key={item.key} value={item.key} className="m-0">
-              <div className="mt-4 flex h-[calc(100vh-24rem)] min-h-[320px] items-center justify-center rounded-lg border border-border bg-muted/20 p-4 sm:p-6">
-                <img
-                  src={imageUrl(item.path!)}
-                  alt={item.label}
-                  className="max-h-full w-full rounded border border-border bg-background object-contain"
-                />
-              </div>
-            </TabsContent>
-          ))}
-        </Tabs>
-      </div>
-    </div>
   );
 }
