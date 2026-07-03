@@ -28,7 +28,9 @@ export function PreviewTabs({
   options: PreviewOption[]
   imageUrlFn: (path: string) => string
 }) {
-  const valid = options.filter((option) => option.path)
+  const valid = options.filter(
+    (option): option is PreviewOption & { path: string } => Boolean(option.path)
+  )
   const [active, setActive] = React.useState(valid[0]?.key)
 
   if (valid.length === 0) {
@@ -61,8 +63,9 @@ export function PreviewTabs({
         <TabsContent key={option.key} value={option.key} className="m-0 h-full">
           <div className="flex h-full min-h-0 items-center justify-center bg-muted/20 p-4">
             <img
-              src={imageUrlFn(option.path!)}
+              src={imageUrlFn(option.path)}
               alt={option.label}
+              loading="lazy"
               className="max-h-full w-full rounded border border-border bg-background object-contain"
             />
           </div>
