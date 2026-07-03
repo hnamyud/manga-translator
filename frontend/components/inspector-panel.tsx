@@ -23,6 +23,8 @@ export function InspectorPanel({ page, events, folderPath, editsByPage, onEditBu
 
   const bubbles = page?.bubbles ?? [];
   const showEditor = page != null && bubbles.length > 0;
+  const edits = page?.page != null ? editsByPage[page.page] ?? {} : {};
+  const hasEdits = Object.keys(edits).length > 0;
 
   async function handleExport() {
     if (!folderPath.trim()) {
@@ -124,9 +126,14 @@ export function InspectorPanel({ page, events, folderPath, editsByPage, onEditBu
         >
           {exporting ? "Đang export..." : "Xuất file"}
         </Button>
-        <p className="text-xs text-muted-foreground">
-          Lưu ý: bản dịch đã chỉnh chưa được ghi vào file xuất
-        </p>
+        {hasEdits ? (
+          <p
+            className="rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            role="alert"
+          >
+            Có bản dịch đã chỉnh. Export sẽ KHÔNG ghi các thay đổi này.
+          </p>
+        ) : null}
       </footer>
     </aside>
   );
