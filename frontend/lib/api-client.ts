@@ -15,6 +15,24 @@ export type BubbleTranslation = {
   text_vi: string;
 };
 
+export type RegionType = "dialogue" | "ambient" | "sfx";
+
+export type Region = {
+  id: string | number;
+  type?: RegionType | string;
+  source_text?: string;
+  confidence?: number;
+  bbox?: unknown;
+  bubble_bbox?: unknown;
+  text_boxes?: unknown;
+  [key: string]: unknown;
+};
+
+export type PageMetadata = {
+  regions?: Region[];
+  [key: string]: unknown;
+};
+
 export type PageArtifacts = {
   page_id: string;
   source_image_path: string | null;
@@ -123,6 +141,39 @@ export async function getPageArtifacts(input: {
 }): Promise<PageArtifacts> {
   const params = new URLSearchParams(input);
   return requestJson<PageArtifacts>(`/api/pages/artifacts?${params.toString()}`);
+}
+
+export async function getPageMetadata(input: {
+  folder_path: string;
+  page_id: string;
+}): Promise<PageMetadata> {
+  const params = new URLSearchParams(input);
+  return requestJson<PageMetadata>(`/api/pages/metadata?${params.toString()}`);
+}
+
+export async function savePageMetadata(input: {
+  folder_path: string;
+  page_id: string;
+  metadata: PageMetadata;
+}): Promise<PageMetadata> {
+  return requestJson<PageMetadata>("/api/pages/metadata", {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function regeneratePage(input: {
+  folder_path: string;
+  page_id: string;
+  target_lang: string;
+  style: Style;
+  provider: Provider;
+  translate_missing: boolean;
+}): Promise<{ artifacts: PageArtifacts; bubbles: BubbleTranslation[] }> {
+  return requestJson<{ artifacts: PageArtifacts; bubbles: BubbleTranslation[] }>("/api/pages/regenerate", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 export function imageUrl(path: string): string {

@@ -56,6 +56,8 @@ def run_phase_b_for_page(
 
     translatable_regions = []
     for region in metadata.regions:
+        if region.type == "sfx":
+            continue
         if (region.source_text or "").strip():
             translatable_regions.append(region)
         else:
