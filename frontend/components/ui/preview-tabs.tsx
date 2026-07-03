@@ -24,9 +24,11 @@ const categoryDotClass: Record<PreviewCategory, string> = {
 export function PreviewTabs({
   options,
   imageUrlFn,
+  emptyMessage = "Không có ảnh xem trước.",
 }: {
   options: PreviewOption[]
   imageUrlFn: (path: string) => string
+  emptyMessage?: string
 }) {
   const valid = options.filter(
     (option): option is PreviewOption & { path: string } => Boolean(option.path)
@@ -34,7 +36,7 @@ export function PreviewTabs({
   const [active, setActive] = React.useState(valid[0]?.key)
 
   if (valid.length === 0) {
-    return <WorkbenchMessage message="Không có ảnh xem trước." />
+    return <WorkbenchMessage message={emptyMessage} />
   }
 
   return (
