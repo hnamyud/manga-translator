@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { imageUrl, PageResult } from "@/lib/api-client";
 
 type Props = {
@@ -9,6 +9,10 @@ type Props = {
 
 export function CompareCanvas({ page }: Props) {
   const [split, setSplit] = useState(50);
+
+  useEffect(() => {
+    setSplit(50);
+  }, [page?.page_id]);
 
   if (!page || !page.image_path) {
     return (
@@ -77,11 +81,6 @@ export function CompareCanvas({ page }: Props) {
           style={{ margin: 0 }}
         />
 
-        <div className="pointer-events-none absolute bottom-4 right-4 z-20 select-none opacity-20">
-          <span className="font-mono text-4xl tracking-tighter text-foreground">
-            MP
-          </span>
-        </div>
       </div>
 
       <style>{`
