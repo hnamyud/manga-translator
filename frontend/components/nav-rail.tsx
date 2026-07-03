@@ -3,6 +3,7 @@
 import { cn } from "@/lib/utils";
 import { FolderOpen, ScanText, Wand2, Languages, Settings as SettingsIcon } from "lucide-react";
 import { NAV_ITEMS, View } from "@/components/views";
+import { VIEW_SHORTCUTS } from "@/hooks/use-keyboard-shortcuts";
 
 const ICONS: Record<string, typeof FolderOpen> = {
   FolderOpen,
@@ -10,14 +11,6 @@ const ICONS: Record<string, typeof FolderOpen> = {
   Wand2,
   Languages,
   Settings: SettingsIcon,
-};
-
-const KBD: Record<View, string> = {
-  workspace: "1",
-  ocr: "2",
-  inpaint: "3",
-  translate: "4",
-  settings: "5",
 };
 
 const PIPELINE_ITEMS = NAV_ITEMS.filter((item) => item.group === "pipeline");
@@ -40,19 +33,18 @@ function NavButton({
     <button
       type="button"
       onClick={() => onChange(item.view)}
-      aria-label={item.label}
       title={item.label}
       className={cn(
         "relative flex w-full items-center gap-2.5 px-3 py-2 transition-colors",
         isActive
-          ? "bg-muted text-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:bg-[var(--chart-3)] before:content-['']"
+          ? "bg-muted text-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:bg-chart-3 before:content-['']"
           : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
       )}
     >
       <Icon className="size-[18px]" strokeWidth={1.75} aria-hidden="true" />
       <span className="flex-1 truncate text-sm">{item.label}</span>
       <kbd className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-        {KBD[item.view]}
+        {VIEW_SHORTCUTS[item.view]}
       </kbd>
     </button>
   );

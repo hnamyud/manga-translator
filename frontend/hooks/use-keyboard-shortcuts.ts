@@ -12,6 +12,10 @@ const VIEW_KEYS: Record<string, View> = {
   "5": "settings",
 };
 
+export const VIEW_SHORTCUTS: Record<View, string> = Object.fromEntries(
+  Object.entries(VIEW_KEYS).map(([digit, view]) => [view, digit]),
+) as Record<View, string>;
+
 export function useKeyboardShortcuts(onChangeView: (view: View) => void) {
   useEffect(() => {
     function handler(event: KeyboardEvent) {
