@@ -85,7 +85,7 @@ function OcrWorkbenchBody({
         { key: "detect", label: "Detect", path: localArtifacts.detect_debug_path, category: "intermediate" },
         { key: "bubble-mask", label: "Bubble mask", path: localArtifacts.bubble_mask_debug_path, category: "intermediate" },
         { key: "mask", label: "Mask", path: localArtifacts.mask_debug_path, category: "intermediate" },
-      ] as PreviewOption[]).filter((item) => Boolean(item.path)),
+      ] satisfies PreviewOption[]).filter((item) => Boolean(item.path)),
     [
       localArtifacts.source_image_path,
       localArtifacts.detect_debug_path,
