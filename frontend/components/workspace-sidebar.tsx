@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { CheckCircle, Image as ImageIcon, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { PageResult, Provider, Style } from "@/lib/api-client";
 
@@ -79,37 +80,28 @@ export function WorkspaceSidebar({
           disabled={running}
           className="font-mono text-xs"
         />
-        {folderPath && (
-          <div className="rounded border border-border bg-background px-2 py-1">
-            <p className="truncate font-mono text-[11px] text-muted-foreground">
-              {folderPath}
-            </p>
-          </div>
-        )}
         <div className="grid grid-cols-2 gap-2">
-          <select
-            aria-label="Provider"
-            value={provider}
-            onChange={(event) => onProviderChange(event.target.value as Provider)}
-            disabled={running}
-            className="rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
-          >
-            <option value="anthropic">Anthropic</option>
-            <option value="google">Google</option>
-            <option value="openai">OpenAI</option>
-          </select>
-          <select
-            aria-label="Phong cách"
-            value={style}
-            onChange={(event) => onStyleChange(event.target.value as Style)}
-            disabled={running}
-            className="rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
-          >
-            <option value="scanlation">scanlation</option>
-            <option value="literal">literal</option>
-            <option value="casual">casual</option>
-            <option value="formal">formal</option>
-          </select>
+          <Select value={provider} onValueChange={(value) => onProviderChange(value as Provider)} disabled={running}>
+            <SelectTrigger size="sm" className="w-full" aria-label="Provider">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="anthropic">Anthropic</SelectItem>
+              <SelectItem value="google">Google</SelectItem>
+              <SelectItem value="openai">OpenAI</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={style} onValueChange={(value) => onStyleChange(value as Style)} disabled={running}>
+            <SelectTrigger size="sm" className="w-full" aria-label="Phong cách">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="scanlation">scanlation</SelectItem>
+              <SelectItem value="literal">literal</SelectItem>
+              <SelectItem value="casual">casual</SelectItem>
+              <SelectItem value="formal">formal</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         {modelName && (
           <div className="rounded border border-border bg-background px-2 py-1">
