@@ -1,6 +1,6 @@
 "use client";
 
-import { imageUrl, PageResult } from "@/lib/api-client";
+import { imageUrl, PageResult, Provider, Style } from "@/lib/api-client";
 import { StageWorkbench } from "@/components/stage-workbench";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { PreviewTabs, type PreviewOption } from "@/components/ui/preview-tabs";
@@ -8,15 +8,31 @@ import { PreviewTabs, type PreviewOption } from "@/components/ui/preview-tabs";
 type InpaintWorkbenchProps = {
   folderPath: string;
   selectedPage: PageResult | null;
+  pages: PageResult[];
+  selectedPageIndex: number | null;
+  onSelectPage: (index: number) => void;
+  provider: Provider;
+  style: Style;
 };
 
-export function InpaintWorkbench({ folderPath, selectedPage }: InpaintWorkbenchProps) {
+export function InpaintWorkbench({
+  folderPath,
+  selectedPage,
+  pages,
+  selectedPageIndex,
+  onSelectPage,
+  provider,
+  style,
+}: InpaintWorkbenchProps) {
   return (
     <StageWorkbench
       title="Quy trình Inpaint"
       description="Xem ảnh debug detect, mask, clean và ảnh final cho trang đang chọn. MVP chỉ hỗ trợ xem và so sánh ảnh."
       folderPath={folderPath}
       selectedPage={selectedPage}
+      pages={pages}
+      selectedPageIndex={selectedPageIndex}
+      onSelectPage={onSelectPage}
     >
       {({ artifacts, loading, error }) => {
         if (loading) {

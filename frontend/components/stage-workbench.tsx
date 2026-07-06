@@ -3,12 +3,22 @@
 import { ReactNode, useEffect, useState } from "react";
 import { getPageArtifacts, PageArtifacts, PageResult } from "@/lib/api-client";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 type StageWorkbenchProps = {
   title: string;
   description: string;
   folderPath: string;
   selectedPage: PageResult | null;
+  pages?: PageResult[];
+  selectedPageIndex?: number | null;
+  onSelectPage?: (index: number) => void;
   children: (data: {
     artifacts: PageArtifacts | null;
     loading: boolean;
@@ -21,6 +31,9 @@ export function StageWorkbench({
   description,
   folderPath,
   selectedPage,
+  pages,
+  selectedPageIndex,
+  onSelectPage,
   children,
 }: StageWorkbenchProps) {
   const emptyMessage = !folderPath.trim()
@@ -36,6 +49,31 @@ export function StageWorkbench({
       <header className="border-b border-border bg-card px-8 py-5">
         <h1 className="font-mono text-sm uppercase tracking-tight text-foreground">{title}</h1>
         <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{description}</p>
+        {pages && pages.length > 0 && onSelectPage ? (
+          <div className="mt-4 max-w-xs">
+            <label className="grid gap-2 text-xs text-muted-foreground">
+              <span>Trang đang sửa</span>
+              <Select
+                value={selectedPageIndex == null ? "" : String(selectedPageIndex)}
+                onValueChange={(value) => onSelectPage(Number(value))}
+              >
+                <SelectTrigger size="sm" className="w-full">
+                  <SelectValue placeholder="Chọn trang" />
+                </SelectTrigger>
+                <SelectContent>
+                  {pages.map((page, index) => (
+                    <SelectItem
+                      key={`${page.page}-${page.page_id ?? page.name}`}
+                      value={String(index)}
+                    >
+                      {page.name || `Trang ${page.page}`}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
+          </div>
+        ) : null}
       </header>
 
       <div className="flex flex-1 overflow-hidden p-8">

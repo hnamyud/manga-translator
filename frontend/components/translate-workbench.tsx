@@ -8,6 +8,9 @@ import { imageUrl, PageResult, Provider, Style } from "@/lib/api-client";
 type TranslateWorkbenchProps = {
   folderPath: string;
   selectedPage: PageResult | null;
+  pages: PageResult[];
+  selectedPageIndex: number | null;
+  onSelectPage: (index: number) => void;
   editsByPage: Record<number, Record<number, string>>;
   onEditBubble: (pageNumber: number, bubbleId: number, text: string) => void;
   provider: Provider;
@@ -18,6 +21,9 @@ type TranslateWorkbenchProps = {
 export function TranslateWorkbench({
   folderPath,
   selectedPage,
+  pages,
+  selectedPageIndex,
+  onSelectPage,
   editsByPage,
   onEditBubble,
   provider,
@@ -30,6 +36,9 @@ export function TranslateWorkbench({
       description="Xem ảnh final, đối chiếu hội thoại gốc và chỉnh sửa bản dịch cục bộ cho trang đang chọn."
       folderPath={folderPath}
       selectedPage={selectedPage}
+      pages={pages}
+      selectedPageIndex={selectedPageIndex}
+      onSelectPage={onSelectPage}
     >
       {({ artifacts, loading, error }) => {
         if (loading) {

@@ -64,6 +64,11 @@ function renderView(view: View, workspaceProps: WorkspaceViewProps) {
       <InpaintWorkbench
         folderPath={workspaceProps.folderPath}
         selectedPage={workspaceProps.selectedPage}
+        pages={workspaceProps.pages}
+        selectedPageIndex={workspaceProps.selectedPageIndex}
+        onSelectPage={workspaceProps.onSelectPage}
+        provider={workspaceProps.provider}
+        style={workspaceProps.style}
       />
     );
   }
@@ -72,6 +77,9 @@ function renderView(view: View, workspaceProps: WorkspaceViewProps) {
       <TranslateWorkbench
         folderPath={workspaceProps.folderPath}
         selectedPage={workspaceProps.selectedPage}
+        pages={workspaceProps.pages}
+        selectedPageIndex={workspaceProps.selectedPageIndex}
+        onSelectPage={workspaceProps.onSelectPage}
         editsByPage={workspaceProps.editsByPage}
         onEditBubble={workspaceProps.onEditBubble}
         provider={workspaceProps.provider}
