@@ -19,12 +19,15 @@ export type RegionType = "dialogue" | "ambient" | "sfx";
 
 export type Region = {
   id: string | number;
+  numeric_id?: number;
   type?: RegionType | string;
   source_text?: string;
   confidence?: number;
   bbox?: unknown;
   bubble_bbox?: unknown;
   text_boxes?: unknown;
+  translations?: Record<string, string>;
+  render?: Record<string, unknown>;
   [key: string]: unknown;
 };
 
