@@ -158,8 +158,8 @@ function InpaintWorkbenchBody({
   const busy = saving || regenerating || !metadata || hasJsonErrors;
 
   return (
-    <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1.25fr)_minmax(360px,0.75fr)]">
-      <div className="border-b border-border lg:border-b-0 lg:border-r">
+    <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
+      <div className="min-h-0 overflow-hidden border-b border-border lg:border-b-0 lg:border-r">
         <PreviewTabs options={previewOptions} imageUrlFn={imageUrl} emptyMessage="Không có ảnh inpaint." />
       </div>
 

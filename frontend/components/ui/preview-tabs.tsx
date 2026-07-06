@@ -44,9 +44,9 @@ export function PreviewTabs({
       key={valid[0]?.key}
       value={active}
       onValueChange={setActive}
-      className="h-full gap-0"
+      className="h-full min-h-0 gap-0"
     >
-      <div className="border-b border-border px-4 py-3">
+      <div className="border-b border-border px-4 py-2">
         <TabsList variant="line">
           {valid.map((option) => (
             <TabsTrigger key={option.key} value={option.key}>
@@ -62,13 +62,13 @@ export function PreviewTabs({
         </TabsList>
       </div>
       {valid.map((option) => (
-        <TabsContent key={option.key} value={option.key} className="m-0 h-full">
-          <div className="flex h-full min-h-0 items-center justify-center bg-muted/20 p-4">
+        <TabsContent key={option.key} value={option.key} className="m-0 min-h-0 flex-1">
+          <div className="flex h-full min-h-0 items-center justify-center bg-muted/30 p-2">
             <img
               src={imageUrlFn(option.path)}
               alt={option.label}
               loading="lazy"
-              className="max-h-full w-full rounded border border-border bg-background object-contain"
+              className="max-h-full max-w-full rounded border border-border bg-background object-contain"
             />
           </div>
         </TabsContent>

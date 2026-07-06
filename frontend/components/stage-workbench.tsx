@@ -76,7 +76,7 @@ export function StageWorkbench({
         ) : null}
       </header>
 
-      <div className="flex flex-1 overflow-hidden p-8">
+      <div className="flex flex-1 overflow-hidden p-4">
         <div className="flex flex-1 overflow-hidden rounded-lg border border-border bg-card/40">
           {emptyMessage ? (
             <WorkbenchMessage message={emptyMessage} />
