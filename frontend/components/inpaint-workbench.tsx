@@ -25,6 +25,7 @@ type InpaintWorkbenchProps = {
   onSelectPage: (index: number) => void;
   provider: Provider;
   style: Style;
+  onPageBubblesChange: (pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) => void;
 };
 
 export function InpaintWorkbench({
@@ -35,6 +36,7 @@ export function InpaintWorkbench({
   onSelectPage,
   provider,
   style,
+  onPageBubblesChange,
 }: InpaintWorkbenchProps) {
   return (
     <StageWorkbench
@@ -73,8 +75,10 @@ export function InpaintWorkbench({
             artifacts={artifacts}
             folderPath={folderPath.trim()}
             pageId={selectedPage.page_id}
+            selectedPage={selectedPage}
             provider={provider}
             style={style}
+            onPageBubblesChange={onPageBubblesChange}
           />
         );
       }}
@@ -86,14 +90,18 @@ function InpaintWorkbenchBody({
   artifacts,
   folderPath,
   pageId,
+  selectedPage,
   provider,
   style,
+  onPageBubblesChange,
 }: {
   artifacts: PageArtifacts;
   folderPath: string;
   pageId: string;
+  selectedPage: PageResult;
   provider: Provider;
   style: Style;
+  onPageBubblesChange: (pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) => void;
 }) {
   const editor = usePageMetadataEditor({ folderPath, pageId, initialArtifacts: artifacts });
   const {
@@ -137,8 +145,10 @@ function InpaintWorkbenchBody({
   }
 
   async function handleRegenerate() {
+    if (!selectedPage) return;
     try {
-      await regenerate({ provider, style, translateMissing: false });
+      const result = await regenerate({ provider, style, translateMissing: false });
+      onPageBubblesChange(selectedPage.page, result.bubbles, result.artifacts.final_image_path);
       toast.success("Đã regenerate inpaint");
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));

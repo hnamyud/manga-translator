@@ -70,6 +70,7 @@ function renderView(view: View, workspaceProps: WorkspaceViewProps) {
         onSelectPage={workspaceProps.onSelectPage}
         provider={workspaceProps.provider}
         style={workspaceProps.style}
+        onPageBubblesChange={workspaceProps.onPageBubblesChange}
       />
     );
   }

@@ -43,7 +43,7 @@ export function TranslateWorkbench({
   return (
     <StageWorkbench
       title="Quy trình Dịch"
-      description="Xem ảnh final, đối chiếu hội thoại gốc và chỉnh sửa bản dịch cục bộ cho trang đang chọn."
+      description="Xem ảnh final, đối chiếu hội thoại gốc, chỉnh sửa và lưu bản dịch qua metadata cho trang đang chọn."
       folderPath={folderPath}
       selectedPage={selectedPage}
       pages={pages}

@@ -181,9 +181,15 @@ export function usePageMetadataEditor({
 
       setArtifacts(result.artifacts);
 
-      const refreshed = await getPageMetadata({ folder_path: folderPath, page_id: pageId });
-      setMetadata(refreshed);
-      setSelectedRegionId((current) => current ?? firstRegionId(refreshed));
+      let refreshed: PageMetadata | null = metadata;
+      try {
+        const fetched = await getPageMetadata({ folder_path: folderPath, page_id: pageId });
+        refreshed = fetched;
+        setMetadata(fetched);
+        setSelectedRegionId((current) => current ?? firstRegionId(fetched));
+      } catch {
+        // metadata re-fetch failed, but regenerate succeeded; keep existing metadata
+      }
       setJsonDrafts({});
       setJsonErrors({});
       setStatus("Đã regenerate trang.");
