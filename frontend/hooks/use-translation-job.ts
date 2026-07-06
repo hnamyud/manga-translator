@@ -55,6 +55,21 @@ export function useTranslationJob() {
     }));
   }
 
+  function updatePageBubbles(pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) {
+    setPages((current) =>
+      current.map((page) =>
+        page.page === pageNumber
+          ? {
+              ...page,
+              bubbles,
+              image_path: imagePath ?? page.image_path ?? null,
+              status: "done",
+            }
+          : page,
+      ),
+    );
+  }
+
   function clearEdits() {
     setEditsByPage({});
   }
@@ -342,6 +357,7 @@ export function useTranslationJob() {
     selectPage,
     setBubbleEdit,
     clearEdits,
+    updatePageBubbles,
     retryBackendHealthCheck,
   };
 }

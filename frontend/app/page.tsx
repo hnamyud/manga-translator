@@ -40,6 +40,7 @@ type WorkspaceViewProps = {
   onRetryBackendHealthCheck: ReturnType<typeof useTranslationJob>["retryBackendHealthCheck"];
   editsByPage: ReturnType<typeof useTranslationJob>["editsByPage"];
   onEditBubble: ReturnType<typeof useTranslationJob>["setBubbleEdit"];
+  onPageBubblesChange: ReturnType<typeof useTranslationJob>["updatePageBubbles"];
 };
 
 function renderView(view: View, workspaceProps: WorkspaceViewProps) {
@@ -85,6 +86,7 @@ function renderView(view: View, workspaceProps: WorkspaceViewProps) {
         provider={workspaceProps.provider}
         style={workspaceProps.style}
         modelName={workspaceProps.modelName}
+        onPageBubblesChange={workspaceProps.onPageBubblesChange}
       />
     );
   }
@@ -193,6 +195,7 @@ export default function Home() {
     onRetryBackendHealthCheck: job.retryBackendHealthCheck,
     editsByPage: job.editsByPage,
     onEditBubble: job.setBubbleEdit,
+    onPageBubblesChange: job.updatePageBubbles,
   };
 
   return (
