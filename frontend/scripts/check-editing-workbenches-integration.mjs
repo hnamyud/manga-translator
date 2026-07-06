@@ -1,0 +1,64 @@
+import { readFileSync } from "node:fs";
+
+const apiClient = readFileSync(new URL("../lib/api-client.ts", import.meta.url), "utf8");
+const hook = readFileSync(new URL("../hooks/use-page-metadata-editor.ts", import.meta.url), "utf8");
+const jobHook = readFileSync(new URL("../hooks/use-translation-job.ts", import.meta.url), "utf8");
+const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+const stageWorkbench = readFileSync(new URL("../components/stage-workbench.tsx", import.meta.url), "utf8");
+const inpaint = readFileSync(new URL("../components/inpaint-workbench.tsx", import.meta.url), "utf8");
+const translate = readFileSync(new URL("../components/translate-workbench.tsx", import.meta.url), "utf8");
+const regionEditor = readFileSync(new URL("../components/region-fields-editor.tsx", import.meta.url), "utf8");
+
+if (!apiClient.includes("translations?: Record<string, string>")) {
+  throw new Error("Region type must expose translations map.");
+}
+
+if (!hook.includes("export function usePageMetadataEditor")) {
+  throw new Error("Shared metadata editor hook must exist.");
+}
+
+if (!hook.includes("savePageMetadata") || !hook.includes("regeneratePage") || !hook.includes("getPageMetadata")) {
+  throw new Error("Metadata editor hook must load, save, and regenerate metadata.");
+}
+
+if (!hook.includes("updateRegionTranslation")) {
+  throw new Error("Metadata editor hook must update translation values.");
+}
+
+if (!jobHook.includes("function updatePageBubbles")) {
+  throw new Error("Translation job hook must expose page bubble updates.");
+}
+
+if (!stageWorkbench.includes("pages?: PageResult[]") || !stageWorkbench.includes("onSelectPage")) {
+  throw new Error("StageWorkbench must support page selection.");
+}
+
+if (!page.includes("onPageBubblesChange: job.updatePageBubbles")) {
+  throw new Error("App page must wire bubble update callback.");
+}
+
+if (!inpaint.includes("usePageMetadataEditor") || !inpaint.includes("RegionFieldsEditor")) {
+  throw new Error("Inpaint workbench must use metadata-backed region editor.");
+}
+
+if (!inpaint.includes("Regenerate inpaint") || !inpaint.includes("mask_debug_path")) {
+  throw new Error("Inpaint workbench must regenerate and preview mask artifacts.");
+}
+
+if (!translate.includes("usePageMetadataEditor") || !translate.includes("updateRegionTranslation")) {
+  throw new Error("Translate workbench must persist translations through metadata.");
+}
+
+if (!translate.includes("Save translations") || !translate.includes("Render lại") || !translate.includes("Dịch thiếu")) {
+  throw new Error("Translate workbench must expose save, render, and translate-missing actions.");
+}
+
+if (translate.includes("Chỉnh sửa chỉ lưu local")) {
+  throw new Error("Translate workbench must not claim edits are local-only.");
+}
+
+if (!regionEditor.includes("Inpaint chỉ xử lý vùng không phải sfx")) {
+  throw new Error("Region editor must explain inpaint participation rule.");
+}
+
+console.log("editing workbenches integration: ok");
