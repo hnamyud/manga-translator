@@ -189,7 +189,7 @@ function TranslateWorkbenchBody({
               {regenerating ? "Đang chạy" : "Render lại"}
             </Button>
             <Button size="sm" variant="secondary" onClick={() => void handleRegenerate(true)} disabled={busy}>
-              Dịch thiếu
+              {regenerating ? "Đang chạy" : "Dịch thiếu"}
             </Button>
           </div>
         </div>
