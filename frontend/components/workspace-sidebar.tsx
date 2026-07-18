@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import {
+  imageUrl,
   PageResult,
   Provider,
   ReadingDirection,
@@ -303,6 +304,7 @@ export function WorkspaceSidebar({
             listEntries.map(({ page, index }) => {
               const isActive = index === selectedPageIndex;
               const diagnosticLabel = diagnosticBadge(page);
+              const thumbPath = page.source_image_path ?? page.image_path ?? null;
               return (
                 <button
                   key={`${page.page}-${page.name}`}
@@ -315,7 +317,17 @@ export function WorkspaceSidebar({
                       : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
                   )}
                 >
-                  <ImageIcon className="size-4 shrink-0" aria-hidden="true" />
+                  {thumbPath ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={imageUrl(thumbPath)}
+                      alt=""
+                      loading="lazy"
+                      className="size-8 shrink-0 rounded border border-border object-cover bg-muted"
+                    />
+                  ) : (
+                    <ImageIcon className="size-4 shrink-0" aria-hidden="true" />
+                  )}
                   <span className="flex-1 truncate font-mono text-xs">
                     {page.name || `Trang ${page.page}`}
                   </span>

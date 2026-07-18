@@ -14,7 +14,8 @@
     "test:diagnostics": "node scripts/check-translation-diagnostics-integration.mjs",
     "test:target-language": "node scripts/check-target-language-integration.mjs",
     "test:bubble-edits": "node scripts/check-bubble-edits-integration.mjs",
-    "test:page-attention": "node scripts/check-page-attention-integration.mjs"
+    "test:page-attention": "node scripts/check-page-attention-integration.mjs",
+    "test:focus-mode": "node scripts/check-focus-mode-integration.mjs"
   },
   "dependencies": {
     "@tauri-apps/plugin-dialog": "^2.7.1",
