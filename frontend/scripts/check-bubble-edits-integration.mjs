@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 
 // Pure helper is TypeScript — assert source contract + inline pure reimplementation for unit checks.
 const helperSrc = readFileSync(new URL("../lib/apply-bubble-edits.ts", import.meta.url), "utf8");
@@ -60,18 +59,18 @@ assert.equal(result.missingIds[0], 9);
 assert.equal(result.metadata.regions[0].translations.vi, "mới");
 assert.equal(result.metadata.regions[1].translations.vi, "hai");
 
-// After Task 3 these must pass — leave as soft checks until then:
-const requireApplyUi = process.env.REQUIRE_APPLY_UI === "1";
-if (requireApplyUi) {
-  if (!inspectorSrc.includes("Áp dụng") && !inspectorSrc.includes("applyEdits")) {
-    throw new Error("inspector-panel must expose apply-edits action");
-  }
-  if (!inspectorSrc.includes("regeneratePage") && !pageSrc.includes("regeneratePage")) {
-    throw new Error("apply flow must call regeneratePage");
-  }
-  if (!inspectorSrc.includes("savePageMetadata") && !pageSrc.includes("savePageMetadata")) {
-    throw new Error("apply flow must call savePageMetadata");
-  }
+// Task 3: apply UI always required
+if (!inspectorSrc.includes("Áp dụng & render") && !inspectorSrc.includes("persistAndRenderBubbleEdits")) {
+  throw new Error("inspector-panel must wire apply & render");
+}
+if (!inspectorSrc.includes("persistAndRenderBubbleEdits")) {
+  throw new Error("inspector must import persistAndRenderBubbleEdits");
+}
+if (!pageSrc.includes("onClearTargetEdits") && !pageSrc.includes("clearEdits")) {
+  throw new Error("page.tsx must clear edits after apply");
+}
+if (!inspectorSrc.includes("chưa áp dụng") && !inspectorSrc.includes("chưa lưu")) {
+  throw new Error("export must warn/block when unsaved edits exist");
 }
 
 console.log("bubble edits integration: ok");
