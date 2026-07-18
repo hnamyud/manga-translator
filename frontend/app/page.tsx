@@ -29,6 +29,7 @@ import {
   TargetLanguage,
   TargetLanguageOption,
 } from "@/lib/api-client";
+import { findNextAttentionIndex } from "@/lib/page-diagnostics";
 
 type WorkspaceViewProps = {
   folderPath: string;
@@ -156,6 +157,24 @@ function WorkspaceView({
   onPageBubblesChange,
   onClearTargetEdits,
 }: WorkspaceViewProps) {
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const t = event.target as HTMLElement | null;
+      if (t && ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName)) return;
+      if (t?.isContentEditable) return;
+      if (event.key === "j") {
+        const idx = findNextAttentionIndex(pages, selectedPageIndex, 1);
+        if (idx != null) onSelectPage(idx);
+      }
+      if (event.key === "k") {
+        const idx = findNextAttentionIndex(pages, selectedPageIndex, -1);
+        if (idx != null) onSelectPage(idx);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pages, selectedPageIndex, onSelectPage]);
+
   return (
     <div className="flex flex-1 overflow-hidden">
       <WorkspaceSidebar

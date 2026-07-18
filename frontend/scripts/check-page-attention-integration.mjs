@@ -81,17 +81,20 @@ assert.equal(findNextAttentionIndex(pages, 2, 1), 3);
 // from between: index 2 backward → review at 1
 assert.equal(findNextAttentionIndex(pages, 2, -1), 1);
 
-// Soft UI checks — gated until Task 5+ wires filter chrome
-const requireUi = process.env.REQUIRE_ATTENTION_UI === "1";
-if (requireUi) {
-  const sidebar = readFileSync(new URL("../components/workspace-sidebar.tsx", import.meta.url), "utf8");
-  const pageSrc = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
-  if (!sidebar.includes("pageNeedsAttention") && !sidebar.includes("countAttentionPages")) {
-    throw new Error("REQUIRE_ATTENTION_UI: sidebar must use attention helpers");
-  }
-  if (!pageSrc.includes("findNextAttentionIndex") && !pageSrc.includes("pageNeedsAttention")) {
-    throw new Error("REQUIRE_ATTENTION_UI: page.tsx must wire attention navigation");
-  }
+const sidebarSrc = readFileSync(new URL("../components/workspace-sidebar.tsx", import.meta.url), "utf8");
+const pageSrc = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
+
+if (!sidebarSrc.includes("Cần chú ý")) {
+  throw new Error("sidebar must show attention filter chip");
+}
+if (!sidebarSrc.includes("findNextAttentionIndex") || !sidebarSrc.includes("pageNeedsAttention")) {
+  throw new Error("sidebar must use page-diagnostics helpers");
+}
+if (!sidebarSrc.includes("attentionOnly")) {
+  throw new Error("sidebar must filter without breaking original indices");
+}
+if (!pageSrc.includes("findNextAttentionIndex")) {
+  throw new Error("page.tsx must wire attention navigation (j/k)");
 }
 
 console.log("page attention integration: ok");

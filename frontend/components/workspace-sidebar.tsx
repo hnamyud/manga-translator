@@ -1,21 +1,44 @@
 "use client";
 
+import { useState } from "react";
 import { toast } from "sonner";
-import { CheckCircle, Image as ImageIcon, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Image as ImageIcon, Languages } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { PageResult, Provider, Style } from "@/lib/api-client";
+import {
+  PageResult,
+  Provider,
+  ReadingDirection,
+  SourceLanguage,
+  Style,
+  TargetLanguage,
+  TargetLanguageOption,
+} from "@/lib/api-client";
+import {
+  countAttentionPages,
+  findNextAttentionIndex,
+  pageNeedsAttention,
+} from "@/lib/page-diagnostics";
 
 type Props = {
   folderPath: string;
   onFolderPathChange: (path: string) => void;
   provider: Provider;
   style: Style;
+  sourceLanguage: SourceLanguage;
+  targetLanguage: TargetLanguage;
+  targetLanguageOptions: TargetLanguageOption[];
+  initializationSettled: boolean;
+  readingDirection: ReadingDirection;
   modelName: string;
   onProviderChange: (provider: Provider) => void;
   onStyleChange: (style: Style) => void;
+  onSourceLanguageChange: (language: SourceLanguage) => void;
+  onTargetLanguageChange: (language: TargetLanguage) => void;
+  onReadingDirectionChange: (direction: ReadingDirection) => void;
   pages: PageResult[];
   selectedPageIndex: number | null;
   onSelectPage: (index: number) => void;
@@ -25,14 +48,46 @@ type Props = {
   onCancel: () => void;
 };
 
+type DiagnosticBadge = {
+  label: string;
+  title: string;
+  needsAttention: boolean;
+};
+
+const DIAGNOSTIC_QUALITY_LABELS: Record<string, string> = {
+  ok: "Đầy đủ",
+  partial: "Một phần",
+  review: "Review",
+  preserved: "Giữ gốc",
+};
+
+function diagnosticBadge(page: PageResult): DiagnosticBadge | null {
+  const diagnostics = page.diagnostics;
+  if (!diagnostics) return null;
+  const label = DIAGNOSTIC_QUALITY_LABELS[diagnostics.quality] ?? diagnostics.quality;
+  return {
+    label,
+    title: `${label} · ${diagnostics.counts.translated}/${diagnostics.counts.eligible} dịch · ${diagnostics.counts.review} review · ${diagnostics.counts.preserved} giữ gốc`,
+    needsAttention: diagnostics.quality !== "ok",
+  };
+}
+
 export function WorkspaceSidebar({
   folderPath,
   onFolderPathChange,
   provider,
   style,
+  sourceLanguage,
+  targetLanguage,
+  targetLanguageOptions,
+  initializationSettled,
+  readingDirection,
   modelName,
   onProviderChange,
   onStyleChange,
+  onSourceLanguageChange,
+  onTargetLanguageChange,
+  onReadingDirectionChange,
   pages,
   selectedPageIndex,
   onSelectPage,
@@ -41,6 +96,17 @@ export function WorkspaceSidebar({
   onStart,
   onCancel,
 }: Props) {
+  const [attentionOnly, setAttentionOnly] = useState(false);
+  const attentionCount = countAttentionPages(pages);
+  const listEntries = pages
+    .map((page, index) => ({ page, index }))
+    .filter(({ page }) => !attentionOnly || pageNeedsAttention(page));
+  const selectedTarget = targetLanguageOptions.find(
+    (language) => language.code === targetLanguage,
+  );
+  const sameLanguage = sourceLanguage === targetLanguage;
+  const targetUnavailable = !selectedTarget || !selectedTarget.font_support.ready;
+
   async function handlePickFolder() {
     if (typeof window === "undefined") return;
     try {
@@ -66,8 +132,9 @@ export function WorkspaceSidebar({
       <div className="flex flex-col gap-3 p-4">
         <Button
           type="button"
-          variant="outline"
+          variant="secondary"
           onClick={handlePickFolder}
+          disabled={running}
           className="w-full"
         >
           Chọn thư mục
@@ -81,7 +148,7 @@ export function WorkspaceSidebar({
           className="font-mono text-xs"
         />
         <div className="grid grid-cols-2 gap-2">
-          <Select value={provider} onValueChange={(value) => onProviderChange(value as Provider)} disabled={running}>
+          <Select value={provider} onValueChange={(value) => onProviderChange(value as Provider)} disabled={running || !initializationSettled}>
             <SelectTrigger size="sm" className="w-full" aria-label="Provider">
               <SelectValue />
             </SelectTrigger>
@@ -91,7 +158,7 @@ export function WorkspaceSidebar({
               <SelectItem value="openai">OpenAI</SelectItem>
             </SelectContent>
           </Select>
-          <Select value={style} onValueChange={(value) => onStyleChange(value as Style)} disabled={running}>
+          <Select value={style} onValueChange={(value) => onStyleChange(value as Style)} disabled={running || !initializationSettled}>
             <SelectTrigger size="sm" className="w-full" aria-label="Phong cách">
               <SelectValue />
             </SelectTrigger>
@@ -103,12 +170,79 @@ export function WorkspaceSidebar({
             </SelectContent>
           </Select>
         </div>
+        <label className="grid gap-1.5">
+          <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            Dịch sang
+          </span>
+          <Select
+            value={targetLanguage}
+            onValueChange={(value) => onTargetLanguageChange(value as TargetLanguage)}
+            disabled={running || !initializationSettled}
+          >
+            <SelectTrigger size="sm" className="w-full" aria-label="Dịch sang">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {targetLanguageOptions.map((language) => (
+                <SelectItem
+                  key={language.code}
+                  value={language.code}
+                  disabled={language.code === sourceLanguage || !language.font_support.ready}
+                >
+                  {language.label}
+                  {!language.font_support.ready ? " · thiếu font" : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {sameLanguage ? (
+            <span className="text-[11px] text-destructive" role="alert">
+              Ngôn ngữ nguồn và đích phải khác nhau.
+            </span>
+          ) : targetUnavailable ? (
+            <span className="text-[11px] text-destructive" role="alert">
+              Font dialogue/narration hiện tại chưa hỗ trợ ngôn ngữ này.
+            </span>
+          ) : null}
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <Select
+            value={sourceLanguage}
+            onValueChange={(value) => onSourceLanguageChange(value as SourceLanguage)}
+            disabled={running || !initializationSettled}
+          >
+            <SelectTrigger size="sm" className="w-full" aria-label="Ngôn ngữ nguồn">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ja">Nguồn: Nhật</SelectItem>
+              <SelectItem value="en">Nguồn: Anh</SelectItem>
+              <SelectItem value="ko">Nguồn: Hàn (thử nghiệm)</SelectItem>
+              <SelectItem value="zh">Nguồn: Trung (thử nghiệm)</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select
+            value={readingDirection}
+            onValueChange={(value) => onReadingDirectionChange(value as ReadingDirection)}
+            disabled={running || !initializationSettled}
+          >
+            <SelectTrigger size="sm" className="w-full" aria-label="Chiều đọc">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="rtl">Phải → trái</SelectItem>
+              <SelectItem value="ltr">Trái → phải</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         {modelName && (
-          <div className="rounded border border-border bg-background px-2 py-1">
-            <p className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+          <div className="rounded-md border border-border bg-background/70 px-2.5 py-1.5">
+            <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
               Model
             </p>
-            <p className="truncate font-mono text-[11px] text-foreground">{modelName}</p>
+            <p className="truncate font-mono text-[11px] tabular-nums text-foreground">
+              {modelName}
+            </p>
           </div>
         )}
       </div>
@@ -117,36 +251,97 @@ export function WorkspaceSidebar({
         <h3 className="mb-2 px-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
           Tệp tin Workspace
         </h3>
+        <div className="mb-2 flex items-center gap-1 px-2">
+          <button
+            type="button"
+            onClick={() => setAttentionOnly((v) => !v)}
+            className={cn(
+              "rounded-md border px-2 py-0.5 font-mono text-[10px] transition-colors",
+              attentionOnly
+                ? "border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                : "border-border text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+            )}
+            aria-pressed={attentionOnly}
+          >
+            Cần chú ý · {attentionCount}
+          </button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="size-6"
+            aria-label="Trang cần chú ý trước"
+            disabled={attentionCount === 0}
+            onClick={() => {
+              const idx = findNextAttentionIndex(pages, selectedPageIndex, -1);
+              if (idx != null) onSelectPage(idx);
+            }}
+          >
+            <ChevronUp className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="size-6"
+            aria-label="Trang cần chú ý sau"
+            disabled={attentionCount === 0}
+            onClick={() => {
+              const idx = findNextAttentionIndex(pages, selectedPageIndex, 1);
+              if (idx != null) onSelectPage(idx);
+            }}
+          >
+            <ChevronDown className="size-3.5" />
+          </Button>
+        </div>
         <div className="space-y-px">
-          {pages.length === 0 ? (
+          {listEntries.length === 0 ? (
             <div className="px-2 py-2 text-xs text-muted-foreground">
-              Chưa có trang nào.
+              {attentionOnly ? "Không có trang cần chú ý." : "Chưa có trang nào."}
             </div>
           ) : (
-            pages.map((page, index) => {
+            listEntries.map(({ page, index }) => {
               const isActive = index === selectedPageIndex;
+              const diagnosticLabel = diagnosticBadge(page);
               return (
                 <button
                   key={`${page.page}-${page.name}`}
                   type="button"
                   onClick={() => onSelectPage(index)}
                   className={cn(
-                    "group flex w-full items-center gap-3 rounded px-2 py-1.5 text-left transition-colors",
+                    "group flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-colors duration-150",
                     isActive
-                      ? "bg-muted text-foreground"
-                      : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                      ? "bg-muted text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--border)_70%,transparent)]"
+                      : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
                   )}
                 >
                   <ImageIcon className="size-4 shrink-0" aria-hidden="true" />
                   <span className="flex-1 truncate font-mono text-xs">
                     {page.name || `Trang ${page.page}`}
                   </span>
-                  {page.status === "done" && (
+                  {page.status === "done" && diagnosticLabel ? (
+                    <Badge
+                      variant="outline"
+                      className={cn(
+                        "h-5 max-w-24 gap-1 px-1.5 font-mono text-[9px]",
+                        diagnosticLabel.needsAttention &&
+                          "border-amber-500/50 text-amber-700 dark:text-amber-400",
+                      )}
+                      title={diagnosticLabel.title}
+                    >
+                      {diagnosticLabel.needsAttention ? (
+                        <AlertTriangle aria-hidden="true" />
+                      ) : (
+                        <CheckCircle aria-hidden="true" />
+                      )}
+                      <span className="truncate">{diagnosticLabel.label}</span>
+                    </Badge>
+                  ) : page.status === "done" ? (
                     <CheckCircle
                       className="size-3.5 text-foreground"
                       aria-label="Hoàn tất"
                     />
-                  )}
+                  ) : null}
                   {page.status === "running" && (
                     <span
                       className="size-2 animate-pulse rounded-full bg-foreground"
@@ -167,23 +362,27 @@ export function WorkspaceSidebar({
       </div>
 
       <div className="flex flex-col gap-2 border-t border-border p-4">
-        <div className="flex gap-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
           <Button
             type="button"
-            variant="outline"
+            variant="default"
             onClick={onStart}
-            disabled={running}
-            className="flex-1"
+            disabled={
+              !initializationSettled || running || sameLanguage || targetUnavailable
+            }
+            className="min-w-0 text-xs font-medium"
           >
-            <Sparkles className="mr-1 size-4" aria-hidden="true" />
-            Dịch tất cả
+            <Languages className="size-3.5" aria-hidden="true" />
+            {initializationSettled
+              ? `Dịch sang ${selectedTarget?.label.replace(/^Tiếng\s+/u, "") ?? targetLanguage.toUpperCase()}`
+              : "Đang tải cấu hình…"}
           </Button>
           <Button
             type="button"
-            variant="secondary"
+            variant="outline"
             onClick={onCancel}
             disabled={!running}
-            className="flex-1"
+            className="w-full"
           >
             Hủy
           </Button>
