@@ -10,7 +10,10 @@
     "test:layout": "node scripts/check-layout-script-placement.mjs",
     "test:workspace": "node scripts/check-workspace-settings-integration.mjs",
     "test:stage-workbench": "node scripts/check-stage-workbench-integration.mjs",
-    "test:editing-workbenches": "node scripts/check-editing-workbenches-integration.mjs"
+    "test:editing-workbenches": "node scripts/check-editing-workbenches-integration.mjs",
+    "test:diagnostics": "node scripts/check-translation-diagnostics-integration.mjs",
+    "test:target-language": "node scripts/check-target-language-integration.mjs",
+    "test:bubble-edits": "node scripts/check-bubble-edits-integration.mjs"
   },
   "dependencies": {
     "@tauri-apps/plugin-dialog": "^2.7.1",
