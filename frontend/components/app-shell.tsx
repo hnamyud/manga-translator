@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { TopAppBar } from "@/components/top-app-bar";
 import { NavRail } from "@/components/nav-rail";
 import { View } from "@/components/views";
+import { CommandPalette } from "@/components/command-palette";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
 
 export function AppShell({
@@ -13,6 +14,7 @@ export function AppShell({
 }) {
   const [view, setView] = useState<View>("workspace");
   const [focusMode, setFocusMode] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   useKeyboardShortcuts(setView);
 
   useEffect(() => {
@@ -32,6 +34,17 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [focusMode]);
 
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   return (
     <div className="flex h-dvh min-h-dvh flex-col bg-background text-foreground">
       <TopAppBar
@@ -44,6 +57,18 @@ export function AppShell({
           {children(view, { focusMode })}
         </main>
       </div>
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        items={[
+          { id: "workspace", label: "Mở Tệp tin", hint: "1", run: () => setView("workspace") },
+          { id: "ocr", label: "Mở OCR", hint: "2", run: () => setView("ocr") },
+          { id: "inpaint", label: "Mở Inpaint", hint: "3", run: () => setView("inpaint") },
+          { id: "translate", label: "Mở Dịch", hint: "4", run: () => setView("translate") },
+          { id: "settings", label: "Mở Cài đặt", hint: "5", run: () => setView("settings") },
+          { id: "focus", label: "Bật/tắt tập trung", hint: "F", run: () => setFocusMode((v) => !v) },
+        ]}
+      />
     </div>
   );
 }
