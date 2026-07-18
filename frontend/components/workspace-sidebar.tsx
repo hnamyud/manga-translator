@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Image as ImageIcon, Languages } from "lucide-react";
+import { AlertTriangle, CheckCircle, ChevronDown, ChevronUp, Image as ImageIcon, Languages, RefreshCw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,6 +13,7 @@ import {
   PageResult,
   Provider,
   ReadingDirection,
+  regeneratePage,
   SourceLanguage,
   Style,
   TargetLanguage,
@@ -47,6 +48,12 @@ type Props = {
   error: string | null;
   onStart: () => void;
   onCancel: () => void;
+  onPageRegenerated: (
+    pageNumber: number,
+    bubbles: PageResult["bubbles"],
+    imagePath?: string | null,
+    diagnostics?: PageResult["diagnostics"],
+  ) => void;
 };
 
 type DiagnosticBadge = {
@@ -96,8 +103,12 @@ export function WorkspaceSidebar({
   error,
   onStart,
   onCancel,
+  onPageRegenerated,
 }: Props) {
   const [attentionOnly, setAttentionOnly] = useState(false);
+  const [rerunning, setRerunning] = useState(false);
+  const selectedPage =
+    selectedPageIndex != null ? pages[selectedPageIndex] ?? null : null;
   const attentionCount = countAttentionPages(pages);
   const listEntries = pages
     .map((page, index) => ({ page, index }))
@@ -122,6 +133,37 @@ export function WorkspaceSidebar({
       }
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
+  async function handleRerunSelected() {
+    if (!selectedPage?.page_id || !folderPath.trim()) {
+      toast.error("Chọn trang đã có page_id");
+      return;
+    }
+    setRerunning(true);
+    try {
+      const result = await regeneratePage({
+        folder_path: folderPath.trim(),
+        page_id: selectedPage.page_id,
+        source_lang: sourceLanguage,
+        target_lang: targetLanguage,
+        provider,
+        style,
+        translate_missing: false,
+      });
+      onPageRegenerated(
+        selectedPage.page,
+        result.bubbles,
+        result.artifacts.final_image_path,
+        result.diagnostics ?? null,
+      );
+      toast.success(`Đã render lại trang ${selectedPage.page}`);
+      if (result.warnings?.length) toast.warning(result.warnings.join(" "));
+    } catch (exc) {
+      toast.error(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setRerunning(false);
     }
   }
 
@@ -374,6 +416,16 @@ export function WorkspaceSidebar({
       </div>
 
       <div className="flex flex-col gap-2 border-t border-border p-4">
+        <Button
+          type="button"
+          variant="outline"
+          disabled={running || rerunning || !selectedPage?.page_id}
+          onClick={() => void handleRerunSelected()}
+          className="w-full text-xs"
+        >
+          <RefreshCw className={cn("size-3.5", rerunning && "animate-spin")} aria-hidden="true" />
+          {rerunning ? "Đang render…" : "Render lại trang"}
+        </Button>
         <div className="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
           <Button
             type="button"

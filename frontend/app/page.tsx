@@ -207,6 +207,7 @@ function WorkspaceView({
           error={error}
           onStart={onStart}
           onCancel={onCancel}
+          onPageRegenerated={onPageBubblesChange}
         />
       ) : null}
       <div className="flex flex-1 flex-col overflow-hidden">
