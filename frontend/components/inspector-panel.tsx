@@ -94,6 +94,7 @@ export function InspectorPanel({
         pageEdits,
       });
       for (const pageResult of result.pages) {
+        // updatePageBubbles already drops edits for this pageNumber.
         onPageBubblesChange(
           pageResult.pageNumber,
           pageResult.bubbles,
@@ -101,7 +102,18 @@ export function InspectorPanel({
           pageResult.diagnostics,
         );
       }
-      onClearTargetEdits(targetLanguage);
+      // Only wipe remaining target edits when every dirty page applied.
+      // Partial apply must leave unapplied page edits intact.
+      const dirtyPages = Object.keys(pageEdits)
+        .map(Number)
+        .filter((pageNumber) => {
+          const edits = pageEdits[pageNumber];
+          return edits != null && Object.keys(edits).length > 0;
+        });
+      const appliedPages = new Set(result.pages.map((p) => p.pageNumber));
+      if (dirtyPages.every((pageNumber) => appliedPages.has(pageNumber))) {
+        onClearTargetEdits(targetLanguage);
+      }
       if (result.totalApplied > 0) {
         toast.success(
           `Đã áp dụng ${result.totalApplied} chỉnh sửa · ${result.pages.length} trang render lại`,
@@ -188,6 +200,7 @@ export function InspectorPanel({
                     <textarea
                       aria-label={`Bản dịch cho bubble ${bubble.id}`}
                       value={text}
+                      disabled={busy}
                       onChange={(event) =>
                         onEditBubble(targetLanguage, page.page, bubble.id, event.target.value)
                       }
@@ -201,7 +214,7 @@ export function InspectorPanel({
                           ),
                         ),
                       )}
-                      className="w-full resize-none border-none bg-transparent p-0 font-mono text-xs leading-relaxed text-foreground focus:outline-none"
+                      className="w-full resize-none border-none bg-transparent p-0 font-mono text-xs leading-relaxed text-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                     />
                   </div>
                 </div>
