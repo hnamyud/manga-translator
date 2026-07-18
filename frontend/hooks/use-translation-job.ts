@@ -5,12 +5,16 @@ import {
   checkBackendHealth,
   cancelJob,
   JobEvent,
+  PageDiagnostics,
   PageResult,
   Provider,
+  ReadingDirection,
+  SourceLanguage,
   Stage,
   startTranslateJob,
   Style,
   subscribeProgress,
+  TargetLanguage,
 } from "@/lib/api-client";
 
 const STAGE_BY_TYPE: Record<string, Stage> = {
@@ -30,7 +34,9 @@ export function useTranslationJob() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pages, setPages] = useState<PageResult[]>([]);
-  const [editsByPage, setEditsByPage] = useState<Record<number, Record<number, string>>>({});
+  const [editsByTarget, setEditsByTarget] = useState<
+    Partial<Record<TargetLanguage, Record<number, Record<number, string>>>>
+  >({});
   const [selectedPageIndex, setSelectedPageIndex] = useState<number | null>(null);
   const [stage, setStage] = useState<Stage>("idle");
   const [backendReady, setBackendReady] = useState<boolean | null>(null);
@@ -40,22 +46,36 @@ export function useTranslationJob() {
   const cancelRequestedRef = useRef(false);
   const terminalEventSeenRef = useRef(false);
   const retryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeTargetLanguageRef = useRef<TargetLanguage>("vi");
 
   function selectPage(index: number) {
     setSelectedPageIndex(index);
   }
 
-  function setBubbleEdit(pageNumber: number, bubbleId: number, text: string) {
-    setEditsByPage((current) => ({
+  function setBubbleEdit(
+    targetLanguage: TargetLanguage,
+    pageNumber: number,
+    bubbleId: number,
+    text: string,
+  ) {
+    setEditsByTarget((current) => ({
       ...current,
-      [pageNumber]: {
-        ...current[pageNumber],
-        [bubbleId]: text,
+      [targetLanguage]: {
+        ...(current[targetLanguage] ?? {}),
+        [pageNumber]: {
+          ...(current[targetLanguage]?.[pageNumber] ?? {}),
+          [bubbleId]: text,
+        },
       },
     }));
   }
 
-  function updatePageBubbles(pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) {
+  function updatePageBubbles(
+    pageNumber: number,
+    bubbles: PageResult["bubbles"],
+    imagePath?: string | null,
+    diagnostics?: PageDiagnostics | null,
+  ) {
     setPages((current) =>
       current.map((page) =>
         page.page === pageNumber
@@ -63,21 +83,67 @@ export function useTranslationJob() {
               ...page,
               bubbles,
               image_path: imagePath ?? page.image_path ?? null,
+              diagnostics: diagnostics === undefined ? page.diagnostics : diagnostics,
+              target_language:
+                diagnostics?.target_language ??
+                page.target_language ??
+                activeTargetLanguageRef.current,
               status: "done",
             }
           : page,
       ),
     );
+    // Bubble numeric IDs are page-local and may be reassigned by re-detect.
+    // Once the authoritative bubble list changes, edits keyed by the old IDs
+    // must not survive and attach to unrelated new Regions.
+    setEditsByTarget((current) => {
+      const targetLanguage = activeTargetLanguageRef.current;
+      const targetEdits = current[targetLanguage];
+      if (!targetEdits || !(pageNumber in targetEdits)) return current;
+      const nextTargetEdits = { ...targetEdits };
+      delete nextTargetEdits[pageNumber];
+      const next = { ...current, [targetLanguage]: nextTargetEdits };
+      return next;
+    });
   }
 
-  function clearEdits() {
-    setEditsByPage({});
+  function clearEdits(targetLanguage?: TargetLanguage) {
+    if (!targetLanguage) {
+      setEditsByTarget({});
+      return;
+    }
+    setEditsByTarget((current) => {
+      if (!(targetLanguage in current)) return current;
+      const next = { ...current };
+      delete next[targetLanguage];
+      return next;
+    });
   }
 
-  async function start(input: { folder_path: string; provider: Provider; style: Style }) {
+  function resetResultsForTarget(targetLanguage: TargetLanguage) {
+    activeTargetLanguageRef.current = targetLanguage;
+    setJobId(null);
+    setEvents([]);
+    setProgress(0);
+    setError(null);
+    setPages([]);
+    setSelectedPageIndex(null);
+    setStage("idle");
+    clearEdits();
+  }
+
+  async function start(input: {
+    folder_path: string;
+    provider: Provider;
+    style: Style;
+    source_lang: SourceLanguage;
+    target_lang: TargetLanguage;
+    reading_direction: ReadingDirection;
+  }) {
     startControllerRef.current?.abort();
     cancelRequestedRef.current = false;
     terminalEventSeenRef.current = false;
+    activeTargetLanguageRef.current = input.target_lang;
     setJobId(null);
     setEvents([]);
     setProgress(0);
@@ -204,6 +270,7 @@ export function useTranslationJob() {
             const eventPage = event.page;
             const eventPageName = event.page_name ?? "";
             const eventPageId = event.page_id ?? null;
+            const eventTargetLanguage = event.target_language ?? activeTargetLanguageRef.current;
             setPages((current) => {
               const idx = current.findIndex((p) => p.page === eventPage);
               if (idx >= 0) {
@@ -213,6 +280,7 @@ export function useTranslationJob() {
                   status: "running",
                   name: eventPageName || next[idx].name,
                   page_id: eventPageId ?? next[idx].page_id ?? null,
+                  target_language: eventTargetLanguage,
                 };
                 return next;
               }
@@ -226,6 +294,7 @@ export function useTranslationJob() {
                   image_path: null,
                   bubbles: [],
                   status: "running",
+                  target_language: eventTargetLanguage,
                 },
               ];
             });
@@ -241,6 +310,10 @@ export function useTranslationJob() {
             const eventSourcePath = event.source_image_path ?? null;
             const eventImagePath = event.image_path ?? null;
             const eventBubbles = event.bubbles ?? [];
+            const eventTargetLanguage =
+              event.target_language ??
+              event.diagnostics?.target_language ??
+              activeTargetLanguageRef.current;
             setPages((current) => {
               const idx = current.findIndex((p) => p.page === eventPage);
               const updated: PageResult = {
@@ -250,7 +323,11 @@ export function useTranslationJob() {
                 source_image_path: eventSourcePath,
                 image_path: eventImagePath,
                 bubbles: eventBubbles,
+                diagnostics:
+                  event.diagnostics ??
+                  (idx >= 0 ? current[idx].diagnostics ?? null : null),
                 status: "done",
+                target_language: eventTargetLanguage,
               };
               if (idx >= 0) {
                 const next = current.slice();
@@ -348,7 +425,7 @@ export function useTranslationJob() {
     running,
     error,
     pages,
-    editsByPage,
+    editsByTarget,
     selectedPageIndex,
     stage,
     backendReady,
@@ -357,6 +434,7 @@ export function useTranslationJob() {
     selectPage,
     setBubbleEdit,
     clearEdits,
+    resetResultsForTarget,
     updatePageBubbles,
     retryBackendHealthCheck,
   };
