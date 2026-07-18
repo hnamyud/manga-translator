@@ -13,6 +13,15 @@ if (!helperSrc.includes("export function applyBubbleEditsToMetadata")) {
 if (!helperSrc.includes("numeric_id")) {
   throw new Error("helper must match regions by numeric_id");
 }
+if (!helperSrc.includes("export async function persistAndRenderBubbleEdits")) {
+  throw new Error("must export persistAndRenderBubbleEdits");
+}
+if (!helperSrc.includes("translate_missing: false") && !helperSrc.includes("translate_missing:false")) {
+  throw new Error("persist path must regenerate with translate_missing false");
+}
+if (!helperSrc.includes("savePageMetadata") || !helperSrc.includes("regeneratePage")) {
+  throw new Error("persist path must save metadata then regenerate");
+}
 
 // --- pure unit checks (duplicate minimal logic so script runs without TS toolchain) ---
 function applyBubbleEditsToMetadata(metadata, targetLang, pageEdits) {
