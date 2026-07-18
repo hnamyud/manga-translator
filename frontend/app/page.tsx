@@ -64,15 +64,20 @@ type WorkspaceViewProps = {
   onEditBubble: ReturnType<typeof useTranslationJob>["setBubbleEdit"];
   onPageBubblesChange: ReturnType<typeof useTranslationJob>["updatePageBubbles"];
   onClearTargetEdits: ReturnType<typeof useTranslationJob>["clearEdits"];
+  focusMode?: boolean;
 };
 
-function renderView(view: View, workspaceProps: WorkspaceViewProps) {
+function renderView(
+  view: View,
+  workspaceProps: WorkspaceViewProps,
+  focusMode = false,
+) {
   if (view === "settings") return <SettingsView />;
   if (view === "workspace") {
     return workspaceProps.backendReady === false ? (
       <BackendWaitingView onRetry={workspaceProps.onRetryBackendHealthCheck} />
     ) : (
-      <WorkspaceView {...workspaceProps} />
+      <WorkspaceView {...workspaceProps} focusMode={focusMode} />
     );
   }
   if (view === "ocr") {
@@ -156,6 +161,7 @@ function WorkspaceView({
   onEditBubble,
   onPageBubblesChange,
   onClearTargetEdits,
+  focusMode = false,
 }: WorkspaceViewProps) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -177,30 +183,32 @@ function WorkspaceView({
 
   return (
     <div className="flex flex-1 overflow-hidden">
-      <WorkspaceSidebar
-        folderPath={folderPath}
-        onFolderPathChange={onFolderPathChange}
-        provider={provider}
-        style={style}
-        sourceLanguage={sourceLanguage}
-        targetLanguage={targetLanguage}
-        targetLanguageOptions={targetLanguageOptions}
-        initializationSettled={initializationSettled}
-        readingDirection={readingDirection}
-        modelName={modelName}
-        onProviderChange={onProviderChange}
-        onStyleChange={onStyleChange}
-        onSourceLanguageChange={onSourceLanguageChange}
-        onTargetLanguageChange={onTargetLanguageChange}
-        onReadingDirectionChange={onReadingDirectionChange}
-        pages={pages}
-        selectedPageIndex={selectedPageIndex}
-        onSelectPage={onSelectPage}
-        running={running}
-        error={error}
-        onStart={onStart}
-        onCancel={onCancel}
-      />
+      {!focusMode ? (
+        <WorkspaceSidebar
+          folderPath={folderPath}
+          onFolderPathChange={onFolderPathChange}
+          provider={provider}
+          style={style}
+          sourceLanguage={sourceLanguage}
+          targetLanguage={targetLanguage}
+          targetLanguageOptions={targetLanguageOptions}
+          initializationSettled={initializationSettled}
+          readingDirection={readingDirection}
+          modelName={modelName}
+          onProviderChange={onProviderChange}
+          onStyleChange={onStyleChange}
+          onSourceLanguageChange={onSourceLanguageChange}
+          onTargetLanguageChange={onTargetLanguageChange}
+          onReadingDirectionChange={onReadingDirectionChange}
+          pages={pages}
+          selectedPageIndex={selectedPageIndex}
+          onSelectPage={onSelectPage}
+          running={running}
+          error={error}
+          onStart={onStart}
+          onCancel={onCancel}
+        />
+      ) : null}
       <div className="flex flex-1 flex-col overflow-hidden">
         <CompareCanvas
           page={selectedPage}
@@ -209,20 +217,22 @@ function WorkspaceView({
         />
         <PipelineStatusBar stage={stage} message={latestMessage} />
       </div>
-      <InspectorPanel
-        page={selectedPage}
-        events={events}
-        folderPath={folderPath}
-        targetLanguage={targetLanguage}
-        sourceLanguage={sourceLanguage}
-        provider={provider}
-        style={style}
-        pages={pages}
-        editsByTarget={editsByTarget}
-        onEditBubble={onEditBubble}
-        onPageBubblesChange={onPageBubblesChange}
-        onClearTargetEdits={onClearTargetEdits}
-      />
+      {!focusMode ? (
+        <InspectorPanel
+          page={selectedPage}
+          events={events}
+          folderPath={folderPath}
+          targetLanguage={targetLanguage}
+          sourceLanguage={sourceLanguage}
+          provider={provider}
+          style={style}
+          pages={pages}
+          editsByTarget={editsByTarget}
+          onEditBubble={onEditBubble}
+          onPageBubblesChange={onPageBubblesChange}
+          onClearTargetEdits={onClearTargetEdits}
+        />
+      ) : null}
     </div>
   );
 }
@@ -392,7 +402,9 @@ export default function Home() {
 
   return (
     <>
-      <AppShell>{(view) => renderView(view, workspaceProps)}</AppShell>
+      <AppShell>
+        {(view, { focusMode }) => renderView(view, workspaceProps, focusMode)}
+      </AppShell>
       <Toaster />
     </>
   );

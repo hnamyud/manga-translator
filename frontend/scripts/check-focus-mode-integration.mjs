@@ -8,13 +8,10 @@ if (!sidebar.includes("imageUrl(") || !sidebar.includes("size-8")) {
   throw new Error("workspace sidebar must show page thumbnails via imageUrl");
 }
 
-if (process.env.REQUIRE_FOCUS === "1") {
-  if (!shell.includes("focusMode") && !shell.includes("focus-mode")) {
-    throw new Error("app-shell must support focus mode");
-  }
-  if (!topBar.includes("focus") && !topBar.includes("Tập trung")) {
-    throw new Error("top bar must toggle focus mode");
-  }
+if (!shell.includes("focusMode")) throw new Error("app-shell must support focusMode");
+if (!topBar.includes("Tập trung")) throw new Error("top bar must label focus toggle");
+if (!shell.includes('event.key === "f"') && !shell.includes('event.key === "F"')) {
+  throw new Error("focus mode must toggle on F");
 }
 
 console.log("focus mode integration: ok");
