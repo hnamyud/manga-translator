@@ -100,7 +100,7 @@ if (!ocrWorkbench.includes("jsonErrors") || !ocrWorkbench.includes("hasJsonError
   throw new Error("ocr-workbench must track invalid JSON editor state.");
 }
 
-if (!/disabled=\{saving \|\| regenerating \|\| !metadata \|\| hasJsonErrors\}/.test(ocrWorkbench)) {
+if (!/disabled=\{saving \|\| regenerating \|\| (?:redetecting \|\| )?!metadata \|\| hasJsonErrors\}/.test(ocrWorkbench)) {
   throw new Error("ocr-workbench must block save/regenerate while JSON fields are invalid.");
 }
 

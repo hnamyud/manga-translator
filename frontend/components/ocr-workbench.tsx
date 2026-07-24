@@ -7,14 +7,21 @@ import {
   PageArtifacts,
   PageMetadata,
   PageResult,
+  Provider,
+  ReadingDirection,
+  redetectPage,
   regeneratePage,
   Region,
   savePageMetadata,
+  SourceLanguage,
+  Style,
+  TargetLanguage,
 } from "@/lib/api-client";
 import { StageWorkbench } from "@/components/stage-workbench";
 import { Button } from "@/components/ui/button";
+import { WorkbenchMessage } from "@/components/ui/empty-state";
+import { PreviewTabs, type PreviewOption } from "@/components/ui/preview-tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -22,14 +29,34 @@ import { toast } from "sonner";
 type OcrWorkbenchProps = {
   folderPath: string;
   selectedPage: PageResult | null;
+  sourceLanguage: SourceLanguage;
+  targetLanguage: TargetLanguage;
+  readingDirection: ReadingDirection;
+  provider: Provider;
+  style: Style;
+  onPageBubblesChange: (
+    pageNumber: number,
+    bubbles: PageResult["bubbles"],
+    imagePath?: string | null,
+  ) => void;
 };
 
-export function OcrWorkbench({ folderPath, selectedPage }: OcrWorkbenchProps) {
+export function OcrWorkbench({
+  folderPath,
+  selectedPage,
+  sourceLanguage,
+  targetLanguage,
+  readingDirection,
+  provider,
+  style,
+  onPageBubblesChange,
+}: OcrWorkbenchProps) {
   return (
     <StageWorkbench
       title="Quy trình OCR"
       description="Xem nhanh metadata OCR, vùng nhận diện và ảnh debug cho trang đang chọn."
       folderPath={folderPath}
+      targetLanguage={targetLanguage}
       selectedPage={selectedPage}
     >
       {({ artifacts, loading, error }) => {
@@ -47,10 +74,17 @@ export function OcrWorkbench({ folderPath, selectedPage }: OcrWorkbenchProps) {
 
         return (
           <OcrWorkbenchBody
-            key={`${folderPath.trim()}|${selectedPage?.page_id ?? ""}`}
+            key={`${folderPath.trim()}|${selectedPage?.page_id ?? ""}|${targetLanguage}`}
             artifacts={artifacts}
             folderPath={folderPath.trim()}
             pageId={selectedPage!.page_id!}
+            pageNumber={selectedPage!.page}
+            sourceLanguage={sourceLanguage}
+            targetLanguage={targetLanguage}
+            readingDirection={readingDirection}
+            provider={provider}
+            style={style}
+            onPageBubblesChange={onPageBubblesChange}
           />
         );
       }}
@@ -62,10 +96,28 @@ function OcrWorkbenchBody({
   artifacts,
   folderPath,
   pageId,
+  pageNumber,
+  sourceLanguage,
+  targetLanguage,
+  readingDirection,
+  provider,
+  style,
+  onPageBubblesChange,
 }: {
   artifacts: PageArtifacts;
   folderPath: string;
   pageId: string;
+  pageNumber: number;
+  sourceLanguage: SourceLanguage;
+  targetLanguage: TargetLanguage;
+  readingDirection: ReadingDirection;
+  provider: Provider;
+  style: Style;
+  onPageBubblesChange: (
+    pageNumber: number,
+    bubbles: PageResult["bubbles"],
+    imagePath?: string | null,
+  ) => void;
 }) {
   const [metadata, setMetadata] = useState<PageMetadata | null>(null);
   const [localArtifacts, setLocalArtifacts] = useState<PageArtifacts>(artifacts);
@@ -75,19 +127,25 @@ function OcrWorkbenchBody({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const [redetecting, setRedetecting] = useState(false);
+  const [artifactVersion, setArtifactVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
-  const previewOptions = useMemo(
+  const previewOptions = useMemo<PreviewOption[]>(
     () =>
-      [
-        { key: "detect", label: "Detect debug", path: localArtifacts.detect_debug_path },
-        { key: "mask", label: "Mask debug", path: localArtifacts.mask_debug_path },
-        { key: "source", label: "Ảnh gốc", path: localArtifacts.source_image_path },
-      ].filter((item) => Boolean(item.path)),
-    [localArtifacts.detect_debug_path, localArtifacts.mask_debug_path, localArtifacts.source_image_path],
+      ([
+        { key: "source", label: "Source", path: localArtifacts.source_image_path, category: "input" },
+        { key: "detect", label: "Detect", path: localArtifacts.detect_debug_path, category: "intermediate" },
+        { key: "bubble-mask", label: "Bubble mask", path: localArtifacts.bubble_mask_debug_path, category: "intermediate" },
+        { key: "mask", label: "Mask", path: localArtifacts.mask_debug_path, category: "intermediate" },
+      ] satisfies PreviewOption[]).filter((item) => Boolean(item.path)),
+    [
+      localArtifacts.source_image_path,
+      localArtifacts.detect_debug_path,
+      localArtifacts.bubble_mask_debug_path,
+      localArtifacts.mask_debug_path,
+    ],
   );
-  const defaultPreview = previewOptions[0]?.key ?? "none";
-  const [previewTab, setPreviewTab] = useState<string>(defaultPreview);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,7 +184,7 @@ function OcrWorkbenchBody({
     });
   }
 
-  async function handleJsonFieldChange(field: "bbox" | "bubble_bbox" | "text_boxes", value: string) {
+  async function handleJsonFieldChange(field: "bbox" | "bubble_bbox" | "render_polygon" | "text_boxes", value: string) {
     if (!selectedRegion) return;
 
     setJsonDrafts((current) => ({ ...current, [`${selectedRegion.id}:${field}`]: value }));
@@ -187,9 +245,10 @@ function OcrWorkbenchBody({
       const result = await regeneratePage({
         folder_path: folderPath,
         page_id: pageId,
-        target_lang: "vi",
-        style: "scanlation",
-        provider: "anthropic",
+        source_lang: sourceLanguage,
+        target_lang: targetLanguage,
+        style,
+        provider,
         translate_missing: false,
       });
       setLocalArtifacts(result.artifacts);
@@ -198,14 +257,67 @@ function OcrWorkbenchBody({
       setSelectedRegionId((current) => current ?? firstRegionId(refreshed));
       setJsonDrafts({});
       setJsonErrors({});
-      setStatus("Đã regenerate trang.");
-      toast.success("Đã regenerate trang");
+      setArtifactVersion((current) => current + 1);
+      const warnings = result.warnings ?? [];
+      setStatus(warnings.length > 0 ? warnings.join(" ") : "Đã tạo lại trang từ metadata.");
+      if (warnings.length > 0) {
+        toast.warning(warnings.join(" "));
+      } else {
+        toast.success("Đã tạo lại trang từ metadata");
+      }
     } catch (exc) {
       const message = exc instanceof Error ? exc.message : String(exc);
       setStatus(message);
       toast.error(message);
     } finally {
       setRegenerating(false);
+    }
+  }
+
+  async function handleRedetectPage() {
+    const confirmed = window.confirm(
+      "Chạy lại Detect + OCR sẽ thay toàn bộ vùng và bản dịch chỉnh tay của trang này. Metadata hiện tại sẽ được sao lưu. Tiếp tục?",
+    );
+    if (!confirmed) return;
+
+    setRedetecting(true);
+    setStatus(null);
+    try {
+      const result = await redetectPage({
+        folder_path: folderPath,
+        page_id: pageId,
+        source_lang: sourceLanguage,
+        reading_direction: readingDirection,
+        target_lang: targetLanguage,
+      });
+      setLocalArtifacts(result.artifacts);
+      setMetadata(result.metadata);
+      setSelectedRegionId(firstReviewRegionId(result.metadata) ?? firstRegionId(result.metadata));
+      onPageBubblesChange(
+        pageNumber,
+        result.bubbles,
+        result.artifacts.final_image_path,
+      );
+      setJsonDrafts({});
+      setJsonErrors({});
+      setArtifactVersion((current) => current + 1);
+      const summary = `${result.ready_count} ready · ${result.review_count} review`;
+      setStatus(
+        result.backup_path
+          ? `Đã chạy lại Detect + OCR (${summary}). Backup: ${result.backup_path}`
+          : `Đã chạy lại Detect + OCR (${summary}).`,
+      );
+      if (result.warnings.length > 0) {
+        toast.warning(result.warnings.join(" "));
+      } else {
+        toast.success(`Đã chạy lại Detect + OCR: ${summary}`);
+      }
+    } catch (exc) {
+      const message = exc instanceof Error ? exc.message : String(exc);
+      setStatus(message);
+      toast.error(message);
+    } finally {
+      setRedetecting(false);
     }
   }
 
@@ -218,34 +330,13 @@ function OcrWorkbenchBody({
   }
 
   return (
-    <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)]">
-      <div className="border-b border-border lg:border-b-0 lg:border-r">
-        {previewOptions.length > 0 ? (
-          <Tabs key={defaultPreview} value={previewTab} onValueChange={setPreviewTab} className="h-full gap-0">
-            <div className="border-b border-border p-4">
-              <TabsList variant="line">
-                {previewOptions.map((item) => (
-                  <TabsTrigger key={item.key} value={item.key}>
-                    {item.label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </div>
-            {previewOptions.map((item) => (
-              <TabsContent key={item.key} value={item.key} className="m-0 h-full">
-                <div className="flex h-full items-center justify-center bg-muted/20 p-4">
-                  <img
-                    src={imageUrl(item.path!)}
-                    alt={item.label}
-                    className="max-h-full w-full rounded border border-border object-contain bg-background"
-                  />
-                </div>
-              </TabsContent>
-            ))}
-          </Tabs>
-        ) : (
-          <WorkbenchMessage message="Không có ảnh xem trước OCR." />
-        )}
+    <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
+      <div className="min-h-0 overflow-hidden border-b border-border lg:border-b-0 lg:border-r">
+        <PreviewTabs
+          options={previewOptions}
+          imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
+          emptyMessage="Không có ảnh xem trước OCR."
+        />
       </div>
 
       <div className="flex min-h-0 flex-col">
@@ -255,11 +346,14 @@ function OcrWorkbenchBody({
             <p className="mt-1 text-xs text-muted-foreground">{regions.length} vùng từ metadata.</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" onClick={handleSaveMetadata} disabled={saving || regenerating || !metadata || hasJsonErrors}>
+            <Button size="sm" variant="outline" onClick={handleSaveMetadata} disabled={saving || regenerating || redetecting || !metadata || hasJsonErrors}>
               {saving ? "Đang lưu" : "Save metadata"}
             </Button>
-            <Button size="sm" onClick={handleRegeneratePage} disabled={saving || regenerating || !metadata || hasJsonErrors}>
-              {regenerating ? "Đang chạy" : "Regenerate page"}
+            <Button size="sm" variant="outline" onClick={handleRegeneratePage} disabled={saving || regenerating || redetecting || !metadata || hasJsonErrors}>
+              {regenerating ? "Đang chạy" : "Tạo lại từ metadata"}
+            </Button>
+            <Button size="sm" onClick={handleRedetectPage} disabled={saving || regenerating || redetecting || !metadata}>
+              {redetecting ? "Đang detect" : "Chạy lại Detect + OCR"}
             </Button>
           </div>
         </div>
@@ -278,6 +372,7 @@ function OcrWorkbenchBody({
                 <tr className="border-b border-border font-mono uppercase tracking-wide text-muted-foreground">
                   <th className="px-4 py-3">ID</th>
                   <th className="px-4 py-3">Loại</th>
+                  <th className="px-4 py-3">State</th>
                   <th className="px-4 py-3">Text</th>
                   <th className="px-4 py-3">Conf</th>
                   <th className="px-4 py-3">BBox</th>
@@ -299,6 +394,7 @@ function OcrWorkbenchBody({
                   >
                     <td className="px-4 py-3 font-mono text-[11px] text-foreground">{region.id}</td>
                     <td className="px-4 py-3 text-muted-foreground">{region.type}</td>
+                    <td className="px-4 py-3 text-muted-foreground">{region.processing_state ?? "ready"}</td>
                     <td className="px-4 py-3 text-foreground">{region.source_text?.trim() || "-"}</td>
                     <td className="px-4 py-3 text-muted-foreground">
                       {typeof region.confidence === "number" ? region.confidence.toFixed(3) : "-"}
@@ -318,6 +414,10 @@ function OcrWorkbenchBody({
               metadataPath={metadata_path}
               onTextChange={(sourceText) => updateSelectedRegion({ source_text: sourceText })}
               onTypeChange={(type) => updateSelectedRegion({ type })}
+              onProcessingStateChange={(processingState) => updateSelectedRegion({
+                processing_state: processingState,
+                review_reasons: processingState === "ready" ? [] : (selectedRegion?.review_reasons ?? []),
+              })}
               onJsonChange={handleJsonFieldChange}
             />
           </div>
@@ -334,6 +434,7 @@ function RegionEditor({
   metadataPath,
   onTextChange,
   onTypeChange,
+  onProcessingStateChange,
   onJsonChange,
 }: {
   region: Region | null;
@@ -342,7 +443,8 @@ function RegionEditor({
   metadataPath: string | null;
   onTextChange: (sourceText: string) => void;
   onTypeChange: (type: string) => void;
-  onJsonChange: (field: "bbox" | "bubble_bbox" | "text_boxes", value: string) => void;
+  onProcessingStateChange: (state: "ready" | "review") => void;
+  onJsonChange: (field: "bbox" | "bubble_bbox" | "render_polygon" | "text_boxes", value: string) => void;
 }) {
   if (!region) {
     return null;
@@ -355,16 +457,23 @@ function RegionEditor({
           <h3 className="truncate font-mono text-xs uppercase tracking-tight text-foreground">Sửa vùng {region.id}</h3>
           <p className="truncate text-[11px] text-muted-foreground">{metadataPath ?? "Metadata API"}</p>
         </div>
-        <Select value={String(region.type ?? "dialogue")} onValueChange={onTypeChange}>
-          <SelectTrigger size="sm" className="w-32">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="dialogue">dialogue</SelectItem>
-            <SelectItem value="ambient">ambient</SelectItem>
-            <SelectItem value="sfx">sfx</SelectItem>
-          </SelectContent>
-        </Select>
+        <div className="flex gap-2">
+          <Select value={String(region.type ?? "dialogue")} onValueChange={onTypeChange}>
+            <SelectTrigger size="sm" className="w-32"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="dialogue">dialogue</SelectItem>
+              <SelectItem value="ambient">ambient</SelectItem>
+              <SelectItem value="sfx">sfx</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={region.processing_state ?? "ready"} onValueChange={(value) => onProcessingStateChange(value as "ready" | "review")}>
+            <SelectTrigger size="sm" className="w-28"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ready">ready</SelectItem>
+              <SelectItem value="review">review</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <div className="grid gap-3">
@@ -375,8 +484,9 @@ function RegionEditor({
             onChange={(event) => onTextChange(event.target.value)}
             className="min-h-20 resize-y font-mono text-xs"
           />
+          <span className="text-[11px]">Review: {(region.review_reasons ?? []).join(", ") || "không"}.</span>
         </label>
-        <div className="grid gap-3 md:grid-cols-3">
+        <div className="grid gap-3 md:grid-cols-4">
           <JsonField
             field="bbox"
             value={region.bbox}
@@ -389,6 +499,13 @@ function RegionEditor({
             value={region.bubble_bbox}
             draft={jsonDrafts[`${region.id}:bubble_bbox`]}
             error={jsonErrors[`${region.id}:bubble_bbox`]}
+            onChange={onJsonChange}
+          />
+          <JsonField
+            field="render_polygon"
+            value={region.render_polygon}
+            draft={jsonDrafts[`${region.id}:render_polygon`]}
+            error={jsonErrors[`${region.id}:render_polygon`]}
             onChange={onJsonChange}
           />
           <JsonField
@@ -411,11 +528,11 @@ function JsonField({
   error,
   onChange,
 }: {
-  field: "bbox" | "bubble_bbox" | "text_boxes";
+  field: "bbox" | "bubble_bbox" | "render_polygon" | "text_boxes";
   value: unknown;
   draft?: string;
   error?: string;
-  onChange: (field: "bbox" | "bubble_bbox" | "text_boxes", value: string) => void;
+  onChange: (field: "bbox" | "bubble_bbox" | "render_polygon" | "text_boxes", value: string) => void;
 }) {
   return (
     <label className="grid min-w-0 gap-1 text-xs text-muted-foreground">
@@ -441,20 +558,8 @@ function firstRegionId(metadata: PageMetadata): string | null {
   return first ? String(first.id) : null;
 }
 
-function WorkbenchMessage({
-  message,
-  tone = "muted",
-}: {
-  message: string;
-  tone?: "muted" | "error";
-}) {
-  return (
-    <div className="flex flex-1 items-center justify-center p-8">
-      <div className="rounded-lg border border-dashed border-border bg-card/40 px-8 py-10 text-center">
-        <p className={tone === "error" ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
-          {message}
-        </p>
-      </div>
-    </div>
-  );
+function firstReviewRegionId(metadata: PageMetadata): string | null {
+  const regions = Array.isArray(metadata.regions) ? metadata.regions : [];
+  const firstReview = regions.find((region) => region.processing_state === "review");
+  return firstReview ? String(firstReview.id) : null;
 }

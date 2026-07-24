@@ -27,3 +27,14 @@ def test_get_data_dir_falls_back_to_project_root(monkeypatch):
     result = config.get_data_dir()
 
     assert result == Path(config.__file__).resolve().parent.parent
+
+
+def test_load_returns_independent_nested_defaults(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("MANGA_TRANSLATOR_DATA_DIR", str(tmp_path))
+
+    first = config.load()
+    first["rendering"]["dialogue_font_id"] = "user:temporary"
+    second = config.load()
+
+    assert second["rendering"]["dialogue_font_id"] == ""
+    assert config.DEFAULT_CONFIG["rendering"]["dialogue_font_id"] == ""

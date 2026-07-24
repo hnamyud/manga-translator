@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from pipeline.languages import canonical_target_language
 
 
 class SettingsResponse(BaseModel):
@@ -8,8 +12,17 @@ class SettingsResponse(BaseModel):
 
     providers: dict
     iopaint_port: int
+    ocr: dict = Field(default_factory=dict)
+    rendering: dict = Field(default_factory=dict)
+    text_detection: dict = Field(default_factory=dict)
     default_provider: str
     default_style: str
+    default_target_language: str = "vi"
+
+    @field_validator("default_target_language")
+    @classmethod
+    def validate_default_target_language(cls, value: str) -> str:
+        return canonical_target_language(value)
 
 
 class SaveSettingsRequest(BaseModel):
@@ -17,14 +30,37 @@ class SaveSettingsRequest(BaseModel):
 
     providers: dict
     iopaint_port: int = 8081
+    ocr: dict = Field(default_factory=dict)
+    rendering: dict = Field(default_factory=dict)
+    text_detection: dict = Field(default_factory=dict)
     default_provider: str = "anthropic"
     default_style: str = "scanlation"
+    default_target_language: str = "vi"
+
+    @field_validator("default_target_language")
+    @classmethod
+    def validate_default_target_language(cls, value: str) -> str:
+        return canonical_target_language(value)
 
 
 class TranslateJobRequest(BaseModel):
     folder_path: str
     style: str = "scanlation"
     provider: str = "anthropic"
+    source_lang: Literal["ja", "en", "ko", "zh"] = "ja"
+    reading_direction: Literal["rtl", "ltr"] = "rtl"
+    target_lang: str = "vi"
+
+    @field_validator("target_lang")
+    @classmethod
+    def validate_target_lang(cls, value: str) -> str:
+        return canonical_target_language(value)
+
+    @model_validator(mode="after")
+    def validate_language_pair(self) -> TranslateJobRequest:
+        if self.source_lang == self.target_lang:
+            raise ValueError("source_lang and target_lang must be different")
+        return self
 
 
 class TranslateJobResponse(BaseModel):
@@ -35,18 +71,90 @@ class BubbleTranslation(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     id: int
-    text_jp: str
-    text_vi: str
+    # ``text_jp``/``text_vi`` remain serialized compatibility aliases.  Their
+    # values mirror the dynamic fields even when the actual language is not
+    # Japanese or Vietnamese.
+    text_jp: str = ""
+    text_vi: str = ""
+    source_text: str = ""
+    translated_text: str = ""
+    source_language: Literal["ja", "en", "ko", "zh"] = "ja"
+    target_language: str = "vi"
+
+    @model_validator(mode="before")
+    @classmethod
+    def synchronize_legacy_aliases(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        payload = dict(value)
+        source_text = str(payload.get("source_text", payload.get("text_jp", "")) or "")
+        translated_text = str(
+            payload.get("translated_text", payload.get("text_vi", "")) or ""
+        )
+        payload["source_text"] = source_text
+        payload["text_jp"] = source_text
+        payload["translated_text"] = translated_text
+        payload["text_vi"] = translated_text
+        return payload
+
+    @field_validator("target_language")
+    @classmethod
+    def validate_target_language(cls, value: str) -> str:
+        return canonical_target_language(value)
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, BubbleTranslation):
             return self.model_dump() == other.model_dump()
         if isinstance(other, dict):
-            return self.model_dump() == other
+            dumped = self.model_dump()
+            return all(key in dumped and dumped[key] == value for key, value in other.items())
         return NotImplemented
 
     def __hash__(self) -> int:
         return hash(tuple(self.model_dump().items()))
+
+
+class PageDiagnosticCounts(BaseModel):
+    """Stable counters exposed to API clients after one page is processed."""
+
+    model_config = ConfigDict(extra="allow", from_attributes=True)
+
+    total: int = 0
+    eligible: int = 0
+    translated: int = 0
+    rendered: int = 0
+    preserved: int = 0
+    review: int = 0
+    sfx_excluded: int = 0
+    translation_invalid: int = 0
+
+
+class TranslationValidationDiagnostics(BaseModel):
+    model_config = ConfigDict(extra="allow", from_attributes=True)
+
+    status: str = "not_run"
+    attempts: int = 0
+    cache_hit: bool = False
+    # Older producers emitted a unique list; newer ones may aggregate counts.
+    error_codes: list[str] | dict[str, int] = Field(default_factory=list)
+    affected_region_ids: list[str] = Field(default_factory=list)
+
+
+class PageDiagnostics(BaseModel):
+    """Additive, versioned explanation of what happened to a page."""
+
+    model_config = ConfigDict(extra="allow", from_attributes=True)
+
+    schema_version: int = 1
+    page_id: str = ""
+    target_language: str = "vi"
+    quality: str = "unknown"
+    counts: PageDiagnosticCounts = Field(default_factory=PageDiagnosticCounts)
+    skip_reason_counts: dict[str, int] = Field(default_factory=dict)
+    review_reason_counts: dict[str, int] = Field(default_factory=dict)
+    validation: TranslationValidationDiagnostics = Field(
+        default_factory=TranslationValidationDiagnostics
+    )
 
 
 class JobEvent(BaseModel):
@@ -62,15 +170,32 @@ class JobEvent(BaseModel):
     source_image_path: str | None = None
     bubbles: list[BubbleTranslation] | None = None
     page_id: str | None = None
+    diagnostics: PageDiagnostics | None = None
+    target_language: str | None = None
+
+    @field_validator("target_language")
+    @classmethod
+    def validate_target_language(cls, value: str | None) -> str | None:
+        return None if value is None else canonical_target_language(value)
 
 
 class ExportRequest(BaseModel):
     folder_path: str
     format: str = "CBZ"
+    target_lang: str = "vi"
+
+    @field_validator("target_lang")
+    @classmethod
+    def validate_target_lang(cls, value: str) -> str:
+        return canonical_target_language(value)
 
 
 class ExportResponse(BaseModel):
     archive_path: str
+    rendered_count: int = 0
+    preserved_count: int = 0
+    review_count: int = 0
+    warnings: list[str] = Field(default_factory=list)
 
 
 class SavePageMetadataRequest(BaseModel):
@@ -83,6 +208,59 @@ class RegeneratePageRequest(BaseModel):
     folder_path: str
     page_id: str
     target_lang: str = "vi"
+    source_lang: Literal["ja", "en", "ko", "zh"] = "ja"
     style: str = "scanlation"
     provider: str = "anthropic"
     translate_missing: bool = False
+
+    @field_validator("target_lang")
+    @classmethod
+    def validate_target_lang(cls, value: str) -> str:
+        return canonical_target_language(value)
+
+    @model_validator(mode="after")
+    def validate_language_pair(self) -> RegeneratePageRequest:
+        if self.source_lang == self.target_lang:
+            raise ValueError("source_lang and target_lang must be different")
+        return self
+
+
+class RedetectPageRequest(BaseModel):
+    folder_path: str
+    page_id: str
+    source_lang: Literal["ja", "en", "ko", "zh"] = "ja"
+    reading_direction: Literal["rtl", "ltr"] = "rtl"
+    target_lang: str = "vi"
+
+    @field_validator("target_lang")
+    @classmethod
+    def validate_target_lang(cls, value: str) -> str:
+        return canonical_target_language(value)
+
+    @model_validator(mode="after")
+    def validate_language_pair(self) -> RedetectPageRequest:
+        if self.source_lang == self.target_lang:
+            raise ValueError("source_lang and target_lang must be different")
+        return self
+
+
+class SaveChapterContextRequest(BaseModel):
+    folder_path: str
+    context: dict
+    source_lang: Literal["ja", "en", "ko", "zh"] | None = None
+    target_lang: str | None = None
+
+    @field_validator("target_lang")
+    @classmethod
+    def validate_target_lang(cls, value: str | None) -> str | None:
+        return None if value is None else canonical_target_language(value)
+
+    @model_validator(mode="after")
+    def validate_language_pair(self) -> SaveChapterContextRequest:
+        if (
+            self.source_lang is not None
+            and self.target_lang is not None
+            and self.source_lang == self.target_lang
+        ):
+            raise ValueError("source_lang and target_lang must be different")
+        return self

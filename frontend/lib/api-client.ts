@@ -1,30 +1,180 @@
 export type Provider = "anthropic" | "google" | "openai";
 export type Style = "scanlation" | "literal" | "casual" | "formal";
 export type ExportFormat = "ZIP" | "CBZ";
+export type SourceLanguage = "ja" | "en" | "ko" | "zh";
+export type TargetLanguage = "vi" | "en" | "es" | "fr" | "de" | "pt" | "id" | "it";
+export type ReadingDirection = "rtl" | "ltr";
+
+export type EnglishOcrSettings = {
+  provider: "paddleocr" | "easyocr";
+  runtime: "onnxruntime";
+  detector_model: string;
+  recognizer_model: string;
+  device: "cpu";
+  secondary_detection: boolean;
+  fallback_provider: "easyocr";
+};
+
+export type OcrSettings = {
+  english: EnglishOcrSettings;
+};
+
+export type TargetLanguageOption = {
+  code: TargetLanguage;
+  label: string;
+  prompt_name: string;
+  font_support: {
+    dialogue: boolean;
+    narration: boolean;
+    ready: boolean;
+    dialogue_font_id?: string | null;
+    narration_font_id?: string | null;
+  };
+};
+
+export type TargetLanguageRegistry = {
+  target_languages: TargetLanguageOption[];
+  default_target_language: TargetLanguage;
+};
+
+export const SUPPORTED_TARGET_LANGUAGES: readonly TargetLanguageOption[] = [
+  { code: "vi", label: "Tiếng Việt", prompt_name: "Vietnamese", font_support: { dialogue: true, narration: true, ready: true } },
+  { code: "en", label: "Tiếng Anh", prompt_name: "English", font_support: { dialogue: true, narration: true, ready: true } },
+  { code: "es", label: "Tiếng Tây Ban Nha", prompt_name: "Spanish", font_support: { dialogue: true, narration: true, ready: true } },
+  { code: "fr", label: "Tiếng Pháp", prompt_name: "French", font_support: { dialogue: true, narration: true, ready: true } },
+  { code: "de", label: "Tiếng Đức", prompt_name: "German", font_support: { dialogue: true, narration: true, ready: true } },
+  { code: "pt", label: "Tiếng Bồ Đào Nha", prompt_name: "Portuguese", font_support: { dialogue: true, narration: true, ready: true } },
+  { code: "id", label: "Tiếng Indonesia", prompt_name: "Indonesian", font_support: { dialogue: true, narration: true, ready: true } },
+  { code: "it", label: "Tiếng Ý", prompt_name: "Italian", font_support: { dialogue: true, narration: true, ready: true } },
+] as const;
+
+export const LEGACY_TARGET_LANGUAGE_REGISTRY: TargetLanguageRegistry = {
+  target_languages: [SUPPORTED_TARGET_LANGUAGES[0]],
+  default_target_language: "vi",
+};
+
+export function isTargetLanguage(value: unknown): value is TargetLanguage {
+  return SUPPORTED_TARGET_LANGUAGES.some((language) => language.code === value);
+}
 
 export type Settings = {
   providers: Record<string, Record<string, string>>;
   iopaint_port: number;
+  rendering: {
+    dialogue_font_id: string;
+    narration_font_id: string;
+    case_mode: "preserve" | "uppercase" | "lowercase";
+    layout_engine_v2: boolean;
+    min_font_ratio?: number;
+    max_font_ratio?: number;
+    target_height_occupancy?: number;
+  };
+  ocr?: OcrSettings;
+  text_detection?: Record<string, unknown>;
   default_provider: Provider;
   default_style: Style;
+  default_target_language?: TargetLanguage;
+};
+
+export type FontProfile = {
+  id: string;
+  path: string;
+  origin: "bundled" | "user" | "development";
+  sha256: string;
+  family: string;
+  style: string;
+  roles: string[];
+  vietnamese_supported: boolean;
+  punctuation_supported: boolean;
+  supported_target_languages?: string[];
+  uppercase_only: boolean;
+  distributable: boolean;
+  license_id: string;
+};
+
+export type FontRegistry = {
+  fonts: FontProfile[];
+  recommended_dialogue_font_id: string | null;
+  recommended_narration_font_id: string | null;
+  accepted_extensions: string[];
+  user_font_directory: string;
+};
+
+export type ChapterTerm = {
+  source: string;
+  target: string;
+  locked: boolean;
+};
+
+export type ChapterContext = {
+  schema_version: number;
+  source_language: string;
+  target_language: string;
+  glossary_version: number;
+  glossary: ChapterTerm[];
+  canonical_names: ChapterTerm[];
+  register: Record<string, string>;
+  locked_register: string[];
+  context_hash?: string;
 };
 
 export type BubbleTranslation = {
   id: number;
-  text_jp: string;
-  text_vi: string;
+  source_text?: string;
+  translated_text?: string;
+  source_language?: string;
+  target_language?: string;
+  /** Legacy compatibility alias. */
+  text_jp?: string;
+  /** Legacy compatibility alias for Vietnamese jobs. */
+  text_vi?: string;
 };
+
+export function bubbleSourceText(bubble: BubbleTranslation): string {
+  return String(bubble.source_text ?? bubble.text_jp ?? "");
+}
+
+export function bubbleTranslatedText(
+  bubble: BubbleTranslation,
+  targetLanguage: TargetLanguage,
+): string {
+  if (bubble.translated_text != null) {
+    if (!bubble.target_language || bubble.target_language === targetLanguage) {
+      return String(bubble.translated_text);
+    }
+  }
+  return targetLanguage === "vi" ? String(bubble.text_vi ?? "") : "";
+}
 
 export type RegionType = "dialogue" | "ambient" | "sfx";
 
 export type Region = {
   id: string | number;
+  numeric_id?: number;
   type?: RegionType | string;
+  processing_state?: "ready" | "review";
+  review_reasons?: string[];
   source_text?: string;
   confidence?: number;
   bbox?: unknown;
+  polygon?: unknown;
+  render_polygon?: unknown;
   bubble_bbox?: unknown;
   text_boxes?: unknown;
+  translations?: Record<string, string>;
+  translation_diagnostics?: Record<string, RegionTranslationDiagnostics>;
+  render?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
+export type RegionTranslationDiagnostics = {
+  status?: string;
+  stage?: string;
+  attempts?: number;
+  cache_hit?: boolean;
+  errors?: string[];
+  provider?: string;
+  model?: string;
   [key: string]: unknown;
 };
 
@@ -35,12 +185,70 @@ export type PageMetadata = {
 
 export type PageArtifacts = {
   page_id: string;
+  target_language?: string;
   source_image_path: string | null;
   metadata_path: string | null;
   detect_debug_path: string | null;
+  bubble_mask_debug_path: string | null;
   mask_debug_path: string | null;
   clean_image_path: string | null;
   final_image_path: string | null;
+};
+
+export type ProcessingSummary = {
+  rendered_count?: number;
+  preserved_count?: number;
+  review_count?: number;
+  warnings?: string[];
+};
+
+export type PageDiagnosticCounts = {
+  total: number;
+  eligible: number;
+  translated: number;
+  rendered: number;
+  preserved: number;
+  review: number;
+  sfx_excluded: number;
+  translation_invalid: number;
+  render_eligible?: number;
+  translated_unrendered?: number;
+};
+
+export type PageDiagnostics = {
+  schema_version: number;
+  page_id: string;
+  target_language: string;
+  quality: "ok" | "partial" | "review" | "preserved" | string;
+  counts: PageDiagnosticCounts;
+  skip_reason_counts: Record<string, number>;
+  review_reason_counts: Record<string, number>;
+  validation: {
+    status: string;
+    attempts: number;
+    cache_hit: boolean;
+    error_codes: string[] | Record<string, number>;
+    affected_region_ids: string[];
+  };
+};
+
+export type RegeneratePageResult = ProcessingSummary & {
+  artifacts: PageArtifacts;
+  bubbles: BubbleTranslation[];
+  diagnostics?: PageDiagnostics | null;
+  target_language?: string;
+};
+
+export type RedetectPageResult = {
+  artifacts: PageArtifacts;
+  metadata: PageMetadata;
+  bubbles: BubbleTranslation[];
+  backup_path: string | null;
+  ready_count: number;
+  review_count: number;
+  preserved_count: number;
+  warnings: string[];
+  target_language?: string;
 };
 
 export type PageResult = {
@@ -51,6 +259,8 @@ export type PageResult = {
   image_path?: string | null;
   bubbles: BubbleTranslation[];
   status: "pending" | "running" | "done" | "failed";
+  diagnostics?: PageDiagnostics | null;
+  target_language?: TargetLanguage | string | null;
 };
 
 export type Stage = "ocr" | "inpaint" | "translate" | "render" | "idle";
@@ -68,6 +278,8 @@ export type JobEvent = {
   source_image_path?: string | null;
   bubbles?: BubbleTranslation[] | null;
   error?: string | null;
+  diagnostics?: PageDiagnostics | null;
+  target_language?: TargetLanguage | string | null;
 };
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -94,6 +306,10 @@ export async function getSettings(): Promise<Settings> {
   return requestJson<Settings>("/api/settings");
 }
 
+export async function getTargetLanguages(): Promise<TargetLanguageRegistry> {
+  return requestJson<TargetLanguageRegistry>("/api/languages");
+}
+
 export async function saveSettings(settings: Settings): Promise<Settings> {
   return requestJson<Settings>("/api/settings", {
     method: "PUT",
@@ -101,10 +317,22 @@ export async function saveSettings(settings: Settings): Promise<Settings> {
   });
 }
 
+export async function saveDefaultTargetLanguage(
+  targetLanguage: TargetLanguage,
+): Promise<Settings> {
+  return requestJson<Settings>("/api/settings/default-target-language", {
+    method: "PATCH",
+    body: JSON.stringify({ target_lang: targetLanguage }),
+  });
+}
+
 export async function startTranslateJob(input: {
   folder_path: string;
   provider: Provider;
   style: Style;
+  source_lang?: SourceLanguage;
+  target_lang?: TargetLanguage;
+  reading_direction?: ReadingDirection;
 }, signal?: AbortSignal): Promise<{ job_id: string }> {
   return requestJson<{ job_id: string }>("/api/jobs/translate", {
     method: "POST",
@@ -128,8 +356,9 @@ export async function checkBackendHealth(signal?: AbortSignal): Promise<boolean>
 export async function exportArchive(input: {
   folder_path: string;
   format: ExportFormat;
-}): Promise<{ archive_path: string }> {
-  return requestJson<{ archive_path: string }>("/api/export", {
+  target_lang?: TargetLanguage;
+}): Promise<{ archive_path: string } & ProcessingSummary> {
+  return requestJson<{ archive_path: string } & ProcessingSummary>("/api/export", {
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -138,8 +367,13 @@ export async function exportArchive(input: {
 export async function getPageArtifacts(input: {
   folder_path: string;
   page_id: string;
+  target_lang?: TargetLanguage;
 }): Promise<PageArtifacts> {
-  const params = new URLSearchParams(input);
+  const params = new URLSearchParams({
+    folder_path: input.folder_path,
+    page_id: input.page_id,
+  });
+  if (input.target_lang) params.set("target_lang", input.target_lang);
   return requestJson<PageArtifacts>(`/api/pages/artifacts?${params.toString()}`);
 }
 
@@ -165,14 +399,71 @@ export async function savePageMetadata(input: {
 export async function regeneratePage(input: {
   folder_path: string;
   page_id: string;
-  target_lang: string;
+  source_lang?: SourceLanguage;
+  target_lang: TargetLanguage;
   style: Style;
   provider: Provider;
   translate_missing: boolean;
-}): Promise<{ artifacts: PageArtifacts; bubbles: BubbleTranslation[] }> {
-  return requestJson<{ artifacts: PageArtifacts; bubbles: BubbleTranslation[] }>("/api/pages/regenerate", {
+}): Promise<RegeneratePageResult> {
+  return requestJson<RegeneratePageResult>("/api/pages/regenerate", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+export async function getFonts(): Promise<FontRegistry> {
+  return requestJson<FontRegistry>("/api/fonts");
+}
+
+export function fontPreviewUrl(fontId: string): string {
+  return `${API_BASE}/api/fonts/${encodeURIComponent(fontId)}/preview`;
+}
+
+export async function getChapterContext(
+  folderPath: string,
+  sourceLang: SourceLanguage,
+  targetLang: TargetLanguage,
+): Promise<ChapterContext> {
+  const params = new URLSearchParams({
+    folder_path: folderPath,
+    source_lang: sourceLang,
+    target_lang: targetLang,
+  });
+  return requestJson<ChapterContext>(`/api/chapters/context?${params.toString()}`);
+}
+
+export async function saveChapterContext(
+  folderPath: string,
+  sourceLang: SourceLanguage,
+  targetLang: TargetLanguage,
+  context: ChapterContext,
+): Promise<ChapterContext> {
+  return requestJson<ChapterContext>("/api/chapters/context", {
+    method: "PUT",
+    body: JSON.stringify({
+      folder_path: folderPath,
+      source_lang: sourceLang,
+      target_lang: targetLang,
+      context,
+    }),
+  });
+}
+
+export async function redetectPage(input: {
+  folder_path: string;
+  page_id: string;
+  source_lang?: SourceLanguage;
+  reading_direction?: ReadingDirection;
+  target_lang?: TargetLanguage;
+}): Promise<RedetectPageResult> {
+  return requestJson<RedetectPageResult>("/api/pages/redetect", {
+    method: "POST",
+    body: JSON.stringify({
+      source_lang: "ja",
+      reading_direction: "rtl",
+      target_lang: "vi",
+      ...input,
+    }),
   });
 }
 

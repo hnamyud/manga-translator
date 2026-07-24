@@ -15,11 +15,9 @@ output/
 
 /docs/
 /task/
+/scripts/
 /dist/
 /build/
-/*.spec
-/scripts/
-/tests/
 
 # local review/build logs
 *.out
@@ -28,6 +26,9 @@ output/
 
 .worktrees/
 .opencode/
+.agents/
+/opencode.json
+/skills-lock.json
 
 # frontend / tauri build artifacts
 /frontend/.next/
@@ -37,4 +38,14 @@ output/
 /frontend/src-tauri/gen/
 /frontend/src-tauri/binaries/
 /frontend/example-ui/
-/tests/
+
+# Local design fonts are user-provided and may not be redistributable. Only
+# the explicitly licensed fallback and its manifest/license are tracked.
+/assets/fonts/*
+!/assets/fonts/manifest.json
+!/assets/fonts/NotoSansCondensed-SemiBold.ttf
+!/assets/fonts/OFL-NotoSans.txt
+
+# `tests/`, `spec/`, and `benchmarks/` are source-controlled verification
+# assets. External corpora and generated benchmark reports stay under ignored
+# `output/` or outside this repository.

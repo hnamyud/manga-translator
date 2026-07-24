@@ -11,7 +11,9 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import requests
@@ -23,6 +25,8 @@ logger = logging.getLogger(__name__)
 # ──────────────────────────────────────────────
 _manga_ocr_model = None
 _easyocr_readers: dict[tuple[str, bool], object] = {}
+_paddle_ocr_runtimes: dict[tuple[object, ...], object] = {}
+_paddle_ocr_load_lock = threading.Lock()
 _iopaint_process: subprocess.Popen | None = None
 _iopaint_port: int | None = None
 
@@ -79,6 +83,94 @@ def get_easyocr_reader(lang: str = "ja", detector: bool = True):
     return _easyocr_readers[key]
 
 
+def get_paddle_ocr_runtime(
+    detector_model_dir: str | Path | None = None,
+    recognizer_model_dir: str | Path | None = None,
+    *,
+    detector_model_name: str = "PP-OCRv5_mobile_det",
+    recognizer_model_name: str = "en_PP-OCRv5_mobile_rec",
+    engine: str = "onnxruntime",
+    device: str = "cpu",
+    detector_options: Mapping[str, object] | None = None,
+    recognizer_options: Mapping[str, object] | None = None,
+):
+    """Return one cached local PaddleOCR detector/recognizer pair.
+
+    Frozen desktop builds provide ``MANGA_TRANSLATOR_MODEL_DIR`` as the root
+    containing one subdirectory per bundled model.  Explicit paths take
+    precedence, which keeps tests and non-Tauri hosts deterministic.
+    """
+
+    from pipeline.paddle_ocr import (
+        PaddleOcrRuntime,
+        PaddleOcrUnavailableError,
+    )
+
+    model_root = os.getenv("MANGA_TRANSLATOR_MODEL_DIR")
+
+    def resolve_model_dir(
+        explicit: str | Path | None,
+        model_name: str,
+    ) -> Path:
+        if explicit is not None:
+            return Path(explicit).expanduser().resolve()
+        if model_root:
+            return (Path(model_root) / model_name).expanduser().resolve()
+        raise PaddleOcrUnavailableError(
+            "PaddleOCR model directories were not supplied and "
+            "MANGA_TRANSLATOR_MODEL_DIR is not configured"
+        )
+
+    detector_path = resolve_model_dir(detector_model_dir, detector_model_name)
+    recognizer_path = resolve_model_dir(
+        recognizer_model_dir, recognizer_model_name
+    )
+    detector_settings = dict(detector_options or {})
+    recognizer_settings = dict(recognizer_options or {})
+    key = (
+        os.path.normcase(str(detector_path)),
+        os.path.normcase(str(recognizer_path)),
+        detector_model_name,
+        recognizer_model_name,
+        engine,
+        device,
+        _freeze_cache_value(detector_settings),
+        _freeze_cache_value(recognizer_settings),
+    )
+
+    with _paddle_ocr_load_lock:
+        runtime = _paddle_ocr_runtimes.get(key)
+        if runtime is None:
+            runtime = PaddleOcrRuntime(
+                detector_path,
+                recognizer_path,
+                detector_model_name=detector_model_name,
+                recognizer_model_name=recognizer_model_name,
+                engine=engine,
+                device=device,
+                detector_options=detector_settings,
+                recognizer_options=recognizer_settings,
+            )
+            _paddle_ocr_runtimes[key] = runtime
+        return runtime
+
+
+def _freeze_cache_value(value: object) -> object:
+    if isinstance(value, Mapping):
+        return tuple(
+            sorted((str(key), _freeze_cache_value(item)) for key, item in value.items())
+        )
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_cache_value(item) for item in value)
+    if isinstance(value, set):
+        return tuple(sorted(_freeze_cache_value(item) for item in value))
+    try:
+        hash(value)
+    except TypeError:
+        return repr(value)
+    return value
+
+
 # ──────────────────────────────────────────────
 # IOPaint subprocess
 # ──────────────────────────────────────────────
@@ -109,7 +201,7 @@ def start_iopaint(preferred_port: int | None = None) -> int | None:
 
     if getattr(sys, "frozen", False):
         logger.info("Running frozen (PyInstaller); skipping IOPaint subprocess "
-                    "— inpaint will fall back to cv2.rectangle fill.")
+                    "— inpaint will use the mask-clipped local fallback.")
         return None
 
     port = preferred_port or int(os.getenv("IOPAINT_PORT", "8081"))
@@ -131,7 +223,7 @@ def start_iopaint(preferred_port: int | None = None) -> int | None:
 
     if not _wait_for_iopaint(port):
         logger.warning("IOPaint did not become ready within timeout — "
-                       "inpaint will fall back to cv2.rectangle fill.")
+                       "inpaint will use the mask-clipped local fallback.")
     else:
         logger.info("IOPaint ready on port %d ✓", port)
 

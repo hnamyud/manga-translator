@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "fonts": [
+    {
+      "file": "NotoSansCondensed-SemiBold.ttf",
+      "sha256": "09ce05e5a0cbfa85f88f62557df2bd7cef96c0e18c367f2aa063e75d3660961b",
+      "bundle": true,
+      "distributable": true,
+      "license_id": "OFL-1.1",
+      "license_file": "OFL-NotoSans.txt",
+      "family": "Noto Sans",
+      "style": "Condensed SemiBold",
+      "roles": ["dialogue", "narration"],
+      "uppercase_only": false,
+      "line_gap_em": 0.08,
+      "size_scale": 1.0,
+      "stroke_em": 0.0,
+      "source": "https://github.com/notofonts/noto-fonts"
+    }
+  ]
+}

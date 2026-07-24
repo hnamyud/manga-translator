@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "runtime": {
+    "paddleocr": "3.7.0",
+    "paddlex": "3.7.2",
+    "engine": "onnxruntime",
+    "onnxruntime": "1.27.0",
+    "device": "cpu"
+  },
+  "license": {
+    "id": "Apache-2.0",
+    "file": "LICENSE-PaddleOCR.txt",
+    "source": "https://github.com/PaddlePaddle/PaddleOCR/blob/main/LICENSE"
+  },
+  "total_model_bytes": 12679808,
+  "models": [
+    {
+      "name": "PP-OCRv5_mobile_det",
+      "format": "onnx",
+      "directory": "PP-OCRv5_mobile_det",
+      "source": {
+        "url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv5_mobile_det_onnx_infer.tar",
+        "archive_root": "PP-OCRv5_mobile_det_onnx_infer",
+        "archive_size_bytes": 4843520,
+        "archive_sha256": "781056046c9ed77a15c94681605db6a0f62317c2e9cce6931c71da2478d4bc30",
+        "last_modified": "2026-05-27T07:18:00Z"
+      },
+      "files": [
+        {
+          "path": "inference.onnx",
+          "size_bytes": 4826518,
+          "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"
+        },
+        {
+          "path": "inference.yml",
+          "size_bytes": 903,
+          "sha256": "98069072e1b6b37d727fd9d9f11725faa46d6ea0de012f2ed26caea011c37699"
+        }
+      ]
+    },
+    {
+      "name": "en_PP-OCRv5_mobile_rec",
+      "format": "onnx",
+      "directory": "en_PP-OCRv5_mobile_rec",
+      "source": {
+        "url": "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/en_PP-OCRv5_mobile_rec_onnx_infer.tar",
+        "archive_root": "en_PP-OCRv5_mobile_rec_onnx_infer",
+        "archive_size_bytes": 7874560,
+        "archive_sha256": "4424e851309b291b00aab8191cd4314cefbd2d1b2381ff8994019d262fa95e28",
+        "last_modified": "2026-05-27T07:18:14Z"
+      },
+      "files": [
+        {
+          "path": "inference.onnx",
+          "size_bytes": 7848423,
+          "sha256": "b5f833dfc5d0eb71da397b4efa06ebeee9b431b690a47d6af40d77d8eabc557f"
+        },
+        {
+          "path": "inference.yml",
+          "size_bytes": 3964,
+          "sha256": "27e91d0582f40168aa218303c76e184bc78fa7a5d105aad0cfbad8458b441067"
+        }
+      ]
+    }
+  ]
+}

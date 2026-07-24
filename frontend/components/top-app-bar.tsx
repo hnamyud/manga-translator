@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { GitBranch, Moon, Sun } from "lucide-react";
+import { Moon, Sun } from "lucide-react";
 
 import {
   getThemeMode,
@@ -10,7 +10,15 @@ import {
   subscribeThemeMode,
 } from "@/lib/theme";
 
-export function TopAppBar() {
+const APP_VERSION = "v1.0";
+
+export function TopAppBar({
+  focusMode = false,
+  onToggleFocus,
+}: {
+  focusMode?: boolean;
+  onToggleFocus?: () => void;
+}) {
   const themeMode = useSyncExternalStore(
     subscribeThemeMode,
     getThemeMode,
@@ -22,24 +30,51 @@ export function TopAppBar() {
   const label = isDark
     ? "Chuyển sang Light mode"
     : "Chuyển sang Dark mode";
+  const focusLabel = focusMode ? "Thoát" : "Tập trung";
 
   return (
-    <header className="flex h-12 items-center justify-between border-b border-border bg-card px-3">
-      <div className="flex items-center gap-2">
-        <GitBranch className="size-4 text-foreground" aria-hidden="true" />
-        <h1 className="font-mono text-[11px] tracking-tighter text-foreground">
-          MangaPipeline v1.0
-        </h1>
+    <header className="flex h-11 shrink-0 items-center justify-between border-b border-border bg-card px-3">
+      <div className="flex items-center gap-2.5">
+        <span
+          className="flex size-6 items-center justify-center rounded bg-primary text-primary-foreground"
+          aria-hidden="true"
+        >
+          <span className="font-mono text-[10px] font-semibold leading-none tracking-tighter">
+            MP
+          </span>
+        </span>
+        <div className="flex items-baseline gap-2">
+          <h1 className="text-[13px] font-semibold tracking-tight text-foreground">
+            MangaPipeline
+          </h1>
+          <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+            {APP_VERSION}
+          </span>
+        </div>
       </div>
-      <button
-        type="button"
-        onClick={() => setThemeMode(isDark ? "light" : "dark")}
-        aria-label={label}
-        title={label}
-        className="flex h-8 w-8 items-center justify-center rounded border border-border bg-background text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-      >
-        <Icon className="size-4" aria-hidden="true" />
-      </button>
+      <div className="flex items-center gap-1.5">
+        {onToggleFocus ? (
+          <button
+            type="button"
+            onClick={onToggleFocus}
+            aria-pressed={focusMode}
+            aria-label={focusLabel}
+            title={focusLabel}
+            className="flex h-8 items-center rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-muted-foreground transition-all duration-200 hover:bg-muted hover:text-foreground active:scale-[0.97]"
+          >
+            {focusLabel}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => setThemeMode(isDark ? "light" : "dark")}
+          aria-label={label}
+          title={label}
+          className="flex size-8 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-all duration-200 hover:bg-muted hover:text-foreground active:scale-[0.97]"
+        >
+          <Icon className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </div>
     </header>
   );
 }

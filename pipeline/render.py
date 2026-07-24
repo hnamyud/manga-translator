@@ -1,131 +1,1655 @@
 """
 render.py — Draw translated Vietnamese text onto inpainted manga pages.
 
-Auto-fits font size to each bubble bounding box using binary search,
-with word wrapping and center alignment.
+Auto-fits balanced multiline text inside a polygon-safe render rectangle.
 """
 
 from __future__ import annotations
 
 import logging
-import textwrap
+import time
+import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+from pipeline import config as _config
+from pipeline.font_registry import (
+    FontProfile,
+    font_supports_characters,
+    font_supports_vietnamese,
+    resolve_font_profile,
+)
 from pipeline.ocr import BubbleBox
+from pipeline.translate import render_processing_enabled_for_target
 
 logger = logging.getLogger(__name__)
 
-# ──────────────────────────────────────────────
-# Font discovery
-# ──────────────────────────────────────────────
-
-_FONT_SEARCH_PATHS = [
-    Path(__file__).resolve().parent.parent / "assets" / "fonts" / "NotoSansCJK-Regular.ttf",
-    Path(__file__).resolve().parent.parent / "assets" / "fonts" / "NotoSans-Regular.ttf",
-    # Common system paths
-    Path("C:/Windows/Fonts/arial.ttf"),
-    Path("C:/Windows/Fonts/segoeui.ttf"),
-]
+def _font_supports_vietnamese(path: Path) -> bool:
+    """Compatibility wrapper around the registry's complete validator."""
+    return font_supports_vietnamese(path)
 
 
 def _find_font() -> Path | None:
-    for p in _FONT_SEARCH_PATHS:
-        if p.exists():
-            return p
-    return None
+    settings = _config.load().get("rendering", {})
+    profile = resolve_font_profile(str(settings.get("dialogue_font_id") or ""))
+    return None if profile is None else profile.path
 
 
 # ──────────────────────────────────────────────
 # Text fitting
 # ──────────────────────────────────────────────
 
-def _wrap_text(text: str, font: ImageFont.FreeTypeFont,
-               max_width: int) -> list[str]:
-    """
-    Word-wrap *text* so each line fits within *max_width* pixels.
-    Vietnamese words are space-separated, so simple splitting works well.
-    """
-    if max_width <= 0:
-        return [text]
+_SIZE_REDUCTION_LIMIT = 0.25
+_WORD_INTEGRITY_REDUCTION_LIMIT = 0.35
 
-    words = text.split()
-    lines: list[str] = []
-    current = ""
 
-    for word in words:
-        trial = f"{current} {word}".strip()
-        bbox = font.getbbox(trial)
-        tw = bbox[2] - bbox[0]
-        if tw <= max_width:
-            current = trial
+@dataclass(frozen=True, slots=True)
+class _WrapResult:
+    lines: tuple[str, ...]
+    hard_splits: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _FitCandidate:
+    size: int
+    font: ImageFont.FreeTypeFont
+    lines: tuple[str, ...]
+    hard_splits: int
+    bbox: tuple[float, float, float, float]
+    raggedness: float
+    mode: str = "legacy"
+    occupancy: float = 0.0
+    width_factor: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutFit:
+    font: ImageFont.FreeTypeFont
+    lines: tuple[str, ...]
+    box: tuple[int, int, int, int]
+    mode: str
+    occupancy: float
+    raggedness: float
+    font_profile_id: str
+    outside_pixels: int = 0
+    obstacle_pixels: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _LegacyFitSearch:
+    """Result of the benchmark-gated legacy layout search.
+
+    Keeping the configured bounds next to the result makes failures
+    diagnosable without duplicating the size calculation in each caller.
+    """
+
+    fit: LayoutFit | None
+    candidate_count: int
+    min_size: int
+    max_size: int
+    candidates: tuple[LayoutFit, ...] = ()
+
+
+def _normalize_text(text: str) -> str:
+    return unicodedata.normalize(
+        "NFC",
+        text.replace("\r\n", "\n").replace("\r", "\n"),
+    )
+
+
+def _line_spacing(font: ImageFont.FreeTypeFont, line_gap_em: float = 0.08) -> int:
+    """Return scale-aware extra spacing shared by measurement and drawing."""
+    return max(1, int(round(getattr(font, "size", 10) * line_gap_em)))
+
+
+def _multiline_bbox(
+    draw: ImageDraw.ImageDraw,
+    lines: tuple[str, ...] | list[str],
+    font: ImageFont.FreeTypeFont,
+    line_gap_em: float = 0.08,
+) -> tuple[float, float, float, float]:
+    return draw.multiline_textbbox(
+        (0, 0),
+        "\n".join(lines),
+        font=font,
+        spacing=_line_spacing(font, line_gap_em),
+        align="center",
+    )
+
+
+def _text_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+) -> float:
+    if not text:
+        return 0
+    left, _top, right, _bottom = draw.multiline_textbbox(
+        (0, 0), text, font=font, spacing=_line_spacing(font), align="center"
+    )
+    return right - left
+
+
+def _text_clusters(text: str) -> list[str]:
+    """Group combining marks with their base for an emergency hard split."""
+    clusters: list[str] = []
+    for char in text:
+        if clusters and (unicodedata.combining(char) or char == "\ufe0f"):
+            clusters[-1] += char
         else:
+            clusters.append(char)
+    return clusters
+
+
+def _split_oversized_word(
+    word: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: int,
+    draw: ImageDraw.ImageDraw,
+) -> list[str]:
+    chunks: list[str] = []
+    current = ""
+    for cluster in _text_clusters(word):
+        trial = f"{current}{cluster}"
+        if current and _text_width(draw, trial, font) > max_width:
+            chunks.append(current)
+            current = cluster
+        else:
+            current = trial
+    if current:
+        chunks.append(current)
+    return chunks or [word]
+
+
+def _wrap_text_result(
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: int,
+    draw: ImageDraw.ImageDraw | None = None,
+) -> _WrapResult:
+    """Wrap words while preserving user-supplied line breaks."""
+    normalized = _normalize_text(text)
+    if max_width <= 0:
+        return _WrapResult(tuple(normalized.split("\n")))
+
+    measure = draw or ImageDraw.Draw(Image.new("L", (1, 1), 0))
+    lines: list[str] = []
+    hard_splits = 0
+
+    for paragraph in normalized.split("\n"):
+        words = paragraph.split()
+        if not words:
+            lines.append("")
+            continue
+
+        current = ""
+        for word in words:
+            trial = f"{current} {word}".strip()
+            if _text_width(measure, trial, font) <= max_width:
+                current = trial
+                continue
+
             if current:
                 lines.append(current)
-            if (font.getbbox(word)[2] - font.getbbox(word)[0]) <= max_width:
+                current = ""
+
+            if _text_width(measure, word, font) <= max_width:
                 current = word
-            else:
-                chunk = ""
-                for char in word:
-                    trial_chunk = f"{chunk}{char}"
-                    if (font.getbbox(trial_chunk)[2] - font.getbbox(trial_chunk)[0]) <= max_width:
-                        chunk = trial_chunk
-                    else:
-                        if chunk:
-                            lines.append(chunk)
-                        chunk = char
-                current = chunk
-    if current:
-        lines.append(current)
-    return lines or [text]
+                continue
+
+            chunks = _split_oversized_word(word, font, max_width, measure)
+            if len(chunks) > 1:
+                hard_splits += 1
+            lines.extend(chunks[:-1])
+            current = chunks[-1]
+
+        if current:
+            lines.append(current)
+
+    return _WrapResult(tuple(lines or [normalized]), hard_splits)
+
+
+def _wrap_text(text: str, font: ImageFont.FreeTypeFont,
+               max_width: int) -> list[str]:
+    """Compatibility wrapper returning only the selected text lines."""
+    return list(_wrap_text_result(text, font, max_width).lines)
 
 
 def _fit_font_size(text: str, box_w: int, box_h: int,
                    font_path: Path,
                    max_size: int = 28, min_size: int = 8) -> tuple[ImageFont.FreeTypeFont, list[str]]:
     """
-    Binary-search for the largest font size where the wrapped text fits
-    inside the bounding box, with some padding.
+    Select a readable layout within the box.
+
+    Normal balancing may shrink by at most 25 percent from the largest fitting
+    size.  Only when every candidate in that band breaks a word may the search
+    extend to 35 percent, which keeps names such as ``Ph-Folgen`` intact.
+    Within the active band, fewer lines take priority over maximizing size.
     """
     padding = 6
     usable_w = box_w - padding * 2
     usable_h = box_h - padding * 2
 
-    best_font = None
-    best_lines = [text]
-
+    measure = ImageDraw.Draw(Image.new("L", (1, 1), 0))
+    candidates: list[_FitCandidate] = []
     for size in range(max_size, min_size - 1, -1):
         font = ImageFont.truetype(str(font_path), size)
-        lines = _wrap_text(text, font, usable_w)
-
-        # Measure total height
-        line_height = font.getbbox("Áy")[3] - font.getbbox("Áy")[1]
-        total_h = line_height * len(lines) + (len(lines) - 1) * 2  # 2px line spacing
-
-        # Check all lines fit width
-        all_fit_w = all(
-            (font.getbbox(line)[2] - font.getbbox(line)[0]) <= usable_w
-            for line in lines
+        wrapped = _wrap_text_result(text, font, usable_w, measure)
+        bbox = _multiline_bbox(measure, wrapped.lines, font)
+        block_w = bbox[2] - bbox[0]
+        block_h = bbox[3] - bbox[1]
+        if block_w > usable_w or block_h > usable_h:
+            continue
+        widths = [_text_width(measure, line, font) for line in wrapped.lines]
+        widest = max(widths, default=0)
+        raggedness = sum((widest - width) ** 2 for width in widths)
+        candidates.append(
+            _FitCandidate(
+                size=size,
+                font=font,
+                lines=wrapped.lines,
+                hard_splits=wrapped.hard_splits,
+                bbox=bbox,
+                raggedness=raggedness,
+            )
         )
 
-        if total_h <= usable_h and all_fit_w:
-            best_font = font
-            best_lines = lines
+    if candidates:
+        largest_size = max(candidate.size for candidate in candidates)
+        size_floor = max(
+            min_size,
+            int(largest_size * (1.0 - _SIZE_REDUCTION_LIMIT)),
+        )
+        balanced = [candidate for candidate in candidates if candidate.size >= size_floor]
+        if not any(candidate.hard_splits == 0 for candidate in balanced):
+            word_floor = max(
+                min_size,
+                int(largest_size * (1.0 - _WORD_INTEGRITY_REDUCTION_LIMIT)),
+            )
+            word_safe = [
+                candidate
+                for candidate in candidates
+                if candidate.size >= word_floor and candidate.hard_splits == 0
+            ]
+            if word_safe:
+                balanced = word_safe
+        best = min(
+            balanced,
+            key=lambda candidate: (
+                candidate.hard_splits > 0,
+                candidate.hard_splits,
+                len(candidate.lines),
+                -candidate.size,
+                candidate.raggedness,
+            ),
+        )
+        return best.font, list(best.lines)
+
+    fallback_font = ImageFont.truetype(str(font_path), min_size)
+    fallback = _wrap_text_result(text, fallback_font, max(usable_w, 1), measure)
+    return fallback_font, list(fallback.lines)
+
+
+def _page_font_size_bounds(
+    page_height: int,
+    profile: FontProfile,
+    settings: dict | None = None,
+) -> tuple[int, int]:
+    """Return the shared page-relative font-size range for both engines."""
+    cfg = settings or {}
+    try:
+        min_ratio = float(cfg.get("min_font_ratio", 0.0125))
+    except (TypeError, ValueError):
+        min_ratio = 0.0125
+    try:
+        max_ratio = float(cfg.get("max_font_ratio", 0.035))
+    except (TypeError, ValueError):
+        max_ratio = 0.035
+    try:
+        size_scale = float(profile.size_scale)
+    except (TypeError, ValueError):
+        size_scale = 1.0
+
+    if not np.isfinite(min_ratio) or min_ratio <= 0:
+        min_ratio = 0.0125
+    if not np.isfinite(max_ratio) or max_ratio <= 0:
+        max_ratio = 0.035
+    if not np.isfinite(size_scale) or size_scale <= 0:
+        size_scale = 1.0
+
+    height = max(1, int(page_height))
+    min_size = max(10, min(96, int(round(height * min_ratio * size_scale))))
+    max_size = max(
+        min_size,
+        max(10, min(96, int(round(height * max_ratio * size_scale)))),
+    )
+    return min_size, max_size
+
+
+def _fit_font_size_legacy(
+    text: str,
+    box: tuple[int, int, int, int],
+    profile: FontProfile,
+    *,
+    page_height: int,
+    settings: dict | None = None,
+) -> _LegacyFitSearch:
+    """Fit legacy centered text with the configured page-relative scale.
+
+    Unlike :func:`_fit_font_size`, this production path has no overflowing
+    fallback.  If the configured minimum size cannot fit, ``fit`` is ``None``
+    and the caller must preserve the source region.
+    """
+    cfg = settings or {}
+    x, y, box_w, box_h = box
+    min_size, max_size = _page_font_size_bounds(page_height, profile, cfg)
+    if box_w <= 0 or box_h <= 0:
+        return _LegacyFitSearch(None, 0, min_size, max_size)
+
+    try:
+        target = float(cfg.get("target_height_occupancy", 0.65))
+    except (TypeError, ValueError):
+        target = 0.65
+    if not np.isfinite(target):
+        target = 0.65
+    target = min(1.0, max(0.0, target))
+
+    measure = ImageDraw.Draw(Image.new("L", (1, 1), 0))
+    candidates: list[_FitCandidate] = []
+    for size in range(max_size, min_size - 1, -1):
+        font = ImageFont.truetype(str(profile.path), size)
+        stroke_width = max(0, int(round(size * profile.stroke_em)))
+        # Reserve the same 0.15 em boundary clearance used by the exact
+        # raster validator.  This also scales the old fixed six-pixel padding
+        # on high-resolution pages.
+        padding = max(6, int(np.ceil(size * 0.15)) + stroke_width)
+        usable_w = box_w - padding * 2
+        usable_h = box_h - padding * 2
+        if usable_w <= 0 or usable_h <= 0:
+            continue
+
+        wrapped = _wrap_text_result(text, font, usable_w, measure)
+        bbox = measure.multiline_textbbox(
+            (0, 0),
+            "\n".join(wrapped.lines),
+            font=font,
+            spacing=_line_spacing(font, profile.line_gap_em),
+            align="center",
+            stroke_width=stroke_width,
+        )
+        block_w = bbox[2] - bbox[0]
+        block_h = bbox[3] - bbox[1]
+        if block_w > usable_w or block_h > usable_h:
+            continue
+
+        widths = [_text_width(measure, line, font) for line in wrapped.lines]
+        widest = max(widths, default=0.0)
+        raggedness = sum((widest - width) ** 2 for width in widths) / max(
+            usable_w * usable_w, 1
+        )
+        candidates.append(
+            _FitCandidate(
+                size=size,
+                font=font,
+                lines=wrapped.lines,
+                hard_splits=wrapped.hard_splits,
+                bbox=bbox,
+                raggedness=raggedness,
+                mode="legacy_horizontal",
+                occupancy=block_h / max(usable_h, 1),
+            )
+        )
+
+    if not candidates:
+        return _LegacyFitSearch(None, 0, min_size, max_size)
+
+    largest = max(candidate.size for candidate in candidates)
+    near_largest = [
+        candidate
+        for candidate in candidates
+        if candidate.size >= max(min_size, int(np.ceil(largest * 0.90)))
+    ]
+    best = min(
+        near_largest,
+        key=lambda candidate: (
+            candidate.hard_splits > 0,
+            candidate.hard_splits,
+            abs(candidate.occupancy - target),
+            candidate.raggedness,
+            -candidate.size,
+            len(candidate.lines),
+        ),
+    )
+    ordered = [best]
+    ordered.extend(
+        candidate
+        for candidate in sorted(
+            candidates,
+            key=lambda candidate: (
+                candidate.hard_splits > 0,
+                candidate.hard_splits,
+                -candidate.size,
+                abs(candidate.occupancy - target),
+                candidate.raggedness,
+                len(candidate.lines),
+            ),
+        )
+        if candidate is not best
+    )
+    layout_candidates = tuple(
+        LayoutFit(
+            font=candidate.font,
+            lines=candidate.lines,
+            box=(x, y, box_w, box_h),
+            mode=candidate.mode,
+            occupancy=candidate.occupancy,
+            raggedness=candidate.raggedness,
+            font_profile_id=profile.id,
+        )
+        for candidate in ordered
+    )
+    return _LegacyFitSearch(
+        layout_candidates[0],
+        len(candidates),
+        min_size,
+        max_size,
+        layout_candidates,
+    )
+
+
+_ORPHAN_LINE_START = set(",.;:!?…)]}”’")
+
+
+def _wrap_paragraph_dp(
+    words: list[str],
+    font: ImageFont.FreeTypeFont,
+    max_width: int,
+    draw: ImageDraw.ImageDraw,
+    width_cache: dict[tuple[int, str], float] | None = None,
+) -> tuple[str, ...] | None:
+    """Balanced word wrapping without ever splitting a word or punctuation."""
+    if not words:
+        return ("",)
+    cache = width_cache if width_cache is not None else {}
+
+    def width_of(value: str) -> float:
+        key = (font.size, value)
+        measured = cache.get(key)
+        if measured is None:
+            measured = _text_width(draw, value, font)
+            cache[key] = measured
+        return measured
+
+    widths = [width_of(word) for word in words]
+    if any(width > max_width for width in widths):
+        return None
+
+    count = len(words)
+    costs = [float("inf")] * (count + 1)
+    previous = [-1] * (count + 1)
+    costs[0] = 0.0
+    for start in range(count):
+        if costs[start] == float("inf"):
+            continue
+        for end in range(start + 1, count + 1):
+            line = " ".join(words[start:end])
+            width = width_of(line)
+            if width > max_width:
+                break
+            if line and line[0] in _ORPHAN_LINE_START:
+                continue
+            slack = max_width - width
+            # The final line is allowed to be shorter, but not free: a small
+            # penalty avoids a single orphan word when a balanced alternative
+            # exists at the same font size.
+            weight = 0.18 if end == count else 1.0
+            orphan_penalty = max_width * max_width if end - start == 1 and start > 0 else 0.0
+            candidate = costs[start] + weight * slack * slack + 0.15 * orphan_penalty
+            if candidate < costs[end]:
+                costs[end] = candidate
+                previous[end] = start
+
+    if previous[count] < 0:
+        return None
+    lines: list[str] = []
+    cursor = count
+    while cursor > 0:
+        start = previous[cursor]
+        if start < 0:
+            return None
+        lines.append(" ".join(words[start:cursor]))
+        cursor = start
+    lines.reverse()
+    return tuple(lines)
+
+
+def _wrap_text_dp(
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: int,
+    draw: ImageDraw.ImageDraw,
+    width_cache: dict[tuple[int, str], float] | None = None,
+) -> tuple[str, ...] | None:
+    lines: list[str] = []
+    for paragraph in _normalize_text(text).split("\n"):
+        wrapped = _wrap_paragraph_dp(
+            paragraph.split(), font, max_width, draw, width_cache
+        )
+        if wrapped is None:
+            return None
+        lines.extend(wrapped)
+    return tuple(lines or ("",))
+
+
+def _layout_modes_for_box(width: int, height: int, override: str = "") -> tuple[str, ...]:
+    if override in {"horizontal_wide", "horizontal_columnar"}:
+        return (override,)
+    aspect = width / max(height, 1)
+    if aspect >= 1.25:
+        return ("horizontal_wide",)
+    if aspect <= 0.65:
+        return ("horizontal_columnar",)
+    return ("horizontal_wide", "horizontal_columnar")
+
+
+def _fit_font_size_v2(
+    text: str,
+    box: tuple[int, int, int, int],
+    profile: FontProfile,
+    *,
+    page_height: int,
+    mode_override: str = "",
+    settings: dict | None = None,
+) -> LayoutFit | None:
+    """Fit one block using page-normalized size and balanced DP wrapping."""
+    cfg = settings or {}
+    x, y, box_w, box_h = box
+    padding = max(4, int(round(page_height * 0.00375)))
+    usable_w = max(1, box_w - padding * 2)
+    usable_h = max(1, box_h - padding * 2)
+    min_size, max_size = _page_font_size_bounds(page_height, profile, cfg)
+    target = float(cfg.get("target_height_occupancy", 0.65))
+
+    measure = ImageDraw.Draw(Image.new("L", (1, 1), 0))
+    candidates: list[tuple[_FitCandidate, tuple[int, int, int, int]]] = []
+    font_cache: dict[int, ImageFont.FreeTypeFont] = {}
+    width_cache: dict[tuple[int, str], float] = {}
+    for mode in _layout_modes_for_box(box_w, box_h, mode_override):
+        width_factors = (
+            (1.0, 0.84)
+            if mode == "horizontal_wide"
+            else (0.68, 0.82)
+        )
+        for width_factor in width_factors:
+            layout_width = max(1, int(round(usable_w * width_factor)))
+            evaluation_cache: dict[int, _FitCandidate | None] = {}
+
+            def evaluate(size: int) -> _FitCandidate | None:
+                if size in evaluation_cache:
+                    return evaluation_cache[size]
+                font = font_cache.get(size)
+                if font is None:
+                    font = ImageFont.truetype(str(profile.path), size)
+                    font_cache[size] = font
+                lines = _wrap_text_dp(
+                    text, font, layout_width, measure, width_cache
+                )
+                if lines is None:
+                    evaluation_cache[size] = None
+                    return None
+                bbox = _multiline_bbox(measure, lines, font, profile.line_gap_em)
+                block_w = bbox[2] - bbox[0]
+                block_h = bbox[3] - bbox[1]
+                if block_w > layout_width or block_h > usable_h:
+                    evaluation_cache[size] = None
+                    return None
+                widths = []
+                for line in lines:
+                    key = (font.size, line)
+                    if key not in width_cache:
+                        width_cache[key] = _text_width(measure, line, font)
+                    widths.append(width_cache[key])
+                widest = max(widths, default=0.0)
+                raggedness = sum((widest - width) ** 2 for width in widths) / max(layout_width * layout_width, 1)
+                occupancy = block_h / max(usable_h, 1)
+                result = _FitCandidate(
+                    size=size,
+                    font=font,
+                    lines=lines,
+                    hard_splits=0,
+                    bbox=bbox,
+                    raggedness=raggedness,
+                    mode=mode,
+                    occupancy=occupancy,
+                    width_factor=width_factor,
+                )
+                evaluation_cache[size] = result
+                return result
+
+            # Fit is monotonic enough for a bounded binary search: decreasing
+            # the font cannot make a previously fitting word wider.  Evaluate
+            # only three sizes inside the final 10% balancing band.
+            if evaluate(min_size) is None:
+                continue
+            low, high = min_size, max_size
+            largest_fitting = min_size
+            while low <= high:
+                midpoint = (low + high) // 2
+                if evaluate(midpoint) is not None:
+                    largest_fitting = midpoint
+                    low = midpoint + 1
+                else:
+                    high = midpoint - 1
+            sizes = {
+                largest_fitting,
+                max(min_size, int(round(largest_fitting * 0.95))),
+                max(min_size, int(np.ceil(largest_fitting * 0.90))),
+            }
+            slot_x = x + padding + (usable_w - layout_width) // 2
+            slot = (slot_x, y + padding, layout_width, usable_h)
+            for size in sorted(sizes, reverse=True):
+                candidate = evaluate(size)
+                if candidate is not None:
+                    candidates.append((candidate, slot))
+
+    if not candidates:
+        return None
+    largest = max(candidate.size for candidate, _slot in candidates)
+    balanced = [item for item in candidates if item[0].size >= max(min_size, int(largest * 0.90))]
+    candidate, slot = min(
+        balanced,
+        key=lambda item: (
+            abs(item[0].occupancy - target),
+            item[0].raggedness,
+            -item[0].size,
+            len(item[0].lines),
+            -item[0].width_factor,
+        ),
+    )
+    return LayoutFit(
+        font=candidate.font,
+        lines=candidate.lines,
+        box=slot,
+        mode=candidate.mode,
+        occupancy=candidate.occupancy,
+        raggedness=candidate.raggedness,
+        font_profile_id=profile.id,
+    )
+
+
+def _largest_rectangle_in_mask(mask: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Return the largest axis-aligned non-zero rectangle in a binary mask."""
+    if mask.ndim != 2 or not np.any(mask):
+        return None
+
+    height, width = mask.shape
+    histogram = np.zeros(width, dtype=np.int32)
+    best: tuple[int, int, int, int] | None = None
+    best_key = (0, 0, 0, 0)
+
+    for row in range(height):
+        histogram = np.where(mask[row] > 0, histogram + 1, 0)
+        stack: list[tuple[int, int]] = []
+        for column in range(width + 1):
+            current_height = int(histogram[column]) if column < width else 0
+            start = column
+            while stack and stack[-1][1] > current_height:
+                rect_start, rect_height = stack.pop()
+                rect_width = column - rect_start
+                rect_y = row - rect_height + 1
+                area = rect_width * rect_height
+                # For equal areas, prefer a wider rectangle; horizontal target
+                # text benefits more from width than from additional height.
+                key = (area, rect_width, -rect_y, -rect_start)
+                if key > best_key:
+                    best_key = key
+                    best = (rect_start, rect_y, rect_width, rect_height)
+                start = rect_start
+            if current_height > 0 and (
+                not stack or stack[-1][1] < current_height
+            ):
+                stack.append((start, current_height))
+
+    return best
+
+
+def _rectangle_iou(
+    left: tuple[int, int, int, int], right: tuple[int, int, int, int]
+) -> float:
+    lx, ly, lw, lh = left
+    rx, ry, rw, rh = right
+    ix1, iy1 = max(lx, rx), max(ly, ry)
+    ix2, iy2 = min(lx + lw, rx + rw), min(ly + lh, ry + rh)
+    intersection = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+    union = lw * lh + rw * rh - intersection
+    return intersection / max(union, 1)
+
+
+def _top_rectangles_in_mask(
+    mask: np.ndarray,
+    *,
+    limit: int = 8,
+    min_width: int = 8,
+    min_height: int = 8,
+) -> list[tuple[int, int, int, int]]:
+    """Return diverse slots derived from safe-mask distance level sets.
+
+    The former Python maximal-rectangle scan was exact but cost multiple
+    seconds on a 1125x1600 page.  OpenCV's distance transform and connected
+    components produce equivalent planner seeds in a few milliseconds; exact
+    glyph containment remains enforced later against the authoritative mask.
+    """
+    if mask.ndim != 2 or not np.any(mask):
+        return []
+    binary = (mask > 0).astype(np.uint8)
+    distance = cv2.distanceTransform(binary, cv2.DIST_L2, 5)
+    maximum = float(distance.max())
+    thresholds = sorted(
+        {
+            0.5,
+            max(1.0, maximum * 0.04),
+            max(1.0, maximum * 0.10),
+            max(1.0, maximum * 0.18),
+            max(1.0, maximum * 0.28),
+        }
+    )
+    candidates: list[tuple[int, int, int, int]] = []
+    for threshold in thresholds:
+        interior = (distance >= threshold).astype(np.uint8)
+        count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
+            interior, 8
+        )
+        for label in range(1, count):
+            x = int(stats[label, cv2.CC_STAT_LEFT])
+            y = int(stats[label, cv2.CC_STAT_TOP])
+            width = int(stats[label, cv2.CC_STAT_WIDTH])
+            height = int(stats[label, cv2.CC_STAT_HEIGHT])
+            if width < min_width or height < min_height:
+                continue
+            candidates.append((x, y, width, height))
+            # Seed opposite sides of a wide/tall area so beam search can put
+            # semantic blocks around a central SFX or protected component.
+            if width >= min_width * 2:
+                half = max(min_width, int(width * 0.48))
+                candidates.append((x, y, half, height))
+                candidates.append((x + width - half, y, half, height))
+            if height >= min_height * 2:
+                half = max(min_height, int(height * 0.48))
+                candidates.append((x, y, width, half))
+                candidates.append((x, y + height - half, width, half))
+
+    candidates.sort(key=lambda rect: (rect[2] * rect[3], rect[2], rect[3]), reverse=True)
+    selected: list[tuple[int, int, int, int]] = []
+    for candidate in candidates:
+        if any(_rectangle_iou(candidate, existing) > 0.90 for existing in selected):
+            continue
+        selected.append(candidate)
+        if len(selected) >= limit:
             break
+    return selected
 
-    if best_font is None:
-        best_font = ImageFont.truetype(str(font_path), min_size)
-        best_lines = _wrap_text(text, best_font, usable_w)
 
-    return best_font, best_lines
+def _region_render_mask(region, image_shape: tuple[int, ...]) -> np.ndarray:
+    """Return the exact safe mask when available, with polygon compatibility."""
+    encoded = getattr(region, "render_mask", None)
+    if encoded is not None:
+        try:
+            from pipeline.mask_codec import decode_page_mask
+
+            return decode_page_mask(encoded, image_shape)
+        except (ValueError, TypeError) as exc:
+            logger.warning("Invalid render mask for %s: %s", getattr(region, "id", "?"), exc)
+    height, width = image_shape[:2]
+    mask = np.zeros((height, width), dtype=np.uint8)
+    polygon = getattr(region, "render_polygon", ())
+    if len(polygon) >= 3:
+        cv2.fillPoly(mask, [np.asarray(polygon, dtype=np.int32)], 255)
+    else:
+        x1, y1, x2, y2 = region.bubble_bbox or region.bbox
+        cv2.rectangle(mask, (x1, y1), (max(x1, x2 - 1), max(y1, y2 - 1)), 255, -1)
+    return mask
+
+
+def _candidate_region_boxes(region, image_shape: tuple[int, ...], limit: int = 8) -> list[tuple[int, int, int, int]]:
+    mask = _region_render_mask(region, image_shape)
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return []
+    x1, y1 = int(xs.min()), int(ys.min())
+    x2, y2 = int(xs.max()) + 1, int(ys.max()) + 1
+    local = mask[y1:y2, x1:x2]
+    rectangles = _top_rectangles_in_mask(local, limit=limit)
+    return [(x1 + x, y1 + y, width, height) for x, y, width, height in rectangles]
+
+
+def _largest_inscribed_rect(
+    polygon: tuple[tuple[int, int], ...] | list[tuple[int, int]],
+) -> tuple[int, int, int, int] | None:
+    points = np.asarray(polygon, dtype=np.int32)
+    if len(points) < 3:
+        return None
+    x, y, width, height = cv2.boundingRect(points)
+    if width <= 0 or height <= 0:
+        return None
+    local = points - np.array((x, y), dtype=np.int32)
+    mask = np.zeros((height, width), dtype=np.uint8)
+    cv2.fillPoly(mask, [local], 255)
+    rectangle = _largest_rectangle_in_mask(mask)
+    if rectangle is None:
+        return None
+    rx, ry, rw, rh = rectangle
+    return x + rx, y + ry, rw, rh
+
+
+def _exact_region_render_box(
+    region,
+    image_shape: tuple[int, ...],
+) -> tuple[int, int, int, int] | None:
+    """Return the largest rectangle from the authoritative tight RLE mask."""
+
+    encoded = getattr(region, "render_mask", None)
+    if encoded is None:
+        return None
+    try:
+        from pipeline.mask_codec import MaskRLE, decode_crop
+
+        mask = MaskRLE.from_dict(encoded)
+        page_height, page_width = int(image_shape[0]), int(image_shape[1])
+        x1, y1 = mask.origin
+        mask_height, mask_width = mask.size
+        if (
+            page_height <= 0
+            or page_width <= 0
+            or x1 + mask_width > page_width
+            or y1 + mask_height > page_height
+        ):
+            raise ValueError("render mask crop lies outside the page")
+        rectangle = _largest_rectangle_in_mask(decode_crop(mask))
+    except (TypeError, ValueError) as exc:
+        logger.warning(
+            "Invalid render mask for %s: %s",
+            getattr(region, "id", "?"),
+            exc,
+        )
+        return None
+    if rectangle is None:
+        return None
+    x, y, width, height = rectangle
+    return x1 + x, y1 + y, width, height
 
 
 def _region_render_box(region) -> tuple[int, int, int, int]:
+    if len(getattr(region, "render_polygon", ())) >= 3:
+        rectangle = _largest_inscribed_rect(region.render_polygon)
+        if rectangle is not None:
+            return rectangle
     x1, y1, x2, y2 = region.bubble_bbox or region.bbox
     return x1, y1, x2 - x1, y2 - y1
+
+
+def _draw_multiline_centered(
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    font: ImageFont.FreeTypeFont,
+    lines: tuple[str, ...] | list[str],
+    fill,
+    *,
+    line_gap_em: float = 0.08,
+    stroke_width: int = 0,
+) -> None:
+    """Measure and draw the exact same multiline block, centered in *box*."""
+    x, y, width, height = box
+    rendered_text = "\n".join(lines)
+    spacing = _line_spacing(font, line_gap_em)
+    bbox = draw.multiline_textbbox(
+        (0, 0),
+        rendered_text,
+        font=font,
+        spacing=spacing,
+        align="center",
+        stroke_width=stroke_width,
+    )
+    block_w = bbox[2] - bbox[0]
+    block_h = bbox[3] - bbox[1]
+    origin = (
+        int(round(x + (width - block_w) / 2 - bbox[0])),
+        int(round(y + (height - block_h) / 2 - bbox[1])),
+    )
+    draw.multiline_text(
+        origin,
+        rendered_text,
+        fill=fill,
+        font=font,
+        spacing=spacing,
+        align="center",
+        stroke_width=stroke_width,
+        stroke_fill=fill,
+    )
+
+
+def _composite_region_text(base: Image.Image, layer: Image.Image, region) -> None:
+    """Composite a text layer, constrained to the region's safe render area."""
+    width, height = base.size
+    clip_array = _region_render_mask(region, (height, width))
+    clip = Image.fromarray(clip_array, mode="L")
+    alpha = ImageChops.multiply(layer.getchannel("A"), clip)
+    layer.putalpha(alpha)
+    base.alpha_composite(layer)
+
+
+def _apply_case_mode(text: str, mode: str) -> str:
+    if mode == "uppercase":
+        return text.upper()
+    if mode == "lowercase":
+        return text.lower()
+    return text
+
+
+def _mark_review(region, reason: str) -> None:
+    """Fail a region closed without requiring a concrete Region subclass."""
+    if hasattr(region, "add_review_reason"):
+        region.add_review_reason(reason)
+        return
+    reasons = list(getattr(region, "review_reasons", ()) or ())
+    if reason not in reasons:
+        reasons.append(reason)
+    region.review_reasons = reasons
+    region.processing_state = "review"
+
+
+def _clear_render_review(region) -> None:
+    reasons = [
+        reason
+        for reason in (getattr(region, "review_reasons", ()) or ())
+        if reason not in {"font_unavailable", "layout_unfit"}
+    ]
+    region.review_reasons = reasons
+    if not reasons:
+        region.processing_state = "ready"
+
+
+def _source_anchor(region) -> tuple[float, float]:
+    boxes = tuple(getattr(region, "text_boxes", ()) or ())
+    if boxes:
+        weights = [max(1, (x2 - x1) * (y2 - y1)) for x1, y1, x2, y2 in boxes]
+        total = sum(weights)
+        return (
+            sum(((x1 + x2) / 2) * weight for (x1, _y1, x2, _y2), weight in zip(boxes, weights)) / total,
+            sum(((y1 + y2) / 2) * weight for (_x1, y1, _x2, y2), weight in zip(boxes, weights)) / total,
+        )
+    x1, y1, x2, y2 = getattr(region, "bubble_bbox", None) or region.bbox
+    return ((x1 + x2) / 2, (y1 + y2) / 2)
+
+
+def _obstacle_mask(region, image_shape: tuple[int, ...]) -> np.ndarray:
+    """Decode a persisted obstacle mask when the detector/group solver has one."""
+    height, width = image_shape[:2]
+    result = np.zeros((height, width), dtype=np.uint8)
+    render = getattr(region, "render", {}) or {}
+    encoded = render.get("obstacle_mask")
+    if encoded:
+        try:
+            from pipeline.mask_codec import decode_page_mask
+
+            result = decode_page_mask(encoded, image_shape)
+        except (TypeError, ValueError) as exc:
+            logger.warning("Invalid obstacle mask for %s: %s", getattr(region, "id", "?"), exc)
+    for box in render.get("obstacle_boxes", ()) or ():
+        try:
+            x1, y1, x2, y2 = (int(value) for value in box)
+        except (TypeError, ValueError):
+            continue
+        cv2.rectangle(result, (x1, y1), (max(x1, x2 - 1), max(y1, y2 - 1)), 255, -1)
+    return result
+
+
+def _rasterize_fit(
+    canvas_size: tuple[int, int],
+    fit: LayoutFit,
+    profile: FontProfile,
+) -> tuple[Image.Image, np.ndarray, int]:
+    layer = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    stroke_width = max(0, int(round(fit.font.size * profile.stroke_em)))
+    _draw_multiline_centered(
+        draw,
+        fit.box,
+        fit.font,
+        fit.lines,
+        "black",
+        line_gap_em=profile.line_gap_em,
+        stroke_width=stroke_width,
+    )
+    alpha = np.asarray(layer.getchannel("A"), dtype=np.uint8)
+    return layer, alpha, stroke_width
+
+
+def _validate_fit(
+    fit: LayoutFit,
+    profile: FontProfile,
+    region,
+    canvas_size: tuple[int, int],
+    image_shape: tuple[int, ...],
+    extra_obstacle: np.ndarray | None = None,
+) -> tuple[Image.Image, int, int, int]:
+    """Validate the exact raster glyphs against clearance and obstacles."""
+    layer, alpha, stroke_width = _rasterize_fit(canvas_size, fit, profile)
+    glyph = alpha > 0
+    safe = _region_render_mask(region, image_shape) > 0
+    clearance = max(1, int(np.ceil(fit.font.size * 0.15)))
+    kernel_size = clearance * 2 + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+    clearance_safe = cv2.erode(safe.astype(np.uint8), kernel, iterations=1) > 0
+    outside = int(np.count_nonzero(glyph & ~clearance_safe))
+    obstacle = _obstacle_mask(region, image_shape) > 0
+    if extra_obstacle is not None:
+        obstacle |= extra_obstacle > 0
+    collisions = int(np.count_nonzero(glyph & obstacle))
+    return layer, outside, collisions, stroke_width
+
+
+def _plan_region_v2(
+    region,
+    text: str,
+    profile: FontProfile,
+    image_shape: tuple[int, ...],
+    canvas_size: tuple[int, int],
+    settings: dict,
+) -> tuple[LayoutFit, Image.Image, int] | None:
+    """Generate at most eight slots and return the best hard-valid layout."""
+    boxes = _candidate_region_boxes(region, image_shape, limit=8)
+    if not boxes:
+        return None
+    render_meta = getattr(region, "render", {}) or {}
+    mode_override = str(render_meta.get("mode") or "")
+    page_height = image_shape[0]
+    anchor_x, anchor_y = _source_anchor(region)
+    valid: list[tuple[LayoutFit, Image.Image, int, float]] = []
+    for box in boxes:
+        fit = _fit_font_size_v2(
+            text,
+            box,
+            profile,
+            page_height=page_height,
+            mode_override=mode_override,
+            settings=settings,
+        )
+        if fit is None:
+            continue
+        layer, outside, collisions, stroke_width = _validate_fit(
+            fit, profile, region, canvas_size, image_shape
+        )
+        if outside or collisions:
+            continue
+        x, y, width, height = fit.box
+        displacement = ((x + width / 2 - anchor_x) ** 2 + (y + height / 2 - anchor_y) ** 2) ** 0.5
+        valid.append((fit, layer, stroke_width, displacement))
+    if not valid:
+        return None
+
+    largest = max(item[0].font.size for item in valid)
+    balanced = [item for item in valid if item[0].font.size >= max(1, int(largest * 0.90))]
+    target = float(settings.get("target_height_occupancy", 0.65))
+    return min(
+        balanced,
+        key=lambda item: (
+            abs(item[0].occupancy - target),
+            item[0].raggedness,
+            item[3],
+            -item[0].font.size,
+            item[0].box,
+        ),
+    )[:3]
+
+
+@dataclass(slots=True)
+class _BlockRequest:
+    region: object
+    block_id: str
+    text: str
+    source_span_ids: tuple[str, ...]
+    profile: FontProfile
+    anchor: tuple[float, float]
+    locked: bool = False
+    locked_box: tuple[int, int, int, int] | None = None
+
+
+@dataclass(slots=True)
+class _BlockCandidate:
+    request: _BlockRequest
+    fit: LayoutFit
+    glyph_mask: np.ndarray
+    stroke_width: int
+    displacement: float
+
+
+def _rasterize_fit_local(
+    fit: LayoutFit,
+    profile: FontProfile,
+) -> tuple[np.ndarray, int]:
+    _x, _y, width, height = fit.box
+    layer = Image.new("L", (width, height), 0)
+    draw = ImageDraw.Draw(layer)
+    stroke_width = max(0, int(round(fit.font.size * profile.stroke_em)))
+    _draw_multiline_centered(
+        draw,
+        (0, 0, width, height),
+        fit.font,
+        fit.lines,
+        255,
+        line_gap_em=profile.line_gap_em,
+        stroke_width=stroke_width,
+    )
+    return np.asarray(layer, dtype=np.uint8) > 0, stroke_width
+
+
+def _region_processable(region, target_lang: str) -> bool:
+    return render_processing_enabled_for_target(region, target_lang)
+
+
+def _resolve_region_profile(region, settings: dict) -> tuple[FontProfile | None, str]:
+    render_meta = getattr(region, "render", {}) or {}
+    role = "narration" if getattr(region, "type", "dialogue") == "ambient" else "dialogue"
+    configured_id = str(
+        render_meta.get("font_id") or settings.get(f"{role}_font_id") or ""
+    )
+    profile = resolve_font_profile(configured_id, role=role)
+    if profile is None or (configured_id and profile.id != configured_id):
+        return None, configured_id
+    return profile, configured_id
+
+
+def _span_anchor(region, source_span_ids: tuple[str, ...]) -> tuple[float, float]:
+    wanted = set(source_span_ids)
+    spans = [
+        span
+        for span in (getattr(region, "spans", ()) or ())
+        if not wanted or getattr(span, "id", "") in wanted
+    ]
+    if not spans:
+        return _source_anchor(region)
+    boxes = [span.bbox for span in spans]
+    weights = [max(1, (x2 - x1) * (y2 - y1)) for x1, y1, x2, y2 in boxes]
+    total = sum(weights)
+    return (
+        sum(((x1 + x2) / 2) * weight for (x1, _y1, x2, _y2), weight in zip(boxes, weights)) / total,
+        sum(((y1 + y2) / 2) * weight for (_x1, y1, _x2, y2), weight in zip(boxes, weights)) / total,
+    )
+
+
+def _translation_segment_values(region, target_lang: str) -> list[tuple[str, tuple[str, ...], str]]:
+    values = []
+    for index, segment in enumerate(
+        (getattr(region, "translation_segments", {}) or {}).get(target_lang, ()) or ()
+    ):
+        if isinstance(segment, dict):
+            text = str(segment.get("text") or "").strip()
+            source_ids = tuple(str(value) for value in segment.get("source_span_ids", ()))
+            segment_id = str(segment.get("id") or f"segment:{index}")
+        else:
+            text = str(getattr(segment, "text", "") or "").strip()
+            source_ids = tuple(str(value) for value in getattr(segment, "source_span_ids", ()))
+            segment_id = str(getattr(segment, "id", "") or f"segment:{index}")
+        if text:
+            values.append((text, source_ids, segment_id))
+    return values
+
+
+def _block_requests_for_region(
+    region,
+    target_lang: str,
+    profile: FontProfile,
+    case_mode: str,
+) -> list[_BlockRequest]:
+    render_meta = getattr(region, "render", {}) or {}
+    locked_blocks = [
+        block
+        for block in (render_meta.get("blocks", ()) or ())
+        if isinstance(block, dict) and bool(block.get("locked"))
+    ]
+    requests: list[_BlockRequest] = []
+    if locked_blocks:
+        for index, block in enumerate(locked_blocks):
+            explicit_lines = block.get("lines")
+            raw_text = (
+                "\n".join(str(line) for line in explicit_lines)
+                if isinstance(explicit_lines, list) and explicit_lines
+                else str(block.get("text") or "")
+            )
+            text = _apply_case_mode(raw_text.strip(), case_mode)
+            box_value = block.get("box")
+            if not text or not isinstance(box_value, (list, tuple)) or len(box_value) != 4:
+                continue
+            box = tuple(int(value) for value in box_value)
+            source_ids = tuple(str(value) for value in block.get("source_span_ids", ()))
+            requests.append(
+                _BlockRequest(
+                    region=region,
+                    block_id=str(block.get("id") or f"{region.id}:block:{index}"),
+                    text=text,
+                    source_span_ids=source_ids,
+                    profile=profile,
+                    anchor=(box[0] + box[2] / 2, box[1] + box[3] / 2),
+                    locked=True,
+                    locked_box=box,
+                )
+            )
+        if requests:
+            return requests
+
+    segments = _translation_segment_values(region, target_lang)
+    if len(segments) > 1:
+        for index, (text, source_ids, segment_id) in enumerate(segments):
+            requests.append(
+                _BlockRequest(
+                    region=region,
+                    block_id=f"{region.id}:block:{index}:{segment_id}",
+                    text=_apply_case_mode(text, case_mode),
+                    source_span_ids=source_ids,
+                    profile=profile,
+                    anchor=_span_anchor(region, source_ids),
+                )
+            )
+        return requests
+
+    text = str((getattr(region, "translations", {}) or {}).get(target_lang, "")).strip()
+    if text:
+        requests.append(
+            _BlockRequest(
+                region=region,
+                block_id=f"{region.id}:block:0",
+                text=_apply_case_mode(text, case_mode),
+                source_span_ids=tuple(
+                    span.id
+                    for span in (getattr(region, "spans", ()) or ())
+                    if (span.text or "").strip()
+                ),
+                profile=profile,
+                anchor=_source_anchor(region),
+            )
+        )
+    return requests
+
+
+def _static_obstacle_mask(
+    image_bgr: np.ndarray,
+    renderable_regions: list,
+    all_regions: list,
+) -> np.ndarray:
+    """Build SFX, protected-ink and persisted obstacle geometry."""
+    height, width = image_bgr.shape[:2]
+    obstacle = np.zeros((height, width), dtype=np.uint8)
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+
+    for region in all_regions:
+        if getattr(region, "type", "") != "sfx":
+            continue
+        x1, y1, x2, y2 = getattr(region, "bbox", (0, 0, 0, 0))
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(width, x2), min(height, y2)
+        if x2 <= x1 or y2 <= y1:
+            continue
+        # The detector's SFX Region is authoritative.  Protecting only its
+        # currently dark glyph pixels would still allow translated text to
+        # crowd the effect or cross its antialias/outline envelope.
+        obstacle[y1:y2, x1:x2] = 255
+
+    for region in renderable_regions:
+        safe = _region_render_mask(region, image_bgr.shape)
+        # Ink surviving well inside the clean bubble is content, not outline.
+        interior = cv2.erode(
+            (safe > 0).astype(np.uint8), np.ones((5, 5), np.uint8), iterations=1
+        )
+        dark = ((gray < 105) & (interior > 0)).astype(np.uint8)
+        count, labels, stats, _centroids = cv2.connectedComponentsWithStats(dark, 8)
+        safe_area = max(1, int(np.count_nonzero(safe)))
+        for label in range(1, count):
+            area = int(stats[label, cv2.CC_STAT_AREA])
+            if 4 <= area <= max(4, int(safe_area * 0.20)):
+                obstacle[labels == label] = 255
+        obstacle = np.maximum(obstacle, _obstacle_mask(region, image_bgr.shape))
+    return obstacle
+
+
+def _candidate_boxes_with_obstacles(
+    region,
+    image_shape: tuple[int, ...],
+    obstacle: np.ndarray,
+    limit: int = 8,
+) -> list[tuple[int, int, int, int]]:
+    available = (_region_render_mask(region, image_shape) > 0).astype(np.uint8) * 255
+    expanded_obstacle = cv2.dilate(
+        (obstacle > 0).astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1
+    )
+    available[expanded_obstacle > 0] = 0
+    ys, xs = np.nonzero(available)
+    if len(xs) == 0:
+        return []
+    x1, y1 = int(xs.min()), int(ys.min())
+    x2, y2 = int(xs.max()) + 1, int(ys.max()) + 1
+    slots = _top_rectangles_in_mask(available[y1:y2, x1:x2], limit=limit)
+    return [(x1 + x, y1 + y, width, height) for x, y, width, height in slots]
+
+
+def _block_candidates(
+    request: _BlockRequest,
+    image_shape: tuple[int, ...],
+    canvas_size: tuple[int, int],
+    obstacle: np.ndarray,
+    safe_distance: np.ndarray,
+    settings: dict,
+) -> list[_BlockCandidate]:
+    region = request.region
+    render_meta = getattr(region, "render", {}) or {}
+    mode_override = str(render_meta.get("mode") or "")
+    boxes = (
+        [request.locked_box]
+        if request.locked and request.locked_box is not None
+        else _candidate_boxes_with_obstacles(region, image_shape, obstacle, limit=8)
+    )
+    candidates: list[_BlockCandidate] = []
+    for box in boxes:
+        fit = _fit_font_size_v2(
+            request.text,
+            box,
+            request.profile,
+            page_height=image_shape[0],
+            mode_override=mode_override,
+            settings=settings,
+        )
+        if fit is None:
+            continue
+        glyph, stroke_width = _rasterize_fit_local(fit, request.profile)
+        x, y, width, height = fit.box
+        clearance = max(1, int(np.ceil(fit.font.size * 0.15)))
+        distance_crop = safe_distance[y : y + height, x : x + width]
+        obstacle_crop = obstacle[y : y + height, x : x + width] > 0
+        if distance_crop.shape != glyph.shape or obstacle_crop.shape != glyph.shape:
+            continue
+        outside = int(np.count_nonzero(glyph & (distance_crop < clearance)))
+        collisions = int(np.count_nonzero(glyph & obstacle_crop))
+        if outside or collisions:
+            continue
+        displacement = (
+            (x + width / 2 - request.anchor[0]) ** 2
+            + (y + height / 2 - request.anchor[1]) ** 2
+        ) ** 0.5
+        candidates.append(
+            _BlockCandidate(
+                request=request,
+                fit=fit,
+                glyph_mask=glyph,
+                stroke_width=stroke_width,
+                displacement=displacement,
+            )
+        )
+    candidates.sort(
+        key=lambda candidate: (
+            -candidate.fit.font.size,
+            abs(candidate.fit.occupancy - float(settings.get("target_height_occupancy", 0.65))),
+            candidate.fit.raggedness,
+            candidate.displacement,
+            candidate.fit.box,
+        )
+    )
+    return candidates[:8]
+
+
+def _block_candidates_collide(left: _BlockCandidate, right: _BlockCandidate) -> bool:
+    lx, ly, lw, lh = left.fit.box
+    rx, ry, rw, rh = right.fit.box
+    x1, y1 = max(lx, rx), max(ly, ry)
+    x2, y2 = min(lx + lw, rx + rw), min(ly + lh, ry + rh)
+    if x2 <= x1 or y2 <= y1:
+        return False
+    left_crop = left.glyph_mask[y1 - ly : y2 - ly, x1 - lx : x2 - lx]
+    right_crop = right.glyph_mask[y1 - ry : y2 - ry, x1 - rx : x2 - rx]
+    return bool(np.any(left_crop & right_crop))
+
+
+def _solve_block_beam(
+    candidate_sets: list[list[_BlockCandidate]],
+    *,
+    beam_width: int = 32,
+    target_occupancy: float = 0.65,
+) -> list[_BlockCandidate] | None:
+    if not candidate_sets or any(not candidates for candidates in candidate_sets):
+        return None
+    # selected, minimum size, occupancy penalty, displacement,
+    # smallest size, largest size
+    beam = [([], 10**9, 0.0, 0.0, 10**9, 0)]
+    for candidates in candidate_sets:
+        expanded = []
+        for selected, min_size, occupancy_penalty, displacement, low, high in beam:
+            for candidate in candidates:
+                if any(
+                    _block_candidates_collide(candidate, prior)
+                    for prior in selected
+                ):
+                    continue
+                size = candidate.fit.font.size
+                expanded.append(
+                    (
+                        selected + [candidate],
+                        min(min_size, size),
+                        occupancy_penalty + abs(candidate.fit.occupancy - target_occupancy),
+                        displacement + candidate.displacement,
+                        min(low, size),
+                        max(high, size),
+                    )
+                )
+        if not expanded:
+            return None
+        expanded.sort(
+            key=lambda state: (
+                -state[1],
+                state[2],
+                state[3],
+                state[5] - state[4],
+                tuple(candidate.fit.box for candidate in state[0]),
+            )
+        )
+        beam = expanded[:beam_width]
+    return beam[0][0]
+
+
+def _render_v2_groups(
+    pil_img: Image.Image,
+    image_bgr: np.ndarray,
+    regions: list,
+    all_regions: list,
+    target_lang: str,
+    settings: dict,
+) -> set[int]:
+    """Plan layout groups jointly and persist deterministic render blocks."""
+    handled: set[int] = set()
+    eligible: list[tuple[object, FontProfile]] = []
+    for region in regions:
+        if not _region_processable(region, target_lang):
+            continue
+        if not (getattr(region, "source_text", "") or "").strip():
+            continue
+        if not ((getattr(region, "translations", {}) or {}).get(target_lang, "") or "").strip():
+            continue
+        render_meta = dict(getattr(region, "render", {}) or {})
+        use_v2 = bool(
+            render_meta.get("layout_engine") == "v2"
+            or settings.get("layout_engine_v2", False)
+        )
+        if not use_v2:
+            continue
+        handled.add(id(region))
+        profile, configured_id = _resolve_region_profile(region, settings)
+        if profile is None:
+            render_meta.update(
+                {
+                    "status": "font_unavailable",
+                    "font_id": configured_id,
+                    "reject_reason": "font_unavailable",
+                }
+            )
+            region.render = render_meta
+            _mark_review(region, "font_unavailable")
+            continue
+        translated_text = str(
+            (getattr(region, "translations", {}) or {}).get(target_lang, "")
+            or ""
+        )
+        required_glyphs = "".join(
+            dict.fromkeys(
+                char for char in translated_text if not char.isspace()
+            )
+        )
+        if required_glyphs and not font_supports_characters(
+            profile.path,
+            required_glyphs,
+        ):
+            render_meta.update(
+                {
+                    "status": "font_unavailable",
+                    "font_id": profile.id,
+                    "font_file": profile.path.name,
+                    "reject_reason": "font_missing_glyphs",
+                }
+            )
+            region.render = render_meta
+            _mark_review(region, "font_unavailable")
+            continue
+        eligible.append((region, profile))
+
+    if not eligible:
+        return handled
+    static_obstacle = _static_obstacle_mask(
+        image_bgr, [region for region, _profile in eligible], all_regions
+    )
+    distance_maps = {
+        id(region): cv2.distanceTransform(
+            (_region_render_mask(region, image_bgr.shape) > 0).astype(np.uint8),
+            cv2.DIST_L2,
+            5,
+        )
+        for region, _profile in eligible
+    }
+    groups: dict[str, list[tuple[object, FontProfile]]] = {}
+    for region, profile in eligible:
+        group_id = str(getattr(region, "layout_group_id", None) or f"layout:{region.id}")
+        groups.setdefault(group_id, []).append((region, profile))
+
+    case_default = str(settings.get("case_mode") or "preserve")
+    for group_id in sorted(groups):
+        planner_started = time.perf_counter()
+        members = sorted(groups[group_id], key=lambda item: (getattr(item[0], "reading_order", 0), str(item[0].id)))
+        requests: list[_BlockRequest] = []
+        for region, profile in members:
+            render_meta = getattr(region, "render", {}) or {}
+            case_mode = str(render_meta.get("case_mode") or case_default)
+            requests.extend(
+                _block_requests_for_region(region, target_lang, profile, case_mode)
+            )
+        candidate_sets = [
+            _block_candidates(
+                request,
+                image_bgr.shape,
+                pil_img.size,
+                static_obstacle,
+                distance_maps[id(request.region)],
+                settings,
+            )
+            for request in requests
+        ]
+        selected = _solve_block_beam(
+            candidate_sets,
+            beam_width=32,
+            target_occupancy=float(settings.get("target_height_occupancy", 0.65)),
+        )
+        planner_ms = (time.perf_counter() - planner_started) * 1000.0
+        if selected is None:
+            for region, profile in members:
+                render_meta = dict(getattr(region, "render", {}) or {})
+                render_meta.update(
+                    {
+                        "status": "layout_unfit",
+                        "engine": "v2",
+                        "font_id": profile.id,
+                        "layout_group_id": group_id,
+                        "beam_width": 32,
+                        "planner_ms": round(planner_ms, 3),
+                        "reject_reason": "layout_unfit",
+                    }
+                )
+                region.render = render_meta
+                _mark_review(region, "layout_unfit")
+            continue
+
+        by_region: dict[int, list[_BlockCandidate]] = {}
+        for candidate in selected:
+            by_region.setdefault(id(candidate.request.region), []).append(candidate)
+            layer, _alpha, _stroke = _rasterize_fit(
+                pil_img.size, candidate.fit, candidate.request.profile
+            )
+            _composite_region_text(pil_img, layer, candidate.request.region)
+
+        for region, profile in members:
+            chosen = by_region.get(id(region), [])
+            render_meta = dict(getattr(region, "render", {}) or {})
+            local_obstacle = np.zeros_like(static_obstacle)
+            safe = _region_render_mask(region, image_bgr.shape) > 0
+            local_obstacle[safe & (static_obstacle > 0)] = 255
+            try:
+                from pipeline.mask_codec import encode_mask
+
+                encoded_obstacle = encode_mask(local_obstacle)
+                obstacle_payload = None if encoded_obstacle is None else encoded_obstacle.to_dict()
+            except (TypeError, ValueError):
+                obstacle_payload = None
+            blocks = [
+                {
+                    "id": candidate.request.block_id,
+                    "text": candidate.request.text,
+                    "source_span_ids": list(candidate.request.source_span_ids),
+                    "box": list(candidate.fit.box),
+                    "lines": list(candidate.fit.lines),
+                    "font_size": candidate.fit.font.size,
+                    "mode": candidate.fit.mode,
+                    "occupancy": round(candidate.fit.occupancy, 6),
+                    "raggedness": round(candidate.fit.raggedness, 6),
+                    "locked": candidate.request.locked,
+                }
+                for candidate in chosen
+            ]
+            render_meta.update(
+                {
+                    "status": "rendered",
+                    "engine": "v2",
+                    "layout_group_id": group_id,
+                    "font_id": profile.id,
+                    "font_file": profile.path.name,
+                    "font_size": min((candidate.fit.font.size for candidate in chosen), default=0),
+                    "mode": chosen[0].fit.mode if len(chosen) == 1 else "multi_block",
+                    "lines": [line for candidate in chosen for line in candidate.fit.lines],
+                    "occupancy": round(sum(candidate.fit.occupancy for candidate in chosen), 6),
+                    "boundary_clearance_px": min(
+                        (max(1, int(np.ceil(candidate.fit.font.size * 0.15))) for candidate in chosen),
+                        default=0,
+                    ),
+                    "outside_pixels": 0,
+                    "obstacle_collision_pixels": 0,
+                    "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
+                    "candidate_slots": sum(len(values) for values in candidate_sets),
+                    "beam_width": 32,
+                    "planner_ms": round(planner_ms, 3),
+                    "obstacle_mask": obstacle_payload,
+                    "blocks": blocks,
+                    "reject_reason": None,
+                }
+            )
+            region.render = render_meta
+            _clear_render_review(region)
+    return handled
 
 
 # ──────────────────────────────────────────────
@@ -154,42 +1678,44 @@ def render_text(
     pil_img = Image.fromarray(cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(pil_img)
 
-    font_path = _find_font()
-    if font_path is None:
-        logger.error(
-            "No suitable font found! Place NotoSansCJK-Regular.ttf in "
-            "assets/fonts/ for proper Vietnamese rendering."
-        )
-        # Use PIL default — will mangle diacritics but won't crash
-        font_path_fallback = True
-    else:
-        font_path_fallback = False
-        logger.info("Using font: %s", font_path.name)
+    settings = _config.load().get("rendering", {})
+    profile = resolve_font_profile(str(settings.get("dialogue_font_id") or ""))
+    if profile is None:
+        logger.error("No validated dialogue font is available; preserving the clean image")
+        return inpainted_bgr.copy()
+    font_path = profile.path
+    logger.info("Using font: %s (%s)", font_path.name, profile.id)
 
     for box in boxes:
         text_vi = translations.get(box.id)
         if not text_vi:
             continue
 
-        if font_path_fallback:
-            # Crude fallback with default font
-            draw.text((box.x + 4, box.y + 4), text_vi, fill="black")
+        text_vi = _apply_case_mode(text_vi, str(settings.get("case_mode") or "preserve"))
+        search = _fit_font_size_legacy(
+            text_vi,
+            (box.x, box.y, box.w, box.h),
+            profile,
+            page_height=inpainted_bgr.shape[0],
+            settings=settings,
+        )
+        if search.fit is None:
+            logger.warning(
+                "Skipping box %s: text does not fit at configured minimum %spx",
+                box.id,
+                search.min_size,
+            )
             continue
-
-        font, lines = _fit_font_size(text_vi, box.w, box.h, font_path)
-
-        # Calculate total text block height for centering
-        line_height = font.getbbox("Áy")[3] - font.getbbox("Áy")[1]
-        line_spacing = 2
-        total_h = line_height * len(lines) + line_spacing * (len(lines) - 1)
-
-        start_y = box.y + (box.h - total_h) // 2
-
-        for i, line in enumerate(lines):
-            lw = font.getbbox(line)[2] - font.getbbox(line)[0]
-            lx = box.x + (box.w - lw) // 2  # center horizontally
-            ly = start_y + i * (line_height + line_spacing)
-            draw.text((lx, ly), line, fill="black", font=font)
+        fit = search.fit
+        _draw_multiline_centered(
+            draw,
+            fit.box,
+            fit.font,
+            fit.lines,
+            "black",
+            line_gap_em=profile.line_gap_em,
+            stroke_width=max(0, int(round(fit.font.size * profile.stroke_em))),
+        )
 
     # Convert back to BGR
     return cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
@@ -199,51 +1725,334 @@ def render_regions(
     inpainted_bgr: np.ndarray,
     regions: list,
     target_lang: str = "vi",
+    *,
+    obstacle_regions: list | None = None,
 ) -> np.ndarray:
     """
     Draw text from each region's translations metadata onto the inpainted image.
     """
-    pil_img = Image.fromarray(cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB))
-    draw = ImageDraw.Draw(pil_img)
+    pil_img = Image.fromarray(cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)).convert("RGBA")
 
-    font_path = _find_font()
-    if font_path is None:
-        logger.error(
-            "No suitable font found! Place NotoSansCJK-Regular.ttf in "
-            "assets/fonts/ for proper Vietnamese rendering."
-        )
-        font_path_fallback = True
-    else:
-        font_path_fallback = False
-        logger.info("Using font: %s", font_path.name)
+    settings = _config.load().get("rendering", {})
+    case_mode = str(settings.get("case_mode") or "preserve")
+    image_shape = inpainted_bgr.shape
+    v2_handled = _render_v2_groups(
+        pil_img,
+        inpainted_bgr,
+        regions,
+        obstacle_regions if obstacle_regions is not None else regions,
+        target_lang,
+        settings,
+    )
 
     for region in regions:
-        if not (region.source_text or "").strip():
+        if id(region) in v2_handled:
             continue
-        if region.type == "sfx":
+        if not _region_processable(region, target_lang):
+            continue
+        if not (region.source_text or "").strip():
             continue
         text_vi = region.translations.get(target_lang, "").strip()
         if not text_vi:
             continue
 
-        x, y, w, h = _region_render_box(region)
-
-        if font_path_fallback:
-            draw.text((x + 4, y + 4), text_vi, fill="black")
+        render_meta = dict(getattr(region, "render", {}) or {})
+        role = "narration" if getattr(region, "type", "dialogue") == "ambient" else "dialogue"
+        configured_id = str(
+            render_meta.get("font_id")
+            or settings.get(f"{role}_font_id")
+            or ""
+        )
+        profile = resolve_font_profile(configured_id, role=role)
+        if profile is None or (configured_id and profile.id != configured_id):
+            render_meta.update(
+                {
+                    "status": "font_unavailable",
+                    "font_id": configured_id,
+                    "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
+                    "reject_reason": "font_unavailable",
+                }
+            )
+            region.render = render_meta
+            _mark_review(region, "font_unavailable")
             continue
 
-        font, lines = _fit_font_size(text_vi, w, h, font_path)
+        required_glyphs = "".join(
+            dict.fromkeys(char for char in text_vi if not char.isspace())
+        )
+        if required_glyphs and not font_supports_characters(
+            profile.path,
+            required_glyphs,
+        ):
+            render_meta.update(
+                {
+                    "status": "font_unavailable",
+                    "font_id": profile.id,
+                    "font_file": profile.path.name,
+                    "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
+                    "reject_reason": "font_missing_glyphs",
+                }
+            )
+            region.render = render_meta
+            _mark_review(region, "font_unavailable")
+            continue
 
-        line_height = font.getbbox("Áy")[3] - font.getbbox("Áy")[1]
-        line_spacing = 2
-        total_h = line_height * len(lines) + line_spacing * (len(lines) - 1)
+        text_vi = _apply_case_mode(text_vi, str(render_meta.get("case_mode") or case_mode))
+        use_v2 = bool(
+            render_meta.get("layout_engine") == "v2"
+            or settings.get("layout_engine_v2", False)
+        )
+        if use_v2:
+            planner_started = time.perf_counter()
+            planned = _plan_region_v2(
+                region,
+                text_vi,
+                profile,
+                image_shape,
+                pil_img.size,
+                settings,
+            )
+            planner_ms = (time.perf_counter() - planner_started) * 1000.0
+            if planned is None:
+                render_meta.update(
+                    {
+                        "status": "layout_unfit",
+                        "font_id": profile.id,
+                        "engine": "v2",
+                        "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
+                        "candidate_slots": len(_candidate_region_boxes(region, image_shape, limit=8)),
+                        "planner_ms": round(planner_ms, 3),
+                        "reject_reason": "layout_unfit",
+                    }
+                )
+                region.render = render_meta
+                _mark_review(region, "layout_unfit")
+                continue
 
-        start_y = y + (h - total_h) // 2
+            fit, text_layer, stroke_width = planned
+            _composite_region_text(pil_img, text_layer, region)
+            clearance = max(1, int(np.ceil(fit.font.size * 0.15)))
+            block = {
+                "id": f"{getattr(region, 'id', 'region')}:block:0",
+                "text": text_vi,
+                "box": list(fit.box),
+                "lines": list(fit.lines),
+                "font_size": fit.font.size,
+                "mode": fit.mode,
+                "locked": False,
+            }
+            render_meta.update(
+                {
+                    "status": "rendered",
+                    "engine": "v2",
+                    "font_id": profile.id,
+                    "font_file": profile.path.name,
+                    "font_size": fit.font.size,
+                    "mode": fit.mode,
+                    "lines": list(fit.lines),
+                    "occupancy": round(fit.occupancy, 6),
+                    "raggedness": round(fit.raggedness, 6),
+                    "boundary_clearance_px": clearance,
+                    "stroke_width": stroke_width,
+                    "outside_pixels": 0,
+                    "obstacle_collision_pixels": 0,
+                    "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
+                    "candidate_slots": len(_candidate_region_boxes(region, image_shape, limit=8)),
+                    "planner_ms": round(planner_ms, 3),
+                    "blocks": [block],
+                    "reject_reason": None,
+                }
+            )
+            region.render = render_meta
+            _clear_render_review(region)
+            continue
 
-        for i, line in enumerate(lines):
-            lw = font.getbbox(line)[2] - font.getbbox(line)[0]
-            lx = x + (w - lw) // 2
-            ly = start_y + i * (line_height + line_spacing)
-            draw.text((lx, ly), line, fill="black", font=font)
+        # Legacy rendering remains available while V2 is benchmark-gated, but
+        # it uses the same deterministic registry and exact mask clipping.  We
+        # keep the established preview-polygon layout whenever it validates;
+        # the exact RLE rectangle is a fallback for polygon/mask drift and
+        # internal holes that the preview contour cannot represent.
+        preview_box = _region_render_box(region)
+        box_candidates = [("preview", preview_box)]
+        exact_box = _exact_region_render_box(region, image_shape)
+        if exact_box is not None and exact_box != preview_box:
+            box_candidates.append(("exact_mask", exact_box))
 
-    return cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+        planner_started = time.perf_counter()
+        search_attempts: list[tuple[str, _LegacyFitSearch]] = []
+        validated_candidates = []
+        valid_candidate = None
+        for box_source, box in box_candidates:
+            search = _fit_font_size_legacy(
+                text_vi,
+                box,
+                profile,
+                page_height=image_shape[0],
+                settings=settings,
+            )
+            search_attempts.append((box_source, search))
+            if search.fit is None:
+                continue
+            for candidate in search.candidates or (search.fit,):
+                if candidate is None:
+                    continue
+                layer, candidate_outside, candidate_collisions, candidate_stroke = (
+                    _validate_fit(
+                        candidate,
+                        profile,
+                        region,
+                        pil_img.size,
+                        image_shape,
+                    )
+                )
+                item = (
+                    candidate,
+                    layer,
+                    candidate_outside,
+                    candidate_collisions,
+                    candidate_stroke,
+                    search,
+                    box_source,
+                )
+                validated_candidates.append(item)
+                if not candidate_outside and not candidate_collisions:
+                    valid_candidate = item
+                    break
+            if valid_candidate is not None:
+                break
+
+        planner_ms = (time.perf_counter() - planner_started) * 1000.0
+        candidate_count = sum(
+            attempt.candidate_count for _source, attempt in search_attempts
+        )
+        candidate_slots = len(search_attempts)
+
+        if valid_candidate is None and not validated_candidates:
+            box_source, search = search_attempts[-1]
+            render_meta.update(
+                {
+                    "status": "layout_unfit",
+                    "engine": "legacy",
+                    "font_id": profile.id,
+                    "font_file": profile.path.name,
+                    "font_size": None,
+                    "font_size_min_px": search.min_size,
+                    "font_size_max_px": search.max_size,
+                    "font_size_scale": profile.size_scale,
+                    "mode": "legacy_horizontal",
+                    "lines": [],
+                    "occupancy": 0.0,
+                    "raggedness": 0.0,
+                    "outside_pixels": 0,
+                    "obstacle_collision_pixels": 0,
+                    "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
+                    "layout_box_source": box_source,
+                    "candidate_slots": candidate_slots,
+                    "candidate_count": candidate_count,
+                    "validated_candidate_count": 0,
+                    "planner_ms": round(planner_ms, 3),
+                    "blocks": [],
+                    "reject_reason": "layout_unfit",
+                }
+            )
+            region.render = render_meta
+            _mark_review(region, "layout_unfit")
+            continue
+        if valid_candidate is None:
+            failed = min(
+                validated_candidates,
+                key=lambda item: (item[2] + item[3], -item[0].font.size),
+            )
+            (
+                fit,
+                _text_layer,
+                outside,
+                collisions,
+                stroke_width,
+                search,
+                box_source,
+            ) = failed
+            render_meta.update(
+                {
+                    "status": "layout_unfit",
+                    "engine": "legacy",
+                    "font_id": profile.id,
+                    "font_file": profile.path.name,
+                    "font_size": fit.font.size,
+                    "font_size_min_px": search.min_size,
+                    "font_size_max_px": search.max_size,
+                    "font_size_scale": profile.size_scale,
+                    "mode": fit.mode,
+                    "lines": list(fit.lines),
+                    "occupancy": round(fit.occupancy, 6),
+                    "raggedness": round(fit.raggedness, 6),
+                    "boundary_clearance_px": max(1, int(np.ceil(fit.font.size * 0.15))),
+                    "stroke_width": stroke_width,
+                    "outside_pixels": outside,
+                    "obstacle_collision_pixels": collisions,
+                    "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
+                    "layout_box_source": box_source,
+                    "candidate_slots": candidate_slots,
+                    "candidate_count": candidate_count,
+                    "validated_candidate_count": len(validated_candidates),
+                    "planner_ms": round(planner_ms, 3),
+                    "blocks": [],
+                    "reject_reason": "layout_unfit",
+                }
+            )
+            region.render = render_meta
+            _mark_review(region, "layout_unfit")
+            continue
+
+        (
+            fit,
+            text_layer,
+            outside,
+            collisions,
+            stroke_width,
+            search,
+            box_source,
+        ) = valid_candidate
+
+        _composite_region_text(pil_img, text_layer, region)
+        block = {
+            "id": f"{getattr(region, 'id', 'region')}:block:0",
+            "text": text_vi,
+            "box": list(fit.box),
+            "lines": list(fit.lines),
+            "font_size": fit.font.size,
+            "mode": fit.mode,
+            "locked": False,
+        }
+        render_meta.update(
+            {
+                "status": "rendered",
+                "engine": "legacy",
+                "font_id": profile.id,
+                "font_file": profile.path.name,
+                "font_size": fit.font.size,
+                "font_size_min_px": search.min_size,
+                "font_size_max_px": search.max_size,
+                "font_size_scale": profile.size_scale,
+                "mode": fit.mode,
+                "lines": list(fit.lines),
+                "occupancy": round(fit.occupancy, 6),
+                "raggedness": round(fit.raggedness, 6),
+                "boundary_clearance_px": max(1, int(np.ceil(fit.font.size * 0.15))),
+                "stroke_width": stroke_width,
+                "outside_pixels": 0,
+                "obstacle_collision_pixels": 0,
+                "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
+                "layout_box_source": box_source,
+                "candidate_slots": candidate_slots,
+                "candidate_count": candidate_count,
+                "validated_candidate_count": len(validated_candidates),
+                "planner_ms": round(planner_ms, 3),
+                "blocks": [block],
+                "reject_reason": None,
+            }
+        )
+        region.render = render_meta
+        _clear_render_review(region)
+
+    return cv2.cvtColor(np.array(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
