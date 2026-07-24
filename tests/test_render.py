@@ -374,7 +374,174 @@ def test_legacy_renderer_uses_page_relative_size_and_records_diagnostics(monkeyp
     assert 0 < region.render["occupancy"] <= 1
     assert region.render["outside_pixels"] == 0
     assert region.render["obstacle_collision_pixels"] == 0
+    assert region.render["fallback_fonts"] == []
+    assert region.render["fallback_glyph_map"] == {}
     assert region.render["blocks"][0]["font_size"] == region.render["font_size"]
+    assert region.render["blocks"][0]["fallback_fonts"] == []
+
+
+@pytest.mark.parametrize("layout_engine_v2", [False, True])
+@pytest.mark.parametrize(
+    ("region_type", "background", "expected_color"),
+    [
+        ("ambient", 0, "#ffffff"),
+        ("dialogue", 255, "#000000"),
+    ],
+)
+def test_renderer_chooses_local_contrast_for_dark_banners_and_white_bubbles(
+    monkeypatch,
+    layout_engine_v2: bool,
+    region_type: str,
+    background: int,
+    expected_color: str,
+):
+    profile = next(font for font in discover_fonts() if font.origin == "bundled")
+    settings = {
+        "dialogue_font_id": profile.id,
+        "narration_font_id": profile.id,
+        "case_mode": "preserve",
+        "layout_engine_v2": layout_engine_v2,
+        "min_font_ratio": 0.04,
+        "max_font_ratio": 0.06,
+        "target_height_occupancy": 0.65,
+    }
+    monkeypatch.setattr(render._config, "load", lambda: {"rendering": settings})
+    image = np.full((220, 360, 3), background, dtype=np.uint8)
+    mask = np.zeros(image.shape[:2], dtype=np.uint8)
+    mask[30:190, 30:330] = 255
+    region = Region(
+        id=f"contrast-{region_type}",
+        numeric_id=1,
+        type=region_type,
+        bbox=(30, 30, 330, 190),
+        bubble_bbox=(30, 30, 330, 190),
+        render_polygon=((30, 30), (329, 30), (329, 189), (30, 189)),
+        render_mask=encode_mask(mask),
+        text_boxes=((120, 85, 240, 135),),
+        source_text="オンエア",
+        translations={"vi": "Lên sóng"},
+        geometry_verified=True,
+    )
+
+    result = render.render_regions(image, [region], "vi")
+    changed = np.any(result != image, axis=2)
+
+    assert region.render["status"] == "rendered"
+    assert region.render["text_color"] == expected_color
+    assert region.render["blocks"][0]["text_color"] == expected_color
+    assert region.render["text_contrast_ratio"] >= 20.0
+    assert np.count_nonzero(changed) > 0
+    if expected_color == "#ffffff":
+        assert int(np.max(result[changed])) == 255
+    else:
+        assert int(np.min(result[changed])) == 0
+
+
+@pytest.mark.parametrize("layout_engine_v2", [False, True])
+@pytest.mark.parametrize(
+    ("text", "symbol"),
+    [
+        ("...ta sẽ xoắn cậu đấy☆", "☆"),
+        (
+            "Hãy khiến ta phải run rẩy bằng trái tim nhiệt huyết "
+            "của các ngươi đi nhé♡",
+            "♡",
+        ),
+    ],
+)
+def test_renderer_uses_symbol_font_only_for_missing_glyphs(
+    monkeypatch,
+    layout_engine_v2: bool,
+    text: str,
+    symbol: str,
+):
+    primary = next(
+        font
+        for font in discover_fonts()
+        if font.path.name == "Yuki-CCMarianChurchlandJournal.ttf"
+    )
+    settings = {
+        "dialogue_font_id": primary.id,
+        "narration_font_id": primary.id,
+        "case_mode": "preserve",
+        "layout_engine_v2": layout_engine_v2,
+        "min_font_ratio": 0.025,
+        "max_font_ratio": 0.045,
+        "target_height_occupancy": 0.65,
+    }
+    monkeypatch.setattr(render._config, "load", lambda: {"rendering": settings})
+    image = np.full((500, 700, 3), 255, dtype=np.uint8)
+    mask = np.zeros(image.shape[:2], dtype=np.uint8)
+    mask[50:450, 50:650] = 255
+    region = Region(
+        id="p007_b004" if symbol == "☆" else "p007_b002",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(50, 50, 650, 450),
+        bubble_bbox=(50, 50, 650, 450),
+        render_polygon=((50, 50), (649, 50), (649, 449), (50, 449)),
+        render_mask=encode_mask(mask),
+        text_boxes=((220, 180, 480, 270),),
+        source_text="原文",
+        translations={"vi": text},
+        geometry_verified=True,
+    )
+
+    result = render.render_regions(image, [region], "vi")
+
+    assert not np.array_equal(result, image)
+    assert region.render["status"] == "rendered"
+    assert region.render["font_id"] == primary.id
+    assert region.render["font_file"] == primary.path.name
+    assert region.render["missing_glyphs"] == []
+    assert region.render["fallback_glyph_map"] == {
+        symbol: region.render["fallback_fonts"][0]["font_id"]
+    }
+    assert region.render["fallback_fonts"][0]["font_file"] == (
+        "NotoSansSymbols2-Regular.ttf"
+    )
+    assert region.render["fallback_fonts"][0]["glyphs"] == [symbol]
+    assert region.render["blocks"][0]["fallback_glyph_map"] == (
+        region.render["fallback_glyph_map"]
+    )
+    assert "font_unavailable" not in region.review_reasons
+
+
+def test_renderer_still_fails_closed_when_no_font_covers_a_glyph(monkeypatch):
+    primary = next(font for font in discover_fonts() if font.origin == "bundled")
+    settings = {
+        "dialogue_font_id": primary.id,
+        "narration_font_id": primary.id,
+        "case_mode": "preserve",
+        "layout_engine_v2": False,
+    }
+    monkeypatch.setattr(render._config, "load", lambda: {"rendering": settings})
+    monkeypatch.setattr(
+        render,
+        "_fallback_plan",
+        lambda _text, _profile, *, role: ({}, ("\U0010ffff",)),
+    )
+    image = np.full((240, 320, 3), 255, dtype=np.uint8)
+    region = Region(
+        id="unresolved",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(20, 20, 300, 220),
+        bubble_bbox=(20, 20, 300, 220),
+        text_boxes=((100, 90, 220, 150),),
+        source_text="原文",
+        translations={"vi": f"Không hỗ trợ \U0010ffff"},
+    )
+
+    result = render.render_regions(image, [region], "vi")
+
+    assert np.array_equal(result, image)
+    assert region.render["status"] == "font_unavailable"
+    assert region.render["reject_reason"] == "font_missing_glyphs"
+    assert region.render["missing_glyphs"] == ["\U0010ffff"]
+    assert region.render["fallback_fonts"] == []
+    assert region.render["fallback_glyph_map"] == {}
+    assert "font_unavailable" in region.review_reasons
 
 
 def test_legacy_renderer_marks_unfit_instead_of_drawing_below_minimum(monkeypatch):

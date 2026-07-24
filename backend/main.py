@@ -49,7 +49,13 @@ from backend.schemas import (
 from pipeline import config
 from pipeline.bubble_segmentation import make_bubble_mask
 from pipeline.inpaint import make_region_mask, remove_text_regions
-from pipeline.font_registry import discover_fonts, resolve_font_profile
+from pipeline.font_registry import (
+    compatible_font_profiles,
+    discover_fonts,
+    font_missing_characters,
+    refresh_discovered_fonts,
+    resolve_font_profile,
+)
 from pipeline.languages import (
     SUPPORTED_TARGET_LANGUAGE_CODES,
     canonical_source_language,
@@ -62,10 +68,13 @@ from pipeline.models import PageMetadata
 from pipeline.chapter_context import ChapterContext
 from pipeline.render import render_regions
 from pipeline.translate import (
+    IGNORABLE_VISUAL_REVIEW_REASONS,
     STYLE_PROMPTS,
     automatic_processing_enabled_for_target,
     effective_review_reasons_for_target,
+    record_forced_review_override,
     render_processing_enabled_for_target,
+    resolve_forced_review_override,
 )
 
 logger = logging.getLogger(__name__)
@@ -99,6 +108,12 @@ class RegeneratePageResponse(BaseModel):
 
 class TargetLanguagePreferenceRequest(BaseModel):
     target_lang: str
+
+
+class FontMatchRequest(BaseModel):
+    text: str = Field(max_length=10_000)
+    role: str = "dialogue"
+    current_font_id: str = ""
 
 
 class RedetectPageResponse(BaseModel):
@@ -365,6 +380,62 @@ def _renderable_regions(metadata: PageMetadata, target_lang: str):
     ]
 
 
+def _review_override_regions(
+    metadata: PageMetadata,
+    target_lang: str,
+    requested_ids: set[str],
+):
+    """Validate and return regions explicitly approved for visual-risk render."""
+
+    if not requested_ids:
+        return [], {}
+
+    selected = []
+    reasons_by_id: dict[str, set[str]] = {}
+    rejected: dict[str, list[str]] = {}
+    for region in metadata.regions:
+        region_id = str(region.id)
+        if region_id not in requested_ids:
+            continue
+
+        reasons = effective_review_reasons_for_target(region, target_lang)
+        structurally_renderable = (
+            region.type != "sfx"
+            and bool(region.text_boxes)
+            and bool((region.source_text or "").strip())
+            and bool((region.translations.get(target_lang) or "").strip())
+        )
+        unexplained_review = region.processing_state == "review" and not reasons
+        if (
+            not structurally_renderable
+            or unexplained_review
+            or (reasons and not reasons <= IGNORABLE_VISUAL_REVIEW_REASONS)
+        ):
+            rejected[region_id] = (
+                sorted(reasons)
+                if reasons
+                else [
+                    "review_state_without_reason"
+                    if unexplained_review
+                    else "not_renderable"
+                ]
+            )
+            continue
+
+        selected.append(region)
+        reasons_by_id[region_id] = set(reasons)
+
+    if rejected:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "review_override_not_allowed",
+                "regions": rejected,
+            },
+        )
+    return selected, reasons_by_id
+
+
 def _processing_summary(metadata: PageMetadata, target_lang: str) -> tuple[int, int, int, list[str]]:
     renderable = _renderable_regions(metadata, target_lang)
     statuses = [str((region.render or {}).get("status") or "") for region in renderable]
@@ -415,22 +486,29 @@ def _inpaint_image(result):
     return image
 
 
-def _remove_prefiltered_text_regions(source_path: Path, regions):
+def _remove_prefiltered_text_regions(
+    source_path: Path,
+    regions,
+    *,
+    force_region_ids: set[str] | None = None,
+):
     """Use the target-aware prefiltered path while retaining adapter support."""
 
     try:
-        supports_inactive = (
-            "include_inactive" in inspect.signature(remove_text_regions).parameters
-        )
+        parameters = inspect.signature(remove_text_regions).parameters
     except (TypeError, ValueError):
-        supports_inactive = False
-    if supports_inactive:
-        return remove_text_regions(
-            source_path,
-            regions,
-            include_inactive=True,
-        )
-    return remove_text_regions(source_path, regions)
+        parameters = {}
+    kwargs = {}
+    if "include_inactive" in parameters:
+        kwargs["include_inactive"] = True
+    if (
+        force_region_ids
+        and "ignore_review_warnings" in parameters
+        and "force_region_ids" in parameters
+    ):
+        kwargs["ignore_review_warnings"] = True
+        kwargs["force_region_ids"] = force_region_ids
+    return remove_text_regions(source_path, regions, **kwargs)
 
 
 def _safe_render_base(
@@ -629,7 +707,7 @@ def save_default_target_language(
 
 @app.get("/api/fonts")
 def get_fonts() -> dict:
-    fonts = list(discover_fonts())
+    fonts = list(refresh_discovered_fonts())
     dialogue = resolve_font_profile(role="dialogue")
     narration = resolve_font_profile(role="narration")
     return {
@@ -638,6 +716,48 @@ def get_fonts() -> dict:
         "recommended_narration_font_id": None if narration is None else narration.id,
         "accepted_extensions": [".ttf", ".otf"],
         "user_font_directory": str(config.get_data_dir() / "fonts"),
+    }
+
+
+@app.post("/api/fonts/match")
+def match_font(request: FontMatchRequest) -> dict:
+    """Find registry fonts that can render every non-space character in text."""
+
+    role = request.role.strip().lower()
+    if role not in {"dialogue", "narration"}:
+        raise HTTPException(status_code=422, detail="role must be dialogue or narration")
+    # Fonts are installed by copying files into the app-data directory. Refresh
+    # only when that inventory changed so retries stay fast.
+    refresh_discovered_fonts()
+
+    configured_id = request.current_font_id.strip()
+    if not configured_id:
+        rendering = config.load().get("rendering", {})
+        if isinstance(rendering, dict):
+            configured_id = str(rendering.get(f"{role}_font_id") or "")
+
+    current = resolve_font_profile(configured_id, role=role)
+    required = "".join(
+        dict.fromkeys(char for char in request.text if not char.isspace())
+    )
+    missing = (
+        tuple(required)
+        if current is None
+        else font_missing_characters(current.path, required)
+    )
+    matches = compatible_font_profiles(required, role=role)
+    if current is not None and not missing:
+        recommended = current
+    else:
+        recommended = next(
+            (profile for profile in matches if current is None or profile.id != current.id),
+            matches[0] if matches else None,
+        )
+    return {
+        "current_font_id": configured_id or (None if current is None else current.id),
+        "missing_glyphs": list(missing),
+        "fonts": [profile.public_dict() for profile in matches],
+        "recommended_font_id": None if recommended is None else recommended.id,
     }
 
 
@@ -810,6 +930,7 @@ def start_translation_job(request: TranslateJobRequest) -> TranslateJobResponse:
             request.source_lang,
             request.reading_direction,
             request.target_lang,
+            request.ignore_review_warnings,
         ),
         daemon=True,
     )
@@ -1113,8 +1234,35 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
     source_path = _ensure_within(work_dir, Path(metadata.image_path))
     current_clean_path = _ensure_within(clean_dir, Path(metadata.clean_image_path))
     _require_current_metadata(metadata, source_path)
+    review_override_region_ids = {
+        _safe_segment(region_id, "review_override_region_id")
+        for region_id in request.review_override_region_ids
+    }
+    metadata_region_ids = {str(region.id) for region in metadata.regions}
+    unknown_override_ids = sorted(
+        review_override_region_ids - metadata_region_ids
+    )
+    if unknown_override_ids:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "unknown_review_override_region",
+                "region_ids": unknown_override_ids,
+            },
+        )
 
     if request.translate_missing:
+        if review_override_region_ids:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "review_override_requires_render_only",
+                    "message": (
+                        "review_override_region_ids is only valid when "
+                        "translate_missing is false"
+                    ),
+                },
+            )
         from pipeline.phase_b import run_phase_b_for_page
 
         metadata.image_path = str(source_path)
@@ -1156,7 +1304,20 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
 
     # Only remove source glyphs when a translation can actually be rendered.
     # Review and untranslated regions must remain pixel-identical to the source.
-    regions = _renderable_regions(metadata, target_lang)
+    normal_regions = _renderable_regions(metadata, target_lang)
+    override_regions, override_reasons_by_id = _review_override_regions(
+        metadata,
+        target_lang,
+        review_override_region_ids,
+    )
+    selected_region_ids = {
+        str(region.id) for region in (*normal_regions, *override_regions)
+    }
+    regions = [
+        region
+        for region in metadata.regions
+        if str(region.id) in selected_region_ids
+    ]
     source_image = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
     if source_image is None:
         raise HTTPException(status_code=500, detail="Could not read source image")
@@ -1166,9 +1327,54 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
         regions,
         include_inactive=True,
     )
-    clean_image = _inpaint_image(
-        _remove_prefiltered_text_regions(source_path, regions)
+    inpaint_result = _remove_prefiltered_text_regions(
+        source_path,
+        regions,
+        force_region_ids=review_override_region_ids,
     )
+    clean_image = _inpaint_image(inpaint_result)
+    attempted_mask = getattr(inpaint_result, "attempted_mask", None)
+    if getattr(attempted_mask, "shape", None) == mask.shape:
+        mask = attempted_mask
+    succeeded_region_ids = {
+        str(region_id)
+        for region_id in getattr(inpaint_result, "succeeded_region_ids", ())
+    }
+    if review_override_region_ids:
+        for region in metadata.regions:
+            region_id = str(region.id)
+            if (
+                region_id not in review_override_region_ids
+                or region_id not in succeeded_region_ids
+            ):
+                continue
+            approved_reasons = override_reasons_by_id.get(region_id, set())
+            if approved_reasons:
+                record_forced_review_override(
+                    region,
+                    approved_reasons,
+                    inpaint_committed=True,
+                    validation_reason="explicit_region_approval",
+                )
+            resolve_forced_review_override(region, target_lang)
+
+    renderable_after_inpaint = {
+        str(region.id) for region in _renderable_regions(metadata, target_lang)
+    }
+    for region in regions:
+        if str(region.id) in renderable_after_inpaint:
+            continue
+        render = dict(region.render or {})
+        reasons = sorted(
+            effective_review_reasons_for_target(region, target_lang)
+        )
+        render.update(
+            {
+                "status": "preserved",
+                "reject_reason": reasons[0] if reasons else "review_blocked",
+            }
+        )
+        region.render = render
 
     clean_path = clean_dir / f"{page_id}.png"
     _ensure_within(clean_dir, clean_path)
@@ -1180,6 +1386,8 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
     debug_dir.mkdir(parents=True, exist_ok=True)
     if not cv2.imwrite(str(debug_dir / f"{page_id}_mask.png"), mask):
         raise HTTPException(status_code=500, detail="Could not write mask debug image")
+    if not cv2.imwrite(str(debug_dir / f"{page_id}_clean.png"), clean_image):
+        raise HTTPException(status_code=500, detail="Could not write clean debug image")
     bubble_mask = make_bubble_mask(source_image, metadata.regions)
     if not cv2.imwrite(str(debug_dir / f"{page_id}_bubble_mask.png"), bubble_mask):
         raise HTTPException(status_code=500, detail="Could not write bubble mask debug image")

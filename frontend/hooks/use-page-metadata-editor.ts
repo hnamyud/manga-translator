@@ -35,6 +35,7 @@ export function usePageMetadataEditor({
   const [loadingMetadata, setLoadingMetadata] = useState(true);
   const [saving, setSaving] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const [artifactVersion, setArtifactVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -52,6 +53,7 @@ export function usePageMetadataEditor({
         setSelectedRegionId(firstRegionId(result));
         setJsonDrafts({});
         setJsonErrors({});
+        setArtifactVersion(Date.now());
       } catch (exc) {
         if (cancelled) return;
         setError(exc instanceof Error ? exc.message : String(exc));
@@ -156,11 +158,15 @@ export function usePageMetadataEditor({
     style,
     translateMissing,
     targetLanguage,
+    metadataOverride,
+    reviewOverrideRegionIds,
   }: {
     provider: Provider;
     style: Style;
     translateMissing: boolean;
     targetLanguage: TargetLanguage;
+    metadataOverride?: PageMetadata;
+    reviewOverrideRegionIds?: Array<string | number>;
   }) {
     if (hasJsonErrors) {
       const message = "Sửa JSON không hợp lệ trước khi regenerate.";
@@ -170,10 +176,20 @@ export function usePageMetadataEditor({
 
     setRegenerating(true);
     setStatus(null);
+    let metadataOverridePersisted = false;
 
     try {
-      if (metadata) {
-        await savePageMetadata({ folder_path: folderPath, page_id: pageId, metadata });
+      const metadataToPersist = metadataOverride ?? metadata;
+      let refreshed: PageMetadata | null = metadataToPersist;
+      if (metadataToPersist) {
+        const saved = await savePageMetadata({
+          folder_path: folderPath,
+          page_id: pageId,
+          metadata: metadataToPersist,
+        });
+        refreshed = saved;
+        setMetadata(saved);
+        metadataOverridePersisted = metadataOverride != null;
       }
 
       const result = await regeneratePage({
@@ -184,25 +200,40 @@ export function usePageMetadataEditor({
         provider,
         style,
         translate_missing: translateMissing,
+        review_override_region_ids: reviewOverrideRegionIds?.map(String),
       });
 
       setArtifacts(result.artifacts);
+      setArtifactVersion(Date.now());
 
-      let refreshed: PageMetadata | null = metadata;
+      let metadataRefreshError: string | null = null;
       try {
         const fetched = await getPageMetadata({ folder_path: folderPath, page_id: pageId });
         refreshed = fetched;
         setMetadata(fetched);
         setSelectedRegionId((current) => current ?? firstRegionId(fetched));
-      } catch {
-        // metadata re-fetch failed, but regenerate succeeded; keep existing metadata
+      } catch (exc) {
+        const detail = exc instanceof Error ? exc.message : String(exc);
+        metadataRefreshError = `Đã render nhưng không tải lại được metadata: ${detail}`;
       }
       setJsonDrafts({});
       setJsonErrors({});
-      const warnings = result.warnings ?? [];
+      const warnings = [...(result.warnings ?? [])];
+      if (metadataRefreshError) {
+        warnings.push(metadataRefreshError);
+      }
       setStatus(warnings.length > 0 ? warnings.join(" ") : "Đã tạo lại trang từ metadata.");
 
-      return { ...result, metadata: refreshed };
+      return { ...result, warnings, metadata: refreshed, metadataRefreshError };
+    } catch (exc) {
+      if (metadataOverridePersisted) {
+        const detail = exc instanceof Error ? exc.message : String(exc);
+        throw new Error(
+          `Đã lưu metadata trước khi render, nhưng render thất bại: ${detail}`,
+          { cause: exc },
+        );
+      }
+      throw exc;
     } finally {
       setRegenerating(false);
     }
@@ -211,6 +242,7 @@ export function usePageMetadataEditor({
   return {
     metadata,
     artifacts,
+    artifactVersion,
     regions,
     selectedRegion,
     selectedRegionId,

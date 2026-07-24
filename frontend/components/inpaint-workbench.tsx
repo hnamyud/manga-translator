@@ -125,6 +125,7 @@ function InpaintWorkbenchBody({
   const {
     metadata,
     artifacts: localArtifacts,
+    artifactVersion,
     regions,
     selectedRegion,
     jsonDrafts,
@@ -188,7 +189,11 @@ function InpaintWorkbenchBody({
   return (
     <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
       <div className="min-h-0 overflow-hidden border-b border-border lg:border-b-0 lg:border-r">
-        <PreviewTabs options={previewOptions} imageUrlFn={imageUrl} emptyMessage="Không có ảnh inpaint." />
+        <PreviewTabs
+          options={previewOptions}
+          imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
+          emptyMessage="Không có ảnh inpaint."
+        />
       </div>
 
       <div className="flex min-h-0 flex-col">

@@ -16,6 +16,22 @@
       "size_scale": 1.0,
       "stroke_em": 0.0,
       "source": "https://github.com/notofonts/noto-fonts"
+    },
+    {
+      "file": "NotoSansSymbols2-Regular.ttf",
+      "sha256": "f67f40c65f929f029827ab37cfdc4897dfd9ae3c28d9e98ba46e0d52e39eb97e",
+      "bundle": true,
+      "distributable": true,
+      "license_id": "OFL-1.1",
+      "license_file": "OFL-NotoSans.txt",
+      "family": "Noto Sans Symbols 2",
+      "style": "Regular",
+      "roles": ["dialogue", "narration"],
+      "uppercase_only": false,
+      "line_gap_em": 0.08,
+      "size_scale": 1.0,
+      "stroke_em": 0.0,
+      "source": "https://github.com/notofonts/symbols"
     }
   ]
 }

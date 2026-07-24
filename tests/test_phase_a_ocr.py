@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 from PIL import Image
 import pytest
@@ -9,6 +10,7 @@ from pipeline.mask_codec import encode_mask
 from pipeline.models import Region, TextSpan
 from pipeline.ocr import classify_recognized_regions, recognize_regions
 from pipeline.paddle_ocr import PaddleOcrInferenceError, PaddleOcrUnavailableError
+from pipeline.text_normalization import canonicalize_decorative_symbols
 
 
 def test_recognize_regions_crops_text_box_and_sets_source_text(tmp_path: Path):
@@ -35,6 +37,48 @@ def test_recognize_regions_crops_text_box_and_sets_source_text(tmp_path: Path):
     assert seen_sizes == [(50, 50)]
     assert recognized[0].source_text == "待って"
     assert recognized[0].confidence == 0.82
+
+
+def test_decorative_symbol_normalization_is_conservative():
+    assert canonicalize_decorative_symbols(
+        "星★☆✩\ufe0f⭐🌟 心♥\ufe0f❤♡"
+    ) == "星☆☆☆☆☆ 心♡♡♡"
+    assert canonicalize_decorative_symbols("A*B ※ ○ ☀\ufe0f") == "A*B ※ ○ ☀\ufe0f"
+
+
+def test_recognize_regions_canonicalizes_symbols_before_spans_and_audits(
+    tmp_path: Path,
+):
+    image_path = tmp_path / "symbols.png"
+    Image.new("RGB", (100, 100), "white").save(image_path)
+    region = Region(
+        id="p001_b001",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(10, 10, 90, 90),
+        polygon=((10, 10), (90, 10), (90, 90), (10, 90)),
+        text_boxes=((20, 20, 80, 80),),
+    )
+
+    result = recognize_regions(
+        image_path,
+        [region],
+        source_lang="ja",
+        recognizer=lambda _crop: "きらり✩\ufe0f★⭐ ときめき♥\ufe0f❤♡",
+    )[0]
+
+    assert result.source_text == "きらり☆☆☆ ときめき♡♡♡"
+    assert result.spans[0].text == result.source_text
+    assert result.render["ocr"]["symbol_normalization"] == {
+        "policy": "canonical_star_heart_v1",
+        "changes": [
+            {
+                "span_id": "p001_b001:span:001",
+                "raw": "きらり✩\ufe0f★⭐ ときめき♥\ufe0f❤♡",
+                "canonical": "きらり☆☆☆ ときめき♡♡♡",
+            }
+        ],
+    }
 
 
 def test_recognize_regions_keeps_empty_text_with_zero_confidence(tmp_path: Path):
@@ -402,6 +446,114 @@ def test_recognize_regions_runs_ocr_for_review_region(tmp_path: Path):
     assert recognized[0].confidence == 0.61
     assert recognized[0].processing_state == "review"
     assert recognized[0].review_reasons == ["low_confidence"]
+
+
+def _japanese_region_with_spans(spans: tuple[TextSpan, ...]) -> Region:
+    return Region(
+        id="p001_b001",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(5, 5, 110, 145),
+        polygon=((5, 5), (110, 5), (110, 145), (5, 145)),
+        spans=spans,
+        source_text="".join(span.text for span in spans),
+        confidence=0.9,
+    )
+
+
+@pytest.mark.parametrize("symbol", ["☆", "♡"])
+def test_post_ocr_keeps_small_aligned_terminal_symbol_span(symbol: str):
+    image = np.full((160, 120, 3), 255, dtype=np.uint8)
+    main = TextSpan(
+        id="p001_b001:span:001",
+        bbox=(60, 20, 90, 110),
+        text="ねじるわよ",
+        confidence=0.9,
+        reading_order=1,
+    )
+    terminal = TextSpan(
+        id="p001_b001:span:002",
+        bbox=(63, 113, 85, 135),
+        text=symbol,
+        confidence=0.9,
+        reading_order=2,
+    )
+    region = _japanese_region_with_spans((main, terminal))
+
+    result = classify_recognized_regions(image, [region], "ja")[0]
+
+    assert result.source_text == f"ねじるわよ{symbol}"
+    assert result.spans == (main, terminal)
+    assert "preserved_decorations" not in result.render
+
+
+def test_post_ocr_excludes_small_off_lane_symbol_span_and_preserves_pixels():
+    image = np.full((160, 120, 3), 255, dtype=np.uint8)
+    main = TextSpan(
+        id="p001_b001:span:001",
+        bbox=(60, 20, 90, 110),
+        text="台詞",
+        confidence=0.9,
+        reading_order=1,
+    )
+    decoration = TextSpan(
+        id="p001_b001:span:002",
+        bbox=(10, 120, 20, 130),
+        text="✩",
+        confidence=0.9,
+        reading_order=2,
+    )
+    region = _japanese_region_with_spans((main, decoration))
+
+    result = classify_recognized_regions(image, [region], "ja")[0]
+
+    assert result.source_text == "台詞"
+    assert result.spans == (main,)
+    assert result.text_boxes == (main.bbox,)
+    assert result.render["decoration_exclusion_boxes"] == [[10, 120, 20, 130]]
+    assert result.render["obstacle_boxes"] == [[10, 120, 20, 130]]
+    assert result.render["preserved_decorations"] == [
+        {
+            "id": "p001_b001:decoration:001",
+            "source_span_id": "p001_b001:span:002",
+            "bbox": [10, 120, 20, 130],
+            "source_text": "✩",
+            "classification": "ambient_decoration",
+            "reason": "isolated_small_off_lane_span",
+            "origin": "detector_span",
+            "preserve_source_pixels": True,
+            "excluded_from_ocr": True,
+            "excluded_from_inpaint": True,
+        }
+    ]
+
+
+def test_post_ocr_coarse_box_records_corner_component_without_fabricating_span():
+    image = np.full((170, 140, 3), 255, dtype=np.uint8)
+    for top in (30, 70, 110):
+        cv2.rectangle(image, (40, top), (55, top + 20), (0, 0, 0), -1)
+    # Small off-lane structural/art fragment touches the OCR box's lower-right
+    # corner.  There is no character-level OCR geometry for it.
+    cv2.rectangle(image, (116, 140), (119, 149), (0, 0, 0), -1)
+    span = TextSpan(
+        id="p001_b001:span:001",
+        bbox=(20, 20, 120, 150),
+        text="縦書き本文",
+        confidence=0.9,
+        reading_order=1,
+    )
+    region = _japanese_region_with_spans((span,))
+
+    result = classify_recognized_regions(image, [region], "ja")[0]
+
+    assert result.source_text == "縦書き本文"
+    assert result.spans == (span,)
+    assert result.render["decoration_exclusion_boxes"] == [[116, 140, 120, 150]]
+    assert result.render["obstacle_boxes"] == [[116, 140, 120, 150]]
+    item = result.render["preserved_decorations"][0]
+    assert item["origin"] == "connected_component"
+    assert item["excluded_from_ocr"] is False
+    assert item["ocr_exclusion"] == "not_feasible_for_coarse_span"
 
 
 def _recognized_english_region(

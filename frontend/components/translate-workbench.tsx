@@ -1,12 +1,14 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { usePageMetadataEditor } from "@/hooks/use-page-metadata-editor";
 import {
   imageUrl,
+  matchFont,
   PageArtifacts,
   PageDiagnostics,
+  PageMetadata,
   PageResult,
   Provider,
   Region,
@@ -19,8 +21,17 @@ import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { PreviewTabs, PreviewOption } from "@/components/ui/preview-tabs";
 import { ChapterGlossaryEditor } from "@/components/chapter-glossary-editor";
 import { cn } from "@/lib/utils";
+import {
+  approveReviewRegionsForTarget,
+  effectiveReviewReasons,
+  isLowConfidenceOnlyReview,
+  lowConfidenceOnlyRegionIds,
+  needsReview,
+  translationInvalidForTarget,
+} from "@/lib/review-approval";
 
 type TranslateWorkbenchProps = {
   folderPath: string;
@@ -59,6 +70,7 @@ const REGION_TYPE_LABELS: Record<string, string> = {
 
 const REVIEW_REASON_LABELS: Record<string, string> = {
   translation_invalid: "Bản dịch không vượt qua kiểm tra",
+  low_confidence: "Độ tin cậy nhận diện vùng thấp",
   missing_text_boxes: "Không tìm thấy hộp chữ",
   bubble_unverified: "Biên bóng thoại chưa được xác minh",
   fallback_only: "Chỉ detector dự phòng nhận ra",
@@ -66,6 +78,8 @@ const REVIEW_REASON_LABELS: Record<string, string> = {
   class_conflict: "Các detector phân loại khác nhau",
   ambient_sfx_ambiguous: "Chưa chắc là chữ ngoài bóng hay SFX",
   ambiguous_owner: "Chưa xác định vùng chữ thuộc bóng nào",
+  mask_incomplete: "Mask xóa chữ chưa an toàn",
+  mask_invalid: "Mask xóa chữ không hợp lệ",
   layout_unfit: "Bản dịch không vừa vùng render",
   font_unavailable: "Không có font phù hợp",
   rendered: "Đã render",
@@ -97,6 +111,13 @@ const TRANSLATION_ONLY_REASONS = new Set([
   "font_unavailable",
   "layout_unfit",
 ]);
+const FORCEABLE_REVIEW_REASONS = new Set([
+  "low_confidence",
+  "ocr_fallback",
+  "fallback_detection",
+  "bubble_unverified",
+  "mask_incomplete",
+]);
 const SEMANTIC_REVIEW_REASONS = new Set([
   "missing_text_boxes",
   "ocr_empty",
@@ -117,37 +138,6 @@ const AMBIENT_CAPTION_WORDS = new Set([
 
 function hasTranslation(region: Region, targetLanguage: string): boolean {
   return Boolean(String(region.translations?.[targetLanguage] ?? "").trim());
-}
-
-function translationInvalidForTarget(region: Region, targetLanguage: string): boolean {
-  const diagnostics = region.translation_diagnostics ?? {};
-  const targetDiagnostics = diagnostics[targetLanguage];
-  if (targetDiagnostics) {
-    return targetDiagnostics.status === "translation_invalid";
-  }
-  const hasScopedInvalid = Object.values(diagnostics).some(
-    (item) => item?.status === "translation_invalid",
-  );
-  return Boolean(region.review_reasons?.includes("translation_invalid")) && !hasScopedInvalid;
-}
-
-function effectiveReviewReasons(region: Region, targetLanguage: string): string[] {
-  const reasons = new Set(region.review_reasons ?? []);
-  if (
-    reasons.has("translation_invalid") &&
-    !translationInvalidForTarget(region, targetLanguage)
-  ) {
-    reasons.delete("translation_invalid");
-  }
-  return [...reasons];
-}
-
-function needsReview(region: Region, targetLanguage: string): boolean {
-  const reasons = effectiveReviewReasons(region, targetLanguage);
-  return (
-    reasons.length > 0 ||
-    (region.processing_state === "review" && !(region.review_reasons?.length ?? 0))
-  );
 }
 
 function isTranslationEligible(region: Region, targetLanguage: string): boolean {
@@ -202,6 +192,42 @@ function diagnosticErrorCodes(diagnostics: PageDiagnostics): string[] {
 
 function readableReason(reason: string): string {
   return REVIEW_REASON_LABELS[reason] ?? reason.replaceAll("_", " ");
+}
+
+function readableGlyphs(glyphs: string[]): string {
+  const visible = glyphs.slice(0, 8);
+  const label = visible
+    .map((glyph) => `“${glyph}” (U+${glyph.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")})`)
+    .join(", ");
+  return glyphs.length > visible.length
+    ? `${label} và ${glyphs.length - visible.length} ký tự khác`
+    : label;
+}
+
+function withRegionFontOverride(
+  metadata: PageMetadata,
+  regionId: string | number,
+  fontId: string,
+  requestedFontId: string | null,
+  missingGlyphs: string[],
+): PageMetadata {
+  return {
+    ...metadata,
+    regions: (metadata.regions ?? []).map((region) =>
+      String(region.id) === String(regionId)
+        ? {
+            ...region,
+            render: {
+              ...(region.render ?? {}),
+              font_id: fontId,
+              font_source: "override",
+              requested_font_id: requestedFontId,
+              missing_glyphs: missingGlyphs,
+            },
+          }
+        : region,
+    ),
+  };
 }
 
 export function TranslateWorkbench({
@@ -306,6 +332,7 @@ function TranslateWorkbenchBody({
   const {
     metadata,
     artifacts: localArtifacts,
+    artifactVersion,
     regions,
     loadingMetadata,
     saving,
@@ -318,6 +345,10 @@ function TranslateWorkbenchBody({
     regenerate,
   } = editor;
   const [regionFilter, setRegionFilter] = useState<RegionFilter>("all");
+  const [approvalAction, setApprovalAction] = useState<string | null>(null);
+  const [previewKey, setPreviewKey] = useState("final");
+  const [maskFocusRegion, setMaskFocusRegion] = useState<string | number | null>(null);
+  const previewPanelRef = useRef<HTMLDivElement>(null);
   const filterCounts = useMemo<Record<RegionFilter, number>>(
     () => ({
       all: regions.length,
@@ -335,6 +366,10 @@ function TranslateWorkbenchBody({
   const visibleRegions = useMemo(
     () => regions.filter((region) => matchesFilter(region, regionFilter, targetLanguage)),
     [regionFilter, regions, targetLanguage],
+  );
+  const lowConfidenceReviewIds = useMemo(
+    () => metadata ? lowConfidenceOnlyRegionIds(metadata, targetLanguage) : [],
+    [metadata, targetLanguage],
   );
 
   async function handleSave() {
@@ -367,12 +402,298 @@ function TranslateWorkbenchBody({
     }
   }
 
-  const previewPath = localArtifacts.final_image_path ?? selectedPage.image_path ?? null;
-  const busy = saving || regenerating || !metadata || hasJsonErrors;
+  async function approveAndRender(
+    regionIds: Array<string | number>,
+    actionKey: string,
+    sourceMetadata?: PageMetadata,
+    options?: {
+      retryWithoutApproval?: boolean;
+      successMessage?: string;
+    },
+  ) {
+    const approvalSource = sourceMetadata ?? metadata;
+    if (!approvalSource || !selectedPage) return;
+
+    const approval = options?.retryWithoutApproval
+      ? {
+          metadata: approvalSource,
+          approvedRegionIds: (approvalSource.regions ?? [])
+            .filter((region) =>
+              regionIds.some((regionId) => String(regionId) === String(region.id)),
+            )
+            .map((region) => region.id),
+        }
+      : approveReviewRegionsForTarget(
+          approvalSource,
+          targetLanguage,
+          regionIds,
+        );
+    if (approval.approvedRegionIds.length === 0) {
+      toast.info("Không còn vùng phù hợp để duyệt.");
+      return;
+    }
+    const reviewOverrideRegionIds = approval.approvedRegionIds.filter((id) => {
+      const region = (approvalSource.regions ?? []).find(
+        (candidate) => String(candidate.id) === String(id),
+      );
+      if (!region) return false;
+      const reasons = effectiveReviewReasons(region, targetLanguage);
+      return (
+        reasons.length > 0 &&
+        reasons.every((reason) => FORCEABLE_REVIEW_REASONS.has(reason))
+      );
+    });
+    const reviewOverrideIdSet = new Set(
+      reviewOverrideRegionIds.map((id) => String(id)),
+    );
+    // Keep forceable visual warnings active until the server proves that a
+    // non-empty mask was committed. The regenerate endpoint then resolves
+    // them atomically and retains the override audit in region.render.
+    const metadataForRegenerate = reviewOverrideIdSet.size === 0
+      ? approval.metadata
+      : {
+          ...approval.metadata,
+          regions: (approval.metadata.regions ?? []).map((region) => {
+            if (!reviewOverrideIdSet.has(String(region.id))) return region;
+            const original = (approvalSource.regions ?? []).find(
+              (candidate) => String(candidate.id) === String(region.id),
+            );
+            return original
+              ? {
+                  ...region,
+                  processing_state: original.processing_state,
+                  review_reasons: [...(original.review_reasons ?? [])],
+                }
+              : region;
+          }),
+        };
+
+    setApprovalAction(actionKey);
+    try {
+      const result = await regenerate({
+        provider,
+        style,
+        translateMissing: false,
+        targetLanguage,
+        metadataOverride: metadataForRegenerate,
+        reviewOverrideRegionIds,
+      });
+      onPageBubblesChange(
+        selectedPage.page,
+        result.bubbles,
+        result.artifacts.final_image_path,
+        result.diagnostics,
+      );
+
+      if (result.metadataRefreshError) {
+        toast.warning(
+          "Trang đã render nhưng chưa thể xác nhận trạng thái review mới. Hãy tải lại metadata.",
+        );
+        return;
+      }
+
+      const approvedIds = new Set(
+        approval.approvedRegionIds.map((id) => String(id)),
+      );
+      const remainingReviewRegions = (result.metadata?.regions ?? []).filter(
+        (region) =>
+          approvedIds.has(String(region.id)) &&
+          needsReview(region, targetLanguage),
+      );
+
+      if (remainingReviewRegions.length > 0) {
+        const remainingReasons = Array.from(new Set(
+          remainingReviewRegions.flatMap((region) =>
+            effectiveReviewReasons(region, targetLanguage),
+          ),
+        ));
+        const reasonText = remainingReasons.length > 0
+          ? remainingReasons.map(readableReason).join(" · ")
+          : "Trạng thái review chưa có lý do";
+        const hasMaskWarning = remainingReasons.some(
+          (reason) => reason === "mask_incomplete" || reason === "mask_invalid",
+        );
+        toast.warning(
+          `Vẫn cần review sau khi kiểm tra lại: ${reasonText}.` +
+          (hasMaskWarning ? " Bấm “Xem mask” để đối chiếu vùng đã thử xóa." : ""),
+        );
+        return;
+      }
+
+      const approvedCount = approval.approvedRegionIds.length;
+      toast.success(options?.successMessage ?? (
+        approvedCount === 1
+          ? "Đã duyệt vùng và render lại trang."
+          : `Đã duyệt ${approvedCount} vùng nhận diện độ tin cậy thấp và render lại trang.`
+      ));
+      const warnings = result.warnings ?? [];
+      if (warnings.length > 0) {
+        toast.warning(warnings.join(" "));
+      }
+    } catch (exc) {
+      toast.error(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setApprovalAction(null);
+    }
+  }
+
+  async function handleApproveRegion(region: Region) {
+    if (!metadata) return;
+    if (
+      translationInvalidForTarget(region, targetLanguage) &&
+      !hasTranslation(region, targetLanguage)
+    ) {
+      toast.error("Nhập bản dịch trước khi duyệt vùng này.");
+      return;
+    }
+    const reasons = effectiveReviewReasons(region, targetLanguage);
+    let approvalMetadata = metadata;
+    const actionKey = `region:${String(region.id)}`;
+    if (reasons.includes("font_unavailable")) {
+      const text = String(region.translations?.[targetLanguage] ?? "").trim();
+      let continueToRender = false;
+      setApprovalAction(actionKey);
+      try {
+        const match = await matchFont({
+          text,
+          role: region.type === "ambient" ? "narration" : "dialogue",
+          current_font_id: region.render?.font_source === "settings"
+            ? ""
+            : String(region.render?.font_id ?? ""),
+        });
+        const recommended = match.fonts.find(
+          (font) => font.id === match.recommended_font_id,
+        );
+        if (!recommended) {
+          const missing = match.missing_glyphs.length > 0
+            ? ` Font hiện tại thiếu ${readableGlyphs(match.missing_glyphs)}.`
+            : "";
+          toast.error(
+            `Không tìm thấy font cục bộ nào render được toàn bộ câu này.${missing} ` +
+            "Hãy đổi ký tự trang trí hoặc cài thêm font có đủ glyph.",
+          );
+          return;
+        }
+
+        const fontIssue = match.missing_glyphs.length > 0
+          ? `Font hiện tại thiếu ${readableGlyphs(match.missing_glyphs)}.`
+          : "Cảnh báo font cần được kiểm tra lại.";
+        const otherReasons = reasons.filter((reason) => reason !== "font_unavailable");
+        const otherWarning = otherReasons.length > 0
+          ? ` Các cảnh báo khác cũng sẽ được duyệt: ${otherReasons.map(readableReason).join(" · ")}.`
+          : "";
+        const confirmed = window.confirm(
+          `${fontIssue} ` +
+          `Đổi riêng vùng này sang “${recommended.family} · ${recommended.style}” rồi render?` +
+          otherWarning,
+        );
+        if (!confirmed) return;
+
+        approvalMetadata = withRegionFontOverride(
+          metadata,
+          region.id,
+          recommended.id,
+          match.current_font_id,
+          match.missing_glyphs,
+        );
+        continueToRender = true;
+      } catch (exc) {
+        toast.error(
+          exc instanceof Error
+            ? `Không thể tìm font thay thế: ${exc.message}`
+            : `Không thể tìm font thay thế: ${String(exc)}`,
+        );
+        return;
+      } finally {
+        if (!continueToRender) {
+          setApprovalAction(null);
+        }
+      }
+    } else if (!isLowConfidenceOnlyReview(region, targetLanguage)) {
+      const reasonText = reasons.length > 0
+        ? reasons.map(readableReason).join(" · ")
+        : "Trạng thái review chưa có lý do";
+      const confirmed = window.confirm(
+        `Vùng này vẫn còn cảnh báo: ${reasonText}. ` +
+        "Duyệt sẽ xóa các nhãn review áp dụng cho ngôn ngữ hiện tại, lưu metadata và render lại trang. Tiếp tục?",
+      );
+      if (!confirmed) return;
+    }
+    await approveAndRender(
+      [region.id],
+      actionKey,
+      approvalMetadata,
+      reasons.length === 1 && reasons[0] === "font_unavailable"
+        ? {
+            retryWithoutApproval: true,
+            successMessage: "Đã đổi font riêng cho vùng và render lại trang.",
+          }
+        : undefined,
+    );
+  }
+
+  async function handleBatchApproveLowConfidence() {
+    const count = lowConfidenceReviewIds.length;
+    if (count === 0) return;
+    const confirmed = window.confirm(
+      `Duyệt ${count} vùng trên trang này? ` +
+      "Chỉ các vùng có duy nhất cảnh báo “Độ tin cậy nhận diện vùng thấp” được duyệt; mọi cảnh báo khác được giữ nguyên.",
+    );
+    if (!confirmed) return;
+    await approveAndRender(lowConfidenceReviewIds, "batch:low-confidence");
+  }
+
+  function handleViewMask(region: Region) {
+    if (!localArtifacts.mask_debug_path) {
+      toast.error("Trang này chưa có ảnh mask để xem. Hãy chạy lại pipeline trước.");
+      return;
+    }
+    setPreviewKey("mask");
+    setMaskFocusRegion(region.numeric_id ?? region.id);
+    requestAnimationFrame(() => {
+      previewPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  const previewOptions: PreviewOption[] = [
+    {
+      key: "final",
+      label: "Final",
+      path: localArtifacts.final_image_path ?? selectedPage.image_path ?? null,
+      category: "output",
+    },
+    {
+      key: "source",
+      label: "Nguồn",
+      path: localArtifacts.source_image_path ?? selectedPage.source_image_path ?? null,
+      category: "input",
+    },
+    {
+      key: "mask",
+      label: "Mask xóa",
+      path: localArtifacts.mask_debug_path,
+      category: "intermediate",
+    },
+    {
+      key: "clean",
+      label: "Sau xóa",
+      path: localArtifacts.clean_image_path,
+      category: "intermediate",
+    },
+  ];
+  const effectivePreviewKey = previewOptions.some(
+    (option) => option.key === previewKey && Boolean(option.path),
+  )
+    ? previewKey
+    : previewOptions.find((option) => Boolean(option.path))?.key ?? "final";
+  const busy = saving || regenerating || approvalAction !== null || !metadata || hasJsonErrors;
 
   return (
     <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)]">
-      <div className="flex min-h-0 flex-col border-b border-border lg:border-b-0 lg:border-r">
+      <div
+        ref={previewPanelRef}
+        className="flex min-h-0 flex-col border-b border-border lg:border-b-0 lg:border-r"
+      >
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
           <div>
             <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Bản dịch</h2>
@@ -380,21 +701,27 @@ function TranslateWorkbenchBody({
               Provider `{provider}` · Style `{style}` · Model `{modelName || "-"}`
             </p>
           </div>
-          <p className="max-w-xs text-right text-xs text-muted-foreground">
-            Lưu vào metadata rồi render lại để cập nhật ảnh final và export.
-          </p>
+          {effectivePreviewKey === "mask" ? (
+            <p className="max-w-sm text-right text-xs leading-5 text-amber-700 dark:text-amber-300">
+              {maskFocusRegion != null ? `Đang kiểm tra vùng #${maskFocusRegion}. ` : ""}
+              Màu trắng là pixel hệ thống đã thử xóa; so với “Nguồn” và “Sau xóa”
+              để thấy phần chữ còn sót hoặc nét vẽ bị ăn vào.
+            </p>
+          ) : (
+            <p className="max-w-xs text-right text-xs text-muted-foreground">
+              Lưu vào metadata rồi render lại để cập nhật ảnh final và export.
+            </p>
+          )}
         </div>
 
-        <div className="flex min-h-0 flex-1 items-center justify-center bg-muted/20 p-4">
-          {previewPath ? (
-            <img
-              src={imageUrl(previewPath)}
-              alt={`Trang ${selectedPage.page}`}
-              className="max-h-full w-full rounded border border-border bg-background object-contain"
-            />
-          ) : (
-            <WorkbenchMessage message="Không có ảnh final cho trang này." />
-          )}
+        <div className="min-h-0 flex-1 bg-muted/20">
+          <PreviewTabs
+            options={previewOptions}
+            value={effectivePreviewKey}
+            onValueChange={setPreviewKey}
+            imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
+            emptyMessage="Không có ảnh xem trước cho trang này."
+          />
         </div>
       </div>
 
@@ -454,6 +781,25 @@ function TranslateWorkbenchBody({
           </div>
         ) : null}
 
+        {lowConfidenceReviewIds.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5">
+            <p className="text-xs leading-5 text-amber-800 dark:text-amber-300">
+              Có {lowConfidenceReviewIds.length} vùng chỉ bị gắn “Độ tin cậy nhận diện vùng thấp”.
+              Các cảnh báo an toàn khác không nằm trong batch này.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void handleBatchApproveLowConfidence()}
+              disabled={busy}
+            >
+              {approvalAction === "batch:low-confidence"
+                ? `Đang duyệt ${lowConfidenceReviewIds.length} vùng…`
+                : "Duyệt tất cả & render"}
+            </Button>
+          </div>
+        ) : null}
+
         {loadingMetadata ? (
           <WorkbenchMessage message="Đang tải metadata trang." />
         ) : error ? (
@@ -471,6 +817,11 @@ function TranslateWorkbenchBody({
                   region={region}
                   targetLanguage={targetLanguage}
                   onChange={(text) => updateRegionTranslation(region.id, targetLanguage, text)}
+                  onViewMask={() => handleViewMask(region)}
+                  maskAvailable={Boolean(localArtifacts.mask_debug_path)}
+                  onApproveAndRender={() => void handleApproveRegion(region)}
+                  approvalDisabled={busy}
+                  approving={approvalAction === `region:${String(region.id)}`}
                 />
               ))}
             </div>
@@ -536,20 +887,64 @@ function RegionCard({
   region,
   targetLanguage,
   onChange,
+  onViewMask,
+  maskAvailable,
+  onApproveAndRender,
+  approvalDisabled,
+  approving,
 }: {
   region: Region;
   targetLanguage: string;
   onChange: (text: string) => void;
+  onViewMask: () => void;
+  maskAvailable: boolean;
+  onApproveAndRender: () => void;
+  approvalDisabled: boolean;
+  approving: boolean;
 }) {
   const text = String(region.translations?.[targetLanguage] ?? "");
   const label = region.numeric_id ?? region.id;
   const typeLabel = REGION_TYPE_LABELS[String(region.type ?? "")] ?? String(region.type ?? "Vùng chữ");
   const reviewReasons = effectiveReviewReasons(region, targetLanguage);
+  const reviewRequired = needsReview(region, targetLanguage);
+  const lowConfidenceOnly = isLowConfidenceOnlyReview(region, targetLanguage);
+  const requiresTranslationBeforeApproval =
+    translationInvalidForTarget(region, targetLanguage) &&
+    !hasTranslation(region, targetLanguage);
   const translationDiagnostics = region.translation_diagnostics?.[targetLanguage];
   const diagnosticErrors = Array.isArray(translationDiagnostics?.errors)
     ? translationDiagnostics.errors
     : [];
   const renderStatus = String(region.render?.status ?? "");
+  const forcedOverrideValue = region.render?.forced_review_override;
+  const forcedOverride =
+    forcedOverrideValue &&
+    typeof forcedOverrideValue === "object" &&
+    !Array.isArray(forcedOverrideValue)
+      ? forcedOverrideValue as Record<string, unknown>
+      : null;
+  const forcedReviewReasons = Array.isArray(forcedOverride?.reasons)
+    ? forcedOverride.reasons.filter(
+        (reason): reason is string => typeof reason === "string",
+      )
+    : [];
+  const forceRendered =
+    forcedOverride?.inpaint_committed === true &&
+    forcedOverride?.resolved === true &&
+    region.render?.inpaint_committed === true &&
+    renderStatus === "rendered";
+  const fontUnavailable = reviewReasons.includes("font_unavailable");
+  const hasMaskWarning = reviewReasons.some(
+    (reason) => reason === "mask_incomplete" || reason === "mask_invalid",
+  );
+  const missingGlyphs = Array.isArray(region.render?.missing_glyphs)
+    ? region.render.missing_glyphs.filter(
+        (glyph): glyph is string => typeof glyph === "string" && glyph.length > 0,
+      )
+    : [];
+  const fontFile = typeof region.render?.font_file === "string"
+    ? region.render.font_file
+    : null;
   const confidence =
     typeof region.confidence === "number"
       ? `${Math.round(region.confidence * 100)}%`
@@ -559,7 +954,7 @@ function RegionCard({
     <section
       className={cn(
         "rounded-lg border bg-background/70 p-4",
-        needsReview(region, targetLanguage) ? "border-amber-500/40" : "border-border",
+        reviewRequired ? "border-amber-500/40" : "border-border",
       )}
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -580,8 +975,13 @@ function RegionCard({
           ) : (
             <Badge variant="outline" className="font-mono text-[10px]">Chưa dịch</Badge>
           )}
-          {needsReview(region, targetLanguage) ? (
+          {reviewRequired ? (
             <Badge variant="destructive" className="font-mono text-[10px]">Cần review</Badge>
+          ) : null}
+          {forceRendered ? (
+            <Badge variant="secondary" className="font-mono text-[10px]">
+              Đã bỏ qua khi render
+            </Badge>
           ) : null}
         </div>
       </div>
@@ -612,6 +1012,25 @@ function RegionCard({
               {readableReason(renderStatus)}
             </p>
           ) : null}
+          {fontUnavailable && (fontFile || missingGlyphs.length > 0) ? (
+            <p>
+              <span className="font-medium text-foreground">Font:</span>{" "}
+              {fontFile ?? "font hiện tại"}
+              {missingGlyphs.length > 0
+                ? ` thiếu ${readableGlyphs(missingGlyphs)}`
+                : " không đủ glyph cho câu này"}
+            </p>
+          ) : null}
+          {forceRendered ? (
+            <p className="text-amber-700 dark:text-amber-300">
+              <span className="font-medium">Cưỡng chế:</span>{" "}
+              Đã render bằng mask dù còn cảnh báo
+              {forcedReviewReasons.length > 0
+                ? ` ${forcedReviewReasons.map(readableReason).join(" · ")}`
+                : ""}
+              . Cảnh báo được lưu trong lịch sử; vùng không còn chờ review.
+            </p>
+          ) : null}
         </div>
       ) : null}
 
@@ -631,11 +1050,56 @@ function RegionCard({
             aria-label={`Bản dịch cho vùng ${label}`}
             value={text}
             onChange={(event) => onChange(event.target.value)}
+            disabled={approvalDisabled}
             rows={Math.max(3, text.split("\n").length)}
             className="min-h-24 resize-y bg-background text-sm leading-6"
           />
         </div>
       </div>
+
+      {reviewRequired ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+          <p className="max-w-md text-[11px] leading-5 text-muted-foreground">
+            {requiresTranslationBeforeApproval
+              ? "Nhập bản dịch hợp lệ trước khi duyệt và render vùng này."
+              : fontUnavailable
+              ? "Hệ thống sẽ tìm font cục bộ có đủ glyph, đổi riêng vùng này rồi render lại."
+              : forceRendered
+              ? "Vùng đã được render bằng chế độ bỏ qua cảnh báo; mở mask để kiểm tra phần xóa trước khi duyệt hẳn."
+              : lowConfidenceOnly
+              ? "Bạn có thể duyệt trực tiếp nếu vùng nhận diện và nội dung OCR đã đúng."
+              : "Duyệt thủ công sẽ xóa các cảnh báo hiện tại; pipeline vẫn kiểm tra lại khi render."}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            {hasMaskWarning ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={onViewMask}
+                disabled={!maskAvailable}
+                title={maskAvailable ? "Xem mask xóa chữ của toàn trang" : "Chưa có ảnh mask"}
+              >
+                {maskAvailable ? "Xem mask" : "Chưa có ảnh mask"}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="sm"
+              variant={lowConfidenceOnly ? "default" : "outline"}
+              onClick={onApproveAndRender}
+              disabled={approvalDisabled || requiresTranslationBeforeApproval}
+              aria-label={`Duyệt và render vùng ${label}`}
+            >
+              {approving
+                ? "Đang duyệt & render…"
+                : fontUnavailable
+                ? "Đổi font & render"
+                : "Duyệt & render"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

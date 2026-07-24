@@ -148,6 +148,103 @@ def test_structured_validator_accepts_complete_spans_locked_name_number_and_nega
     assert validation.errors == ()
 
 
+def test_structured_validator_rejects_dropped_canonical_ornament():
+    region = _region(text="ねじるわよ☆")
+    translations = translate._parse_structured_region_response(
+        {
+            "translations": [
+                {
+                    "id": region.id,
+                    "full_translation": "Ta sẽ xoắn ngươi đấy",
+                    "segments": [
+                        {
+                            "text": "Ta sẽ xoắn ngươi đấy",
+                            "source_span_ids": [region.spans[0].id],
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+
+    validation = translate.validate_structured_translations(
+        [region],
+        translations,
+        ChapterContext(source_language="ja", target_language="vi"),
+        target_lang="vi",
+    )
+
+    assert not validation.valid
+    assert (
+        f"decorative_symbol_mismatch:{region.id}:☆:1:0"
+        in validation.errors
+    )
+
+
+def test_structured_parser_canonicalizes_variant_and_validator_accepts_it():
+    region = _region(text="ねじるわよ☆")
+    translations = translate._parse_structured_region_response(
+        {
+            "translations": [
+                {
+                    "id": region.id,
+                    "full_translation": "Ta sẽ xoắn ngươi đấy⭐️",
+                    "segments": [
+                        {
+                            "text": "Ta sẽ xoắn ngươi đấy⭐️",
+                            "source_span_ids": [region.spans[0].id],
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+
+    validation = translate.validate_structured_translations(
+        [region],
+        translations,
+        ChapterContext(source_language="ja", target_language="vi"),
+        target_lang="vi",
+    )
+
+    assert validation.valid
+    assert translations[0].full_translation.endswith("☆")
+    assert translations[0].segments[0].text.endswith("☆")
+
+
+def test_structured_validator_rejects_added_ornament():
+    region = _region(text="待って")
+    translations = translate._parse_structured_region_response(
+        {
+            "translations": [
+                {
+                    "id": region.id,
+                    "full_translation": "Khoan đã♡",
+                    "segments": [
+                        {
+                            "text": "Khoan đã♡",
+                            "source_span_ids": [region.spans[0].id],
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+
+    validation = translate.validate_structured_translations(
+        [region],
+        translations,
+        ChapterContext(source_language="ja", target_language="vi"),
+        target_lang="vi",
+    )
+
+    assert not validation.valid
+    assert (
+        f"decorative_symbol_mismatch:{region.id}:♡:0:1"
+        in validation.errors
+    )
+
+
 @pytest.mark.parametrize(
     ("target_lang", "translated"),
     [
@@ -372,6 +469,27 @@ def test_structured_prompt_is_text_only_and_limits_response_to_current_page():
     assert "次のページ" in prompt
     assert "never return an ID outside current_page_regions" in prompt
     assert translate.source_spans_for_region(current.regions[0])[0].id in prompt
+
+
+def test_structured_prompt_canonicalizes_ornaments_in_spans_and_context():
+    previous = _page("000", "前のページ♥️")
+    current = _page("001", "ねじるわよ★️")
+
+    prompt = translate._build_structured_region_user_message(
+        current,
+        "vi",
+        ChapterContext(source_language="ja", target_language="vi"),
+        previous_page=previous,
+    )
+    payload = _payload_from_prompt(prompt)
+    current_span = payload["current_page_regions"][0]["source_spans"][0]
+
+    assert current_span["text"] == "ねじるわよ☆"
+    assert payload["text_context_window"]["previous"]["regions"][0]["spans"][0][
+        "text"
+    ] == "前のページ♡"
+    assert "★" not in prompt
+    assert "♥" not in prompt
 
 
 def test_structured_translation_repairs_once_then_accepts_valid_response():
@@ -626,6 +744,67 @@ def test_destructive_processing_gate_never_bypasses_safety_review_reasons():
     region.review_reasons = ["layout_unfit"]
     assert not translate.automatic_processing_enabled_for_target(region, "vi")
     assert translate.render_processing_enabled_for_target(region, "vi")
+
+
+def test_committed_forced_override_waives_only_audited_visual_reasons():
+    region = _region()
+    region.processing_state = "review"
+    region.review_reasons = ["low_confidence"]
+
+    translate.record_forced_review_override(
+        region,
+        region.review_reasons,
+        inpaint_committed=False,
+    )
+    assert translate.effective_review_reasons_for_target(region, "vi") == {
+        "low_confidence"
+    }
+    assert not translate.render_processing_enabled_for_target(region, "vi")
+
+    translate.record_forced_review_override(
+        region,
+        region.review_reasons,
+        inpaint_committed=True,
+    )
+    assert translate.effective_review_reasons_for_target(region, "vi") == {
+        "low_confidence"
+    }
+    assert not translate.automatic_processing_enabled_for_target(region, "vi")
+    assert not translate.render_processing_enabled_for_target(region, "vi")
+    assert translate.forced_render_processing_enabled_for_target(region, "vi")
+
+    region.render["inpaint_committed"] = False
+    assert not translate.forced_render_processing_enabled_for_target(region, "vi")
+    region.render["inpaint_committed"] = True
+
+    region.add_review_reason("ambient_sfx_ambiguous")
+    assert translate.effective_review_reasons_for_target(region, "vi") == {
+        "ambient_sfx_ambiguous",
+        "low_confidence",
+    }
+    assert not translate.automatic_processing_enabled_for_target(region, "vi")
+    assert not translate.render_processing_enabled_for_target(region, "vi")
+    assert not translate.forced_render_processing_enabled_for_target(region, "vi")
+
+
+def test_forced_override_never_makes_sfx_or_empty_source_renderable():
+    region = _region()
+    region.processing_state = "review"
+    region.review_reasons = ["low_confidence"]
+    translate.record_forced_review_override(
+        region,
+        region.review_reasons,
+        inpaint_committed=True,
+    )
+
+    region.type = "sfx"
+    assert not translate.render_processing_enabled_for_target(region, "vi")
+    assert not translate.forced_render_processing_enabled_for_target(region, "vi")
+
+    region.type = "dialogue"
+    region.source_text = ""
+    assert not translate.render_processing_enabled_for_target(region, "vi")
+    assert not translate.forced_render_processing_enabled_for_target(region, "vi")
 
 
 def test_tolerant_parser_keeps_valid_peer_when_one_entry_is_malformed():

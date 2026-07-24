@@ -139,6 +139,7 @@ export function useTranslationJob() {
     source_lang: SourceLanguage;
     target_lang: TargetLanguage;
     reading_direction: ReadingDirection;
+    ignore_review_warnings: boolean;
   }) {
     startControllerRef.current?.abort();
     cancelRequestedRef.current = false;
@@ -160,10 +161,12 @@ export function useTranslationJob() {
     try {
       const response = await startTranslateJob(input, controller.signal);
       setJobId(response.job_id);
+      return true;
     } catch (exc) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       setError(exc instanceof Error ? exc.message : String(exc));
       setRunning(false);
+      return false;
     } finally {
       if (startControllerRef.current === controller) {
         startControllerRef.current = null;

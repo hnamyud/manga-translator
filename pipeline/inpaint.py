@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import io
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +24,10 @@ from pipeline.mask_codec import encode_mask
 from pipeline.models import Region
 from pipeline.ocr import BubbleBox
 from pipeline.state import get_iopaint_url
+from pipeline.translate import (
+    record_forced_review_override,
+    visual_review_override_candidate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +37,9 @@ _INITIAL_MASK_PAD = 4
 _RETRY_MASK_PAD = 6
 _MASK_CONTEXT = 2
 _BUBBLE_EDGE_GUARD = 3
+_RETRYABLE_RENDER_REVIEW_REASONS = frozenset(
+    {"font_unavailable", "layout_unfit"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +198,56 @@ def _region_selected_for_inpaint(
     )
 
 
+def _region_decoration_exclusion_boxes(
+    region: Region,
+) -> tuple[tuple[int, int, int, int], ...]:
+    """Return explicit OCR/classifier-owned art boxes that must be preserved."""
+
+    render = dict(region.render or {})
+    candidates = [
+        *(render.get("decoration_exclusion_boxes") or ()),
+        # Compatibility with early metadata written while the decoration
+        # contract was being introduced.
+        *(render.get("inpaint_exclusion_boxes") or ()),
+    ]
+    for item in render.get("preserved_decorations") or ():
+        if not isinstance(item, dict) or item.get("excluded_from_inpaint") is False:
+            continue
+        candidates.append(item.get("bbox"))
+    boxes: list[tuple[int, int, int, int]] = []
+    for value in candidates:
+        if not isinstance(value, (list, tuple)) or len(value) != 4:
+            continue
+        try:
+            x1, y1, x2, y2 = (int(component) for component in value)
+        except (TypeError, ValueError):
+            continue
+        if x1 >= x2 or y1 >= y2:
+            continue
+        box = (x1, y1, x2, y2)
+        if box not in boxes:
+            boxes.append(box)
+    return tuple(boxes)
+
+
+def _decoration_exclusion_mask(
+    shape: tuple[int, int],
+    regions: list[Region],
+) -> np.ndarray:
+    height, width = shape
+    exclusion = np.zeros((height, width), dtype=np.uint8)
+    for region in regions:
+        for x1, y1, x2, y2 in _region_decoration_exclusion_boxes(region):
+            # Preserve a one-pixel anti-alias envelope around the exact
+            # classifier bbox.  Metadata remains exact; only the destructive
+            # mask receives this bounded guard.
+            xa, ya = max(0, x1 - 1), max(0, y1 - 1)
+            xb, yb = min(width, x2 + 1), min(height, y2 + 1)
+            if xa < xb and ya < yb:
+                exclusion[ya:yb, xa:xb] = 255
+    return exclusion
+
+
 def make_region_mask(img_shape: tuple[int, int, int] | np.ndarray,
                      regions: list[Region],
                      pad: int = 4,
@@ -199,7 +257,9 @@ def make_region_mask(img_shape: tuple[int, int, int] | np.ndarray,
     image = img_shape if isinstance(img_shape, np.ndarray) else None
     h, w = img_shape.shape[:2] if image is not None else img_shape[:2]
     mask = np.zeros((h, w), dtype=np.uint8)
+    decoration_exclusion = _decoration_exclusion_mask((h, w), regions)
     for region in regions:
+        region_mask = np.zeros_like(mask)
         owned_ink_pixels = 0
         ambiguous_excluded_pixels = 0
         if include_inactive:
@@ -238,7 +298,7 @@ def make_region_mask(img_shape: tuple[int, int, int] | np.ndarray,
                               (min(xb + pad, w), min(yb + pad, h)), 255, thickness=-1)
                 if region_clip is not None:
                     box_mask = cv2.bitwise_and(box_mask, region_clip)
-                mask = np.maximum(mask, box_mask)
+                region_mask = np.maximum(region_mask, box_mask)
                 continue
 
             # Read context around the detector box before dilation.  Besides
@@ -276,13 +336,48 @@ def make_region_mask(img_shape: tuple[int, int, int] | np.ndarray,
                 glyph_mask = cv2.dilate(glyph_mask, kernel, iterations=1)
             if region_clip is not None:
                 glyph_mask = cv2.bitwise_and(glyph_mask, region_clip[crop_y1:crop_y2, crop_x1:crop_x2])
-            mask[crop_y1:crop_y2, crop_x1:crop_x2] = np.maximum(
-                mask[crop_y1:crop_y2, crop_x1:crop_x2], glyph_mask
+            region_mask[crop_y1:crop_y2, crop_x1:crop_x2] = np.maximum(
+                region_mask[crop_y1:crop_y2, crop_x1:crop_x2], glyph_mask
             )
+        if image is not None:
+            region_mask, recovered_flat_banner = _expand_flat_ambient_banner_mask(
+                image,
+                region_mask,
+                region,
+                pad=pad,
+            )
+            if recovered_flat_banner:
+                # Long/thin strokes excluded by the generic structural-line
+                # heuristic are no longer ambiguous once every substantial
+                # foreground component was recovered under the stricter flat
+                # banner contract below.
+                ambiguous_excluded_pixels = 0
+        # Apply explicit art exclusions after every glyph dilation and banner
+        # recovery step.  A nearby text mask must never grow back over a
+        # classifier-confirmed decoration.
+        region_exclusion = _decoration_exclusion_mask((h, w), [region])
+        if np.any(region_exclusion):
+            region_mask[region_exclusion > 0] = 0
+            if image is not None and ambiguous_excluded_pixels:
+                gray_page = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+                explicit_dark_ink = int(
+                    np.count_nonzero(
+                        (gray_page < 180) & (region_exclusion > 0)
+                    )
+                )
+                ambiguous_excluded_pixels = max(
+                    0,
+                    ambiguous_excluded_pixels - explicit_dark_ink,
+                )
+        mask = np.maximum(mask, region_mask)
         if diagnostics is not None:
             diagnostics[region.id] = (
                 ambiguous_excluded_pixels / max(owned_ink_pixels, 1)
             )
+    # A second Region can overlap the owning Region.  Subtract the union only
+    # after all Region masks have been merged so overlap cannot reintroduce a
+    # destructive pixel inside an explicit decoration exclusion.
+    mask[decoration_exclusion > 0] = 0
     return mask
 
 
@@ -512,6 +607,136 @@ def _region_clip_mask(
     return eroded
 
 
+def _expand_flat_ambient_banner_mask(
+    image: np.ndarray,
+    initial_mask: np.ndarray,
+    region: Region,
+    *,
+    pad: int,
+) -> tuple[np.ndarray, bool]:
+    """Recover bright/dark glyph strokes on a verified flat title banner.
+
+    The general glyph selector deliberately rejects long, thin components
+    near an OCR-box edge because they are often panel rules.  Japanese title
+    glyphs on a flat banner can contain the same geometry, leaving isolated
+    white strokes behind after an otherwise successful fill.
+
+    Recovery is intentionally narrow: the region must be a verified
+    horizontal ambient banner with a strongly dominant local colour.  Only
+    high-contrast components connected to the already accepted glyph mask are
+    added, and components touching the protected search boundary are skipped.
+    This keeps unrelated decorations and panel/bubble outlines out of the
+    destructive mask.
+    """
+
+    if (
+        region.type != "ambient"
+        or not region.geometry_verified
+        or not region.text_boxes
+        or not np.any(initial_mask)
+    ):
+        return initial_mask, False
+
+    x1, y1, x2, y2 = (int(value) for value in region.bbox)
+    region_width = max(1, x2 - x1)
+    region_height = max(1, y2 - y1)
+    if region_width / region_height < 2.0:
+        return initial_mask, False
+
+    h, w = initial_mask.shape[:2]
+    clip = _region_clip_mask(region, w, h, inset=2)
+    if clip is None or not np.any(clip):
+        return initial_mask, False
+
+    text_envelope = np.zeros_like(initial_mask)
+    for box in region.text_boxes:
+        box_x1, box_y1, box_x2, box_y2 = (int(value) for value in box)
+        xa = max(0, min(box_x1, w))
+        ya = max(0, min(box_y1, h))
+        xb = max(0, min(box_x2 + 1, w))
+        yb = max(0, min(box_y2 + 1, h))
+        if xa < xb and ya < yb:
+            text_envelope[ya:yb, xa:xb] = 255
+    search_area = cv2.bitwise_and(text_envelope, clip)
+    existing = cv2.bitwise_and(initial_mask, search_area)
+    sample_values = image[search_area > 0]
+    if not np.any(existing) or len(sample_values) < 64:
+        return initial_mask, False
+
+    sample_values_float = sample_values.astype(np.float32)
+    background = np.median(sample_values_float, axis=0)
+    sample_distance = np.max(
+        np.abs(sample_values_float - background),
+        axis=1,
+    )
+    # A title may occupy about one sixth of its detector rectangle.  Requiring
+    # 80% near-identical background accepts that layout while rejecting manga
+    # artwork and textured signage.
+    if float(np.mean(sample_distance <= 12.0)) < 0.80:
+        return initial_mask, False
+
+    page_distance = np.max(
+        np.abs(image.astype(np.float32) - background),
+        axis=2,
+    )
+    foreground = np.where(
+        (page_distance >= 64.0) & (search_area > 0),
+        255,
+        0,
+    ).astype(np.uint8)
+    component_count, labels, stats, _centroids = cv2.connectedComponentsWithStats(
+        foreground,
+        connectivity=8,
+    )
+    if component_count <= 1:
+        return initial_mask, False
+
+    inner_search = cv2.erode(
+        search_area,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)),
+        iterations=1,
+    )
+    search_boundary = (search_area > 0) & (inner_search == 0)
+    recovered = np.zeros_like(initial_mask)
+    has_unresolved_foreground = False
+    for label in range(1, component_count):
+        component_area = int(stats[label, cv2.CC_STAT_AREA])
+        if component_area < 2:
+            continue
+        component = labels == label
+        accepted_pixels = int(np.count_nonzero(component & (existing > 0)))
+        if bool(np.any(component & search_boundary)):
+            continue
+        if accepted_pixels == 0:
+            has_unresolved_foreground = True
+            continue
+        # Fail closed if a tiny glyph seed opens into a much larger connected
+        # object.  Real anti-aliased strokes on the banner remain well below
+        # this bounded growth ratio.
+        if component_area > max(accepted_pixels * 3, accepted_pixels + 64):
+            has_unresolved_foreground = True
+            continue
+        recovered[component] = 255
+
+    if not np.any(recovered):
+        return initial_mask, False
+    if pad > 0:
+        kernel_size = pad * 2 + 1
+        recovered = cv2.dilate(
+            recovered,
+            cv2.getStructuringElement(
+                cv2.MORPH_ELLIPSE,
+                (kernel_size, kernel_size),
+            ),
+            iterations=1,
+        )
+    recovered = cv2.bitwise_and(recovered, search_area)
+    return (
+        np.maximum(initial_mask, recovered),
+        not has_unresolved_foreground,
+    )
+
+
 def _normalized_bubble_edge_guard(page_shape: tuple[int, int]) -> int:
     """Page-normalized contour guard from the schema-v2 safety contract."""
 
@@ -617,19 +842,25 @@ def _fill_flat_dialogue_regions(
     regions: list[Region],
     region_footprints: dict[str, _MaskFootprint] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Fill source glyphs directly when their bubble background is flat.
+    """Fill source glyphs directly when their local background is flat.
 
-    A white speech bubble does not benefit from generative inpainting.  Filling
-    it from a narrow surrounding ring is deterministic and, importantly,
-    cannot rewrite the bubble outside the precise glyph mask.
+    White speech bubbles and flat title banners do not benefit from generative
+    inpainting. Filling from a narrow surrounding ring is deterministic and
+    cannot rewrite pixels outside the precise glyph mask.
     """
     out = image.copy()
     remaining = mask.copy()
     h, w = mask.shape[:2]
     ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
     for region in regions:
+        region_width = max(1, int(region.bbox[2]) - int(region.bbox[0]))
+        region_height = max(1, int(region.bbox[3]) - int(region.bbox[1]))
+        is_flat_banner_candidate = (
+            region.type == "ambient"
+            and region_width / region_height >= 2.0
+        )
         if (
-            region.type != "dialogue"
+            not (region.type == "dialogue" or is_flat_banner_candidate)
             or (
                 region.geometry_mask is None
                 and len(region.polygon) < 3
@@ -656,11 +887,24 @@ def _fill_flat_dialogue_regions(
         samples = image[ring > 0]
         if len(samples) < 20:
             continue
-        # Textured/illustrated areas should stay on the IOPaint/Telea path.
-        if float(np.mean(np.std(samples.astype(np.float32), axis=0))) > 10.0:
+        sample_values = samples.astype(np.float32)
+        fill = np.median(sample_values, axis=0)
+        distance_from_fill = np.max(
+            np.abs(sample_values - fill),
+            axis=1,
+        )
+        dominant_background_ratio = float(
+            np.mean(distance_from_fill <= 12.0)
+        )
+        # Anti-aliased glyph edges can make standard deviation look high even
+        # on a flat banner. Require a strongly dominant local color instead;
+        # textured/illustrated areas still stay on IOPaint/Telea.
+        if (
+            float(np.mean(np.std(sample_values, axis=0))) > 10.0
+            and dominant_background_ratio < 0.85
+        ):
             continue
-        fill = np.median(samples, axis=0).astype(np.uint8)
-        out[local_mask > 0] = fill
+        out[local_mask > 0] = fill.astype(np.uint8)
         remaining[local_mask > 0] = 0
     return out, remaining
 
@@ -697,6 +941,20 @@ def _record_inpaint_diagnostics(
             "inpaint_reject_reason": reject_reason,
         }
     )
+    if not committed:
+        forced_override = diagnostics.get("forced_review_override")
+        if isinstance(forced_override, dict):
+            forced_override = dict(forced_override)
+            forced_override.update(
+                {
+                    "inpaint_committed": False,
+                    "resolved": False,
+                    "superseded": True,
+                }
+            )
+            diagnostics["forced_review_override"] = forced_override
+        diagnostics["status"] = "preserved"
+        diagnostics["reject_reason"] = reject_reason or "mask_incomplete"
     region.render = diagnostics
 
 
@@ -844,6 +1102,14 @@ def _scale_regions(
                 return None
             return tuple(int(value * scale) for value in bbox)
 
+        def scale_render_bbox(value):
+            if not isinstance(value, (list, tuple)) or len(value) != 4:
+                return copy.deepcopy(value)
+            try:
+                return [int(component * scale) for component in value]
+            except (TypeError, ValueError):
+                return copy.deepcopy(value)
+
         scaled_region = copy.deepcopy(region)
         scaled_region.bbox = scale_bbox(region.bbox)
         scaled_region.polygon = tuple(
@@ -880,6 +1146,31 @@ def _scale_regions(
                 scaled_region.render_mask = encode_mask(scaled_render)
         scaled_region.text_boxes = scaled_boxes
         scaled_region.bubble_bbox = scale_bbox(region.bubble_bbox)
+        scaled_render = dict(scaled_region.render or {})
+        for key in (
+            "decoration_exclusion_boxes",
+            "inpaint_exclusion_boxes",
+            "obstacle_boxes",
+        ):
+            values = scaled_render.get(key)
+            if isinstance(values, (list, tuple)):
+                scaled_render[key] = [
+                    scale_render_bbox(value)
+                    for value in values
+                ]
+        decorations = scaled_render.get("preserved_decorations")
+        if isinstance(decorations, (list, tuple)):
+            scaled_decorations = []
+            for value in decorations:
+                if not isinstance(value, dict):
+                    scaled_decorations.append(copy.deepcopy(value))
+                    continue
+                item = copy.deepcopy(value)
+                if "bbox" in item:
+                    item["bbox"] = scale_render_bbox(item["bbox"])
+                scaled_decorations.append(item)
+            scaled_render["preserved_decorations"] = scaled_decorations
+        scaled_region.render = scaled_render
         scaled.append(scaled_region)
     return scaled
 
@@ -889,6 +1180,8 @@ def remove_text_regions(
     regions: list[Region],
     *,
     include_inactive: bool = False,
+    ignore_review_warnings: bool = False,
+    force_region_ids: Collection[str] | None = None,
 ) -> InpaintResult:
     """Remove source glyphs with per-overlap-group transactional semantics.
 
@@ -899,6 +1192,11 @@ def remove_text_regions(
     ``include_inactive`` may only be used with a Region list already filtered
     by the target-aware destructive safety gate.  It bypasses stale/global
     processing state, but still rejects SFX, missing text boxes and empty text.
+
+    ``ignore_review_warnings`` is an explicit unsafe override.  A rejected
+    inpaint group is committed only when it produced a non-empty attempted
+    mask.  Empty masks remain blocked because there are no known pixels to
+    erase safely.
     """
     image_path = Path(image_path)
     img_bgr = cv2.imread(str(image_path))
@@ -907,7 +1205,39 @@ def remove_text_regions(
 
     # Work on independent geometry/state while propagating only final review
     # decisions to the caller's Region objects.
-    safe_regions = copy.deepcopy(regions)
+    scoped_force_ids = (
+        None
+        if force_region_ids is None
+        else {str(region_id) for region_id in force_region_ids}
+    )
+    selected_regions = (
+        [
+            region
+            for region in regions
+            if (
+                region.automatic_processing_enabled
+                and not region.review_reasons
+            )
+            or (
+                region.type != "sfx"
+                and bool(region.text_boxes)
+                and bool((region.source_text or "").strip())
+                and bool(region.review_reasons)
+                and set(region.review_reasons)
+                <= _RETRYABLE_RENDER_REVIEW_REASONS
+            )
+            or (
+                visual_review_override_candidate(region)
+                and (
+                    scoped_force_ids is None
+                    or str(region.id) in scoped_force_ids
+                )
+            )
+        ]
+        if ignore_review_warnings
+        else regions
+    )
+    safe_regions = copy.deepcopy(selected_regions)
     for region in safe_regions:
         region.text_boxes = tuple(region.text_boxes or ())
 
@@ -954,7 +1284,7 @@ def remove_text_regions(
         )
     ]
     regions_by_id = {region.id: region for region in eligible_regions}
-    original_regions_by_id = {region.id: region for region in regions}
+    original_regions_by_id = {region.id: region for region in selected_regions}
 
     attempted_work = np.zeros(work_img.shape[:2], dtype=np.uint8)
     footprints: dict[str, _MaskFootprint] = {}
@@ -1065,10 +1395,22 @@ def remove_text_regions(
         if group & failed_region_ids:
             rejected_region_ids.update(group)
 
+    force_committed_region_ids = set()
+    if ignore_review_warnings:
+        force_committed_region_ids = rejected_region_ids - empty_mask_region_ids
+        if scoped_force_ids is not None:
+            force_committed_region_ids = {
+                region_id
+                for region_id in force_committed_region_ids
+                if str(region_id) in scoped_force_ids
+            }
+    effective_rejected_region_ids = (
+        rejected_region_ids - force_committed_region_ids
+    )
     rejected_work = np.zeros_like(attempted_work)
     for region_id in rejected_region_ids:
         footprint = footprints.get(region_id)
-        if footprint is not None:
+        if footprint is not None and region_id in effective_rejected_region_ids:
             _add_footprint_to_mask(rejected_work, footprint)
         original_region = original_regions_by_id.get(region_id)
         if original_region is not None:
@@ -1097,13 +1439,21 @@ def remove_text_regions(
                 reject_reason = "residual_glyph"
             else:
                 reject_reason = "overlap_group_rollback"
+        forced_commit = region.id in force_committed_region_ids
         _record_inpaint_diagnostics(
             original_region,
             residual_ratio=residual_ratio,
             ambiguity_score=ambiguity_score,
-            committed=region.id not in rejected_region_ids,
+            committed=region.id not in effective_rejected_region_ids,
             reject_reason=reject_reason,
         )
+        if forced_commit:
+            record_forced_review_override(
+                original_region,
+                ("mask_incomplete",),
+                inpaint_committed=True,
+                validation_reason=reject_reason,
+            )
 
     committed_work = attempted_work.copy()
     committed_work[rejected_work > 0] = 0
@@ -1128,10 +1478,14 @@ def remove_text_regions(
 
     ordered_attempted_ids = [region.id for region in safe_regions if region.id in footprints]
     succeeded_region_ids = tuple(
-        region_id for region_id in ordered_attempted_ids if region_id not in rejected_region_ids
+        region_id
+        for region_id in ordered_attempted_ids
+        if region_id not in effective_rejected_region_ids
     )
     rejected_ordered = tuple(
-        region.id for region in safe_regions if region.id in rejected_region_ids
+        region.id
+        for region in safe_regions
+        if region.id in effective_rejected_region_ids
     )
     for region_id in empty_mask_region_ids:
         residual_ratios[region_id] = 1.0

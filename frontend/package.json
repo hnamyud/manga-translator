@@ -14,6 +14,8 @@
     "test:diagnostics": "node scripts/check-translation-diagnostics-integration.mjs",
     "test:target-language": "node scripts/check-target-language-integration.mjs",
     "test:bubble-edits": "node scripts/check-bubble-edits-integration.mjs",
+    "test:review-approval": "node scripts/check-review-approval-integration.mjs",
+    "test:review-override": "node scripts/check-review-override-integration.mjs",
     "test:page-attention": "node scripts/check-page-attention-integration.mjs",
     "test:focus-mode": "node scripts/check-focus-mode-integration.mjs",
     "test:command-palette": "node scripts/check-command-palette-integration.mjs"

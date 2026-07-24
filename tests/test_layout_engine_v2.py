@@ -56,9 +56,12 @@ def test_v2_exact_raster_is_contained_and_persists_diagnostics(monkeypatch):
     assert np.count_nonzero(changed) > 0
     assert np.count_nonzero(changed & (mask == 0)) == 0
     assert region.render["status"] == "rendered"
+    assert region.render["font_source"] == "settings"
     assert region.render["outside_pixels"] == 0
     assert region.render["obstacle_collision_pixels"] == 0
     assert region.render["planner_ms"] >= 0
+    assert region.render["fallback_fonts"] == []
+    assert region.render["fallback_glyph_map"] == {}
     assert region.render["blocks"]
 
 
@@ -107,3 +110,65 @@ def test_missing_explicit_font_fails_closed(monkeypatch):
     assert np.array_equal(result, image)
     assert region.processing_state == "review"
     assert "font_unavailable" in region.review_reasons
+
+
+def test_resolved_settings_font_does_not_become_a_stale_region_override():
+    profiles = discover_fonts()
+    old_profile = profiles[0]
+    new_profile = next(profile for profile in profiles if profile.id != old_profile.id)
+    mask = np.zeros((400, 400), np.uint8)
+    region = _ellipse_region(mask)
+    region.render.update({
+        "font_id": old_profile.id,
+        "font_source": "settings",
+    })
+
+    resolved, configured_id = render._resolve_region_profile(
+        region,
+        {"dialogue_font_id": new_profile.id},
+    )
+
+    assert resolved is not None
+    assert resolved.id == new_profile.id
+    assert configured_id == new_profile.id
+
+
+def test_explicit_region_font_override_still_wins_over_settings():
+    profiles = discover_fonts()
+    override = profiles[0]
+    settings_profile = next(profile for profile in profiles if profile.id != override.id)
+    mask = np.zeros((400, 400), np.uint8)
+    region = _ellipse_region(mask)
+    region.render.update({
+        "font_id": override.id,
+        "font_source": "override",
+    })
+
+    resolved, configured_id = render._resolve_region_profile(
+        region,
+        {"dialogue_font_id": settings_profile.id},
+    )
+
+    assert resolved is not None
+    assert resolved.id == override.id
+    assert configured_id == override.id
+
+
+def test_missing_primary_glyph_uses_discovered_symbol_fallback(monkeypatch):
+    profile = next(font for font in discover_fonts() if font.origin == "bundled")
+    monkeypatch.setattr(render._config, "load", lambda: _settings(profile.id))
+    image = np.full((400, 400, 3), 255, np.uint8)
+    mask = np.zeros((400, 400), np.uint8)
+    mask[80:300, 55:345] = 255
+    region = _ellipse_region(mask)
+    region.translations["vi"] = "Xin chào☆"
+
+    result = render.render_regions(image, [region])
+
+    assert not np.array_equal(result, image)
+    assert region.render["status"] == "rendered"
+    assert region.render["font_id"] == profile.id
+    assert region.render["missing_glyphs"] == []
+    assert region.render["fallback_glyph_map"]["☆"] != profile.id
+    assert region.render["fallback_fonts"][0]["glyphs"] == ["☆"]
+    assert "font_unavailable" not in region.review_reasons

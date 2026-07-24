@@ -163,11 +163,12 @@ debug overlays.
 
 The release bundles only allow-listed fonts whose binary hash and license are
 declared in `assets/fonts/manifest.json`. Noto Sans Condensed SemiBold is the
-licensed fallback. Local fonts (`.ttf` or `.otf`) can be copied into the
-`fonts` directory under app-data; in development, unmanifested files in
-`assets/fonts` are treated as local-only. They are listed in Settings after a
-backend restart. A local `Yuki-Burobu.ttf` is preferred on first setup, but no
-Yuki font is included in a release until redistribution rights are verified.
+licensed text fallback and Noto Sans Symbols 2 supplies missing symbol glyphs.
+Local fonts (`.ttf` or `.otf`) can be copied into the `fonts` directory under
+app-data; in development, unmanifested files in `assets/fonts` are treated as
+local-only. They are listed in Settings after a backend restart. A local
+`Yuki-Burobu.ttf` is preferred on first setup, but no Yuki font is included in
+a release until redistribution rights are verified.
 
 ## Notes
 

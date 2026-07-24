@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 
 from pipeline.models import Region
+from pipeline.inpaint import InpaintResult
 from pipeline.phase_a import run_phase_a_for_image
 
 
@@ -238,3 +239,95 @@ def test_run_phase_a_for_image_passes_source_lang_to_detector(tmp_path: Path, mo
     run_phase_a_for_image(src, tmp_path / "output" / "chapter", page_index=1, source_lang="en")
 
     assert seen["source_lang"] == "en"
+
+
+def test_phase_a_ignore_review_warnings_only_inpaints_visual_allowlist(
+    tmp_path: Path,
+    monkeypatch,
+):
+    src = tmp_path / "chapter" / "001.png"
+    src.parent.mkdir()
+    cv2.imwrite(str(src), np.full((100, 80, 3), 255, dtype=np.uint8))
+    low_confidence = Region(
+        id="p001_t001",
+        numeric_id=1,
+        type="ambient",
+        bbox=(10, 10, 40, 40),
+        text_boxes=((15, 15, 35, 35),),
+        source_text="待って",
+        processing_state="review",
+        review_reasons=["low_confidence"],
+    )
+    semantic_block = Region(
+        id="p001_t002",
+        numeric_id=2,
+        type="ambient",
+        bbox=(40, 10, 70, 40),
+        text_boxes=((45, 15, 65, 35),),
+        source_text="ドン",
+        processing_state="review",
+        review_reasons=["ambient_sfx_ambiguous"],
+    )
+    seen = {}
+
+    monkeypatch.setattr(
+        "pipeline.phase_a.detect_regions",
+        lambda path, page_id, source_lang="ja": [
+            low_confidence,
+            semantic_block,
+        ],
+    )
+    monkeypatch.setattr(
+        "pipeline.phase_a.recognize_regions",
+        lambda path, regions, source_lang="ja": regions,
+    )
+
+    def fake_remove(
+        path,
+        regions,
+        *,
+        include_inactive=False,
+        ignore_review_warnings=False,
+    ):
+        image = cv2.imread(str(path))
+        mask = np.zeros(image.shape[:2], dtype=np.uint8)
+        mask[15:35, 15:35] = 255
+        seen["ids"] = [region.id for region in regions]
+        seen["include_inactive"] = include_inactive
+        seen["ignore_review_warnings"] = ignore_review_warnings
+        return InpaintResult(
+            image=image,
+            attempted_mask=mask,
+            committed_mask=mask.copy(),
+            succeeded_region_ids=(low_confidence.id,),
+            rejected_region_ids=(),
+            residual_ratios={low_confidence.id: 0.0},
+        )
+
+    monkeypatch.setattr("pipeline.phase_a.remove_text_regions", fake_remove)
+
+    metadata = run_phase_a_for_image(
+        src,
+        tmp_path / "output" / "chapter",
+        page_index=1,
+        ignore_review_warnings=True,
+    )[0]
+
+    assert seen == {
+        "ids": [low_confidence.id],
+        "include_inactive": True,
+        "ignore_review_warnings": True,
+    }
+    by_id = {region.id: region for region in metadata.regions}
+    override = by_id[low_confidence.id].render["forced_review_override"]
+    assert override == {
+        "enabled": True,
+        "reasons": ["low_confidence"],
+        "inpaint_committed": True,
+        "resolved": False,
+    }
+    assert by_id[low_confidence.id].render["inpaint_committed"] is True
+    assert by_id[semantic_block.id].review_reasons == [
+        "ambient_sfx_ambiguous"
+    ]
+    assert "forced_review_override" not in by_id[semantic_block.id].render

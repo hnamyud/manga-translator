@@ -40,10 +40,11 @@ output/
 /frontend/example-ui/
 
 # Local design fonts are user-provided and may not be redistributable. Only
-# the explicitly licensed fallback and its manifest/license are tracked.
+# explicitly licensed manifest fonts and their shared license are tracked.
 /assets/fonts/*
 !/assets/fonts/manifest.json
 !/assets/fonts/NotoSansCondensed-SemiBold.ttf
+!/assets/fonts/NotoSansSymbols2-Regular.ttf
 !/assets/fonts/OFL-NotoSans.txt
 
 # `tests/`, `spec/`, and `benchmarks/` are source-controlled verification

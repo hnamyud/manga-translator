@@ -100,6 +100,13 @@ export type FontRegistry = {
   user_font_directory: string;
 };
 
+export type FontMatch = {
+  current_font_id: string | null;
+  missing_glyphs: string[];
+  fonts: FontProfile[];
+  recommended_font_id: string | null;
+};
+
 export type ChapterTerm = {
   source: string;
   target: string;
@@ -333,6 +340,7 @@ export async function startTranslateJob(input: {
   source_lang?: SourceLanguage;
   target_lang?: TargetLanguage;
   reading_direction?: ReadingDirection;
+  ignore_review_warnings?: boolean;
 }, signal?: AbortSignal): Promise<{ job_id: string }> {
   return requestJson<{ job_id: string }>("/api/jobs/translate", {
     method: "POST",
@@ -404,6 +412,7 @@ export async function regeneratePage(input: {
   style: Style;
   provider: Provider;
   translate_missing: boolean;
+  review_override_region_ids?: string[];
 }): Promise<RegeneratePageResult> {
   return requestJson<RegeneratePageResult>("/api/pages/regenerate", {
     method: "POST",
@@ -413,6 +422,17 @@ export async function regeneratePage(input: {
 
 export async function getFonts(): Promise<FontRegistry> {
   return requestJson<FontRegistry>("/api/fonts");
+}
+
+export async function matchFont(input: {
+  text: string;
+  role: "dialogue" | "narration";
+  current_font_id?: string;
+}): Promise<FontMatch> {
+  return requestJson<FontMatch>("/api/fonts/match", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }
 
 export function fontPreviewUrl(fontId: string): string {

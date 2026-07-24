@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import inspect
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,8 +18,11 @@ from pipeline.translate import (
     apply_structured_outcome,
     compact_rewrite_regions,
     effective_review_reasons_for_target,
+    forced_render_processing_enabled_for_target,
+    forced_review_reasons_for_target,
     normalize_semantic_text,
     render_processing_enabled_for_target,
+    resolve_forced_review_override,
     translate_regions,
     translate_regions_structured,
     translation_candidate_regions,
@@ -132,36 +136,117 @@ def _restore_preserved_pixels(
     return restored
 
 
-def _render_with_obstacles(image, regions, target_lang: str, all_regions):
-    """Keep test/plugin render adapters with the historical 3-arg API working."""
+def _render_with_obstacles(
+    image,
+    regions,
+    target_lang: str,
+    all_regions,
+    *,
+    ignore_review_warnings: bool = False,
+):
+    """Render with a scoped, non-persistent waiver for committed visual warnings."""
+
+    snapshots: dict[int, tuple[str, list[str], set[str]]] = {}
+    if ignore_review_warnings:
+        for region in regions:
+            audited = forced_review_reasons_for_target(region, target_lang)
+            if not audited or not forced_render_processing_enabled_for_target(
+                region, target_lang
+            ):
+                continue
+            original_reasons = list(region.review_reasons or ())
+            transient_reasons = [
+                reason for reason in original_reasons if reason not in audited
+            ]
+            snapshots[id(region)] = (
+                region.processing_state,
+                original_reasons,
+                audited,
+            )
+            region.review_reasons = transient_reasons
+            region.processing_state = (
+                "review" if transient_reasons else "ready"
+            )
+
     try:
         supports_obstacles = "obstacle_regions" in inspect.signature(render_regions).parameters
     except (TypeError, ValueError):
         supports_obstacles = False
-    if supports_obstacles:
-        return render_regions(
-            image,
-            regions,
-            target_lang,
-            obstacle_regions=all_regions,
-        )
-    return render_regions(image, regions, target_lang)
+    try:
+        if supports_obstacles:
+            return render_regions(
+                image,
+                regions,
+                target_lang,
+                obstacle_regions=all_regions,
+            )
+        return render_regions(image, regions, target_lang)
+    finally:
+        for region in regions:
+            snapshot = snapshots.get(id(region))
+            if snapshot is None:
+                continue
+            original_state, original_reasons, audited = snapshot
+            current_reasons = list(region.review_reasons or ())
+            region.review_reasons = list(
+                dict.fromkeys(
+                    (
+                        *current_reasons,
+                        *(
+                            reason
+                            for reason in original_reasons
+                            if reason in audited
+                        ),
+                    )
+                )
+            )
+            region.processing_state = (
+                "review" if region.review_reasons else original_state
+            )
 
 
-def _target_review_count(metadata: PageMetadata, target_lang: str) -> int:
-    return sum(
-        bool(effective_review_reasons_for_target(region, target_lang))
-        or (region.processing_state == "review" and not region.review_reasons)
-        for region in metadata.regions
+def _forced_override_was_rendered(region: Region, target_lang: str) -> bool:
+    return (
+        str((region.render or {}).get("status") or "") == "rendered"
+        and bool((region.translations.get(target_lang) or "").strip())
+        and bool(forced_review_reasons_for_target(region, target_lang))
+        and forced_render_processing_enabled_for_target(region, target_lang)
     )
+
+
+def _target_review_count(
+    metadata: PageMetadata,
+    target_lang: str,
+    *,
+    ignore_review_warnings: bool = False,
+) -> int:
+    count = 0
+    for region in metadata.regions:
+        reasons = effective_review_reasons_for_target(region, target_lang)
+        if (
+            ignore_review_warnings
+            and _forced_override_was_rendered(region, target_lang)
+        ):
+            reasons -= forced_review_reasons_for_target(region, target_lang)
+        if reasons or (
+            region.processing_state == "review" and not region.review_reasons
+        ):
+            count += 1
+    return count
 
 
 def _result_warnings(
     metadata: PageMetadata,
     rendered_count: int,
     target_lang: str,
+    *,
+    ignore_review_warnings: bool = False,
 ) -> tuple[str, ...]:
-    review_count = _target_review_count(metadata, target_lang)
+    review_count = _target_review_count(
+        metadata,
+        target_lang,
+        ignore_review_warnings=ignore_review_warnings,
+    )
     preserved_count = len(metadata.regions) - rendered_count
     warnings: list[str] = []
     if review_count:
@@ -210,10 +295,41 @@ def _merge_structured_outcome(base, update) -> None:
     )
 
 
-def _region_can_render(region: Region, target_lang: str) -> bool:
-    """Return whether Phase B may copy clean pixels for this Region."""
+def _region_can_render(
+    region: Region,
+    target_lang: str,
+    *,
+    ignore_review_warnings: bool = False,
+) -> bool:
+    """Return whether Phase B may copy clean pixels for this Region.
 
+    The request flag never bypasses this gate by itself.  The shared gate only
+    honors a visual-warning override after Phase A persisted proof that a
+    non-empty inpaint mask was actually committed.
+    """
+
+    if ignore_review_warnings:
+        return forced_render_processing_enabled_for_target(region, target_lang)
     return render_processing_enabled_for_target(region, target_lang)
+
+
+def _diagnostic_metadata_for_run(
+    metadata: PageMetadata,
+    target_lang: str,
+    *,
+    ignore_review_warnings: bool,
+) -> PageMetadata:
+    """Hide only successfully rendered forced warnings from this run's summary."""
+
+    if not ignore_review_warnings:
+        return metadata
+    diagnostic_metadata = copy.deepcopy(metadata)
+    for region in diagnostic_metadata.regions:
+        if not _forced_override_was_rendered(region, target_lang):
+            continue
+        for reason in forced_review_reasons_for_target(region, target_lang):
+            region.remove_review_reason(reason)
+    return diagnostic_metadata
 
 
 def run_phase_b_for_page(
@@ -227,6 +343,7 @@ def run_phase_b_for_page(
     previous_page: PageMetadata | None = None,
     next_page: PageMetadata | None = None,
     source_lang: str | None = None,
+    ignore_review_warnings: bool = False,
 ) -> PhaseBResult:
     resolved_source_lang = source_lang or str(
         getattr(chapter_context, "source_language", "ja") or "ja"
@@ -264,15 +381,32 @@ def run_phase_b_for_page(
         final_image = source_image.copy()
         _write_image_atomically(output_path, final_image)
         _write_metadata_if_present(metadata, chapter_path)
-        review_count = _target_review_count(metadata, target_lang)
-        diagnostics = build_page_diagnostics(metadata, target_lang, rendered_count=0)
+        review_count = _target_review_count(
+            metadata,
+            target_lang,
+            ignore_review_warnings=ignore_review_warnings,
+        )
+        diagnostics = build_page_diagnostics(
+            _diagnostic_metadata_for_run(
+                metadata,
+                target_lang,
+                ignore_review_warnings=ignore_review_warnings,
+            ),
+            target_lang,
+            rendered_count=0,
+        )
         return PhaseBResult(
             output_path=output_path,
             bubbles=_bubble_payload(metadata, target_lang, resolved_source_lang),
             rendered_count=0,
             preserved_count=len(metadata.regions),
             review_count=review_count,
-            warnings=_result_warnings(metadata, 0, target_lang),
+            warnings=_result_warnings(
+                metadata,
+                0,
+                target_lang,
+                ignore_review_warnings=ignore_review_warnings,
+            ),
             diagnostics=diagnostics,
         )
 
@@ -303,7 +437,11 @@ def run_phase_b_for_page(
         region
         for region in translatable_regions
         if (region.translations.get(target_lang) or "").strip()
-        and _region_can_render(region, target_lang)
+        and _region_can_render(
+            region,
+            target_lang,
+            ignore_review_warnings=ignore_review_warnings,
+        )
     ]
     renderable_ids = {region.id for region in renderable_regions}
     preserved_regions = [
@@ -321,6 +459,7 @@ def run_phase_b_for_page(
             renderable_regions,
             target_lang,
             metadata.regions,
+            ignore_review_warnings=ignore_review_warnings,
         )
         rendered_image = _restore_preserved_pixels(
             rendered_image,
@@ -408,6 +547,7 @@ def run_phase_b_for_page(
                     rewritten_regions,
                     target_lang,
                     metadata.regions,
+                    ignore_review_warnings=ignore_review_warnings,
                 )
                 rendered_image = _restore_preserved_pixels(
                     rendered_image,
@@ -437,6 +577,7 @@ def run_phase_b_for_page(
                 successful_regions,
                 target_lang,
                 metadata.regions,
+                ignore_review_warnings=ignore_review_warnings,
             )
             if successful_regions
             else source_image.copy()
@@ -446,14 +587,25 @@ def run_phase_b_for_page(
             source_image,
             preserved_after_layout,
         )
+    if ignore_review_warnings:
+        for region in successful_regions:
+            resolve_forced_review_override(region, target_lang)
     _write_image_atomically(output_path, rendered_image)
 
     _write_metadata_if_present(metadata, chapter_path)
 
     rendered_count = len(successful_regions)
-    review_count = _target_review_count(metadata, target_lang)
-    diagnostics = build_page_diagnostics(
+    review_count = _target_review_count(
         metadata,
+        target_lang,
+        ignore_review_warnings=ignore_review_warnings,
+    )
+    diagnostics = build_page_diagnostics(
+        _diagnostic_metadata_for_run(
+            metadata,
+            target_lang,
+            ignore_review_warnings=ignore_review_warnings,
+        ),
         target_lang,
         rendered_count=rendered_count,
         structured_outcome=structured_outcome,
@@ -464,6 +616,11 @@ def run_phase_b_for_page(
         rendered_count=rendered_count,
         preserved_count=len(metadata.regions) - rendered_count,
         review_count=review_count,
-        warnings=_result_warnings(metadata, rendered_count, target_lang),
+        warnings=_result_warnings(
+            metadata,
+            rendered_count,
+            target_lang,
+            ignore_review_warnings=ignore_review_warnings,
+        ),
         diagnostics=diagnostics,
     )

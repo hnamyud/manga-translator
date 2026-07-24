@@ -25,25 +25,40 @@ export function PreviewTabs({
   options,
   imageUrlFn,
   emptyMessage = "Không có ảnh xem trước.",
+  value,
+  onValueChange,
 }: {
   options: PreviewOption[]
   imageUrlFn: (path: string) => string
   emptyMessage?: string
+  value?: string
+  onValueChange?: (value: string) => void
 }) {
   const valid = options.filter(
     (option): option is PreviewOption & { path: string } => Boolean(option.path)
   )
-  const [active, setActive] = React.useState(valid[0]?.key)
+  const [internalActive, setInternalActive] = React.useState(valid[0]?.key)
 
   if (valid.length === 0) {
     return <WorkbenchMessage message={emptyMessage} />
   }
 
+  const requestedActive = value ?? internalActive
+  const active = valid.some((option) => option.key === requestedActive)
+    ? requestedActive
+    : valid[0].key
+
+  function handleValueChange(nextValue: string) {
+    if (value === undefined) {
+      setInternalActive(nextValue)
+    }
+    onValueChange?.(nextValue)
+  }
+
   return (
     <Tabs
-      key={valid[0]?.key}
       value={active}
-      onValueChange={setActive}
+      onValueChange={handleValueChange}
       className="h-full min-h-0 gap-0"
     >
       <div className="border-b border-border bg-card px-3 py-2">

@@ -60,6 +60,14 @@ def test_parse_response_strips_code_fences():
     assert result == {2: "Ổn thôi"}
 
 
+def test_parse_response_canonicalizes_star_and_heart_variants():
+    raw = '[{"id": 1, "text": "Được thôi★️♥️"}]'
+
+    result = translate._parse_response(raw)
+
+    assert result == {1: "Được thôi☆♡"}
+
+
 # ── _call_anthropic integration (mocked) ────────────────────────────────────
 
 def test_call_anthropic_parses_response(monkeypatch):
@@ -134,6 +142,34 @@ def test_translation_prompts_resolve_source_and_target_language_names():
     assert "Translate from Japanese into English." in system_prompt
     assert "Vietnamese" not in user_message
     assert "Vietnamese" not in system_prompt
+
+
+def test_translation_prompt_requires_canonical_ornaments_to_be_preserved():
+    system_prompt = translate.build_style_prompt(
+        "literal",
+        target_lang="vi",
+        source_lang="ja",
+    )
+
+    assert "☆ and ♡ exactly" in system_prompt
+    assert "never translate it into words" in system_prompt
+
+
+def test_build_region_user_message_canonicalizes_source_ornaments():
+    region = Region(
+        id="p001_b001",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(0, 0, 40, 40),
+        text_boxes=((5, 5, 35, 35),),
+        source_text="ねじるわよ★️♥",
+    )
+
+    message = translate._build_region_user_message([region], "vi")
+
+    assert '"text": "ねじるわよ☆♡"' in message
+    assert "★" not in message
+    assert "♥" not in message
 
 
 def test_build_region_user_message_excludes_empty_source_text_regions():

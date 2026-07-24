@@ -5,6 +5,7 @@ const jobHook = readFileSync(new URL("../hooks/use-translation-job.ts", import.m
 const progressLog = readFileSync(new URL("../components/progress-log.tsx", import.meta.url), "utf8");
 const sidebar = readFileSync(new URL("../components/workspace-sidebar.tsx", import.meta.url), "utf8");
 const translate = readFileSync(new URL("../components/translate-workbench.tsx", import.meta.url), "utf8");
+const reviewApproval = readFileSync(new URL("../lib/review-approval.ts", import.meta.url), "utf8");
 
 if (!apiClient.includes("export type PageDiagnostics")) {
   throw new Error("api-client must expose the additive PageDiagnostics contract.");
@@ -40,7 +41,7 @@ for (const label of ["Cần review", "Chưa dịch", "SFX", "Chữ ngoài bóng"
   }
 }
 
-if (!translate.includes("translation_diagnostics") || !translate.includes("review_reasons")) {
+if (!translate.includes("translation_diagnostics") || !reviewApproval.includes("review_reasons")) {
   throw new Error("Translate workbench must expose per-region diagnostics.");
 }
 

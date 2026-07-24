@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -15,6 +16,11 @@ from pipeline.models import PageMetadata, Region
 from pipeline.ocr import classify_recognized_regions, recognize_regions
 from pipeline.preprocess import preprocess_image
 from pipeline.reading_order import apply_reading_order
+from pipeline.translate import (
+    IGNORABLE_VISUAL_REVIEW_REASONS,
+    record_forced_review_override,
+    visual_review_override_candidate,
+)
 
 
 def _write_image(path: Path, image: np.ndarray) -> None:
@@ -62,6 +68,7 @@ def run_phase_a_for_image(
     page_index: int,
     source_lang: str = "ja",
     reading_direction: Literal["rtl", "ltr"] = "rtl",
+    ignore_review_warnings: bool = False,
 ) -> list[PageMetadata]:
     image_path = Path(image_path)
     chapter_dir = Path(chapter_dir)
@@ -109,10 +116,62 @@ def run_phase_a_for_image(
 
         bubble_mask = make_bubble_mask(page_image, ordered)
         region_mask = make_region_mask(page_image, ordered)
-        inpaint_result = remove_text_regions(page_image_path, ordered)
+        forced_candidates = (
+            [
+                region
+                for region in ordered
+                if visual_review_override_candidate(region)
+            ]
+            if ignore_review_warnings
+            else []
+        )
+        forced_candidate_ids = {region.id for region in forced_candidates}
+        inpaint_regions = (
+            [
+                region
+                for region in ordered
+                if (
+                    region.automatic_processing_enabled
+                    and not region.review_reasons
+                )
+                or region.id in forced_candidate_ids
+            ]
+            if ignore_review_warnings
+            else ordered
+        )
+        inpaint_kwargs = {}
+        if ignore_review_warnings:
+            try:
+                inpaint_parameters = inspect.signature(
+                    remove_text_regions
+                ).parameters
+            except (TypeError, ValueError):
+                inpaint_parameters = {}
+            if "include_inactive" in inpaint_parameters:
+                inpaint_kwargs["include_inactive"] = True
+            if "ignore_review_warnings" in inpaint_parameters:
+                inpaint_kwargs["ignore_review_warnings"] = True
+        inpaint_result = remove_text_regions(
+            page_image_path,
+            inpaint_regions,
+            **inpaint_kwargs,
+        )
+        succeeded_ids: set[str] = set()
         if isinstance(inpaint_result, InpaintResult):
             clean_image = inpaint_result.image
             region_mask = inpaint_result.attempted_mask
+            succeeded_ids = set(inpaint_result.succeeded_region_ids)
+            if ignore_review_warnings:
+                for region in forced_candidates:
+                    review_reasons = (
+                        set(region.review_reasons or ())
+                        & IGNORABLE_VISUAL_REVIEW_REASONS
+                    )
+                    record_forced_review_override(
+                        region,
+                        review_reasons,
+                        inpaint_committed=region.id in succeeded_ids,
+                    )
         else:
             # Compatibility for custom/legacy test adapters returning ndarray.
             clean_image = inpaint_result
@@ -133,6 +192,19 @@ def run_phase_a_for_image(
             image_height=int(page_image.shape[0]),
             source_sha256=_file_sha256(page_image_path),
         )
+        if ignore_review_warnings and succeeded_ids:
+            for region in metadata.regions:
+                review_reasons = set(region.review_reasons or ())
+                if (
+                    region.id in succeeded_ids
+                    and review_reasons
+                    and review_reasons <= IGNORABLE_VISUAL_REVIEW_REASONS
+                ):
+                    record_forced_review_override(
+                        region,
+                        review_reasons,
+                        inpaint_committed=True,
+                    )
         metadata.write_json(metadata_dir / f"{page_id}.json")
         metadata_pages.append(metadata)
 

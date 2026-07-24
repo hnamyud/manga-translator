@@ -45,10 +45,11 @@ from pipeline.chapter_context import (
     context_window_payload,
     source_spans_for_region,
 )
+from pipeline.text_normalization import canonicalize_decorative_symbols
 
 logger = logging.getLogger(__name__)
 
-TRANSLATION_PROMPT_VERSION = 2
+TRANSLATION_PROMPT_VERSION = 3
 
 # Review reasons are deliberately split by semantic and destructive risk.
 # These reasons can prevent automatic pixel edits without making recognized
@@ -56,6 +57,7 @@ TRANSLATION_PROMPT_VERSION = 2
 _TRANSLATION_ONLY_REVIEW_REASONS = {
     "translation_invalid",
     "low_confidence",
+    "ocr_fallback",
     "fallback_detection",
     "bubble_unverified",
     "mask_incomplete",
@@ -72,6 +74,19 @@ _SEMANTICALLY_AMBIGUOUS_REVIEW_REASONS = {
     "redetect_required",
     "source_changed",
 }
+IGNORABLE_VISUAL_REVIEW_REASONS = frozenset(
+    {
+        "low_confidence",
+        "ocr_fallback",
+        "fallback_detection",
+        "bubble_unverified",
+        "mask_incomplete",
+    }
+)
+FORCED_REVIEW_OVERRIDE_KEY = "forced_review_override"
+_RETRYABLE_RENDER_REVIEW_REASONS = frozenset(
+    {"layout_unfit", "font_unavailable"}
+)
 _AMBIENT_CAPTION_WORDS = {
     "chapter",
     "episode",
@@ -147,7 +162,9 @@ def build_style_prompt(
         + " "
         + STYLE_PROMPTS[resolved_style]
         + honorifics
-        + " Never translate or emit true SFX. Do not add translator notes. Keep "
+        + " Preserve the canonical ornamental punctuation ☆ and ♡ exactly, including "
+        "its count; never translate it into words or replace it with another symbol. "
+        "Never translate or emit true SFX. Do not add translator notes. Keep "
         "the wording compact enough for the original text region."
     )
 
@@ -229,7 +246,10 @@ def _build_user_message(
     bubbles: list[BubbleBox],
     target_lang: str = "vi",
 ) -> str:
-    bubble_data = [{"id": b.id, "text": b.text_jp} for b in bubbles]
+    bubble_data = [
+        {"id": b.id, "text": canonicalize_decorative_symbols(b.text_jp)}
+        for b in bubbles
+    ]
     target = get_target_language(target_lang)
     return (
         f"Translate these manga bubbles into {target.prompt_name}.\n"
@@ -269,7 +289,9 @@ def _parse_response(raw: str) -> dict[int, str]:
         if "id" not in item or "text" not in item:
             continue
         try:
-            result[int(item["id"])] = str(item["text"])
+            result[int(item["id"])] = canonicalize_decorative_symbols(
+                str(item["text"])
+            )
         except (TypeError, ValueError):
             continue
     return result
@@ -315,6 +337,136 @@ def translation_invalid_for_target(region: Region, target_lang: str) -> bool:
     return (
         "translation_invalid" in (region.review_reasons or ())
         and not has_scoped_invalid
+    )
+
+
+def record_forced_review_override(
+    region: Region,
+    reasons: Iterable[str],
+    *,
+    inpaint_committed: bool,
+    validation_reason: str | None = None,
+) -> None:
+    """Persist an auditable, fail-closed override of visual review warnings."""
+
+    render = dict(region.render or {})
+    existing = render.get(FORCED_REVIEW_OVERRIDE_KEY)
+    payload = dict(existing) if isinstance(existing, Mapping) else {}
+    recorded_reasons = {
+        str(reason)
+        for reason in payload.get("reasons", ())
+        if str(reason) in IGNORABLE_VISUAL_REVIEW_REASONS
+    }
+    recorded_reasons.update(
+        str(reason)
+        for reason in reasons
+        if str(reason) in IGNORABLE_VISUAL_REVIEW_REASONS
+    )
+    payload.update(
+        {
+            "enabled": True,
+            "reasons": sorted(recorded_reasons),
+            "inpaint_committed": bool(inpaint_committed),
+            "resolved": False,
+        }
+    )
+    if validation_reason:
+        payload["inpaint_validation_reason"] = str(validation_reason)
+    render[FORCED_REVIEW_OVERRIDE_KEY] = payload
+    render["inpaint_committed"] = bool(inpaint_committed)
+    region.render = render
+
+
+def visual_review_override_candidate(region: Region) -> bool:
+    """Return whether a Region has only explicitly overridable visual warnings."""
+
+    reasons = set(region.review_reasons or ())
+    return (
+        region.type != "sfx"
+        and bool(region.text_boxes)
+        and bool((region.source_text or "").strip())
+        and bool(reasons)
+        and reasons <= IGNORABLE_VISUAL_REVIEW_REASONS
+    )
+
+
+def forced_review_reasons_for_target(
+    region: Region,
+    target_lang: str,
+) -> set[str]:
+    """Return review reasons covered by a committed server-side inpaint audit."""
+
+    if (
+        region.type == "sfx"
+        or not region.text_boxes
+        or not (region.source_text or "").strip()
+        or translation_invalid_for_target(region, target_lang)
+    ):
+        return set()
+    render = region.render or {}
+    override = render.get(FORCED_REVIEW_OVERRIDE_KEY)
+    if (
+        render.get("inpaint_committed") is not True
+        or not isinstance(override, Mapping)
+        or override.get("inpaint_committed") is not True
+    ):
+        return set()
+    audited = {
+        str(reason)
+        for reason in override.get("reasons", ())
+        if str(reason) in IGNORABLE_VISUAL_REVIEW_REASONS
+    }
+    return set(region.review_reasons or ()) & audited
+
+
+def resolve_forced_review_override(
+    region: Region,
+    target_lang: str,
+) -> set[str]:
+    """Move successfully rendered forced reasons out of the active review gate."""
+
+    resolved = forced_review_reasons_for_target(region, target_lang)
+    if not resolved:
+        return set()
+    for reason in sorted(resolved):
+        region.remove_review_reason(reason)
+
+    render = dict(region.render or {})
+    override = render.get(FORCED_REVIEW_OVERRIDE_KEY)
+    payload = dict(override) if isinstance(override, Mapping) else {}
+    historical = {
+        str(reason)
+        for reason in payload.get("resolved_reasons", ())
+        if str(reason) in IGNORABLE_VISUAL_REVIEW_REASONS
+    }
+    historical.update(resolved)
+    payload.update(
+        {
+            "enabled": True,
+            "resolved": True,
+            "resolved_reasons": sorted(historical),
+            "inpaint_committed": True,
+        }
+    )
+    render[FORCED_REVIEW_OVERRIDE_KEY] = payload
+    region.render = render
+    return resolved
+
+
+def forced_render_processing_enabled_for_target(
+    region: Region,
+    target_lang: str,
+) -> bool:
+    """Allow only committed, audited visual warnings for an explicit force run."""
+
+    if render_processing_enabled_for_target(region, target_lang):
+        return True
+    reasons = effective_review_reasons_for_target(region, target_lang)
+    audited = forced_review_reasons_for_target(region, target_lang)
+    return (
+        bool(audited)
+        and bool(reasons)
+        and reasons <= audited | _RETRYABLE_RENDER_REVIEW_REASONS
     )
 
 
@@ -367,7 +519,7 @@ def render_processing_enabled_for_target(
     if region.type == "sfx" or not region.text_boxes:
         return False
     reasons = effective_review_reasons_for_target(region, target_lang)
-    return bool(reasons) and reasons <= {"layout_unfit", "font_unavailable"}
+    return bool(reasons) and reasons <= _RETRYABLE_RENDER_REVIEW_REASONS
 
 
 def _sync_translation_invalid_review_reason(region: Region) -> None:
@@ -457,7 +609,11 @@ def _translation_text_regions(
 
 def _build_region_user_message(regions: list[Region], target_lang: str) -> str:
     region_data = [
-        {"id": region.id, "type": region.type, "text": region.source_text}
+        {
+            "id": region.id,
+            "type": region.type,
+            "text": canonicalize_decorative_symbols(region.source_text),
+        }
         for region in _translation_text_regions(regions)
     ]
     target = get_target_language(target_lang)
@@ -496,7 +652,9 @@ def _parse_region_response(raw: str) -> dict[str, str]:
             continue
         if "id" not in item or "text" not in item:
             continue
-        result[str(item["id"])] = str(item["text"])
+        result[str(item["id"])] = canonicalize_decorative_symbols(
+            str(item["text"])
+        )
     return result
 
 
@@ -531,7 +689,11 @@ def _region_cache_key(
         "glossary_version": glossary_version,
         "context_window_hash": context_window_digest,
         "regions": [
-            {"id": region.id, "type": region.type, "text": region.source_text}
+            {
+                "id": region.id,
+                "type": region.type,
+                "text": canonicalize_decorative_symbols(region.source_text),
+            }
             for region in regions
         ],
     }
@@ -573,7 +735,7 @@ class SemanticSegment:
         if any(not isinstance(span_id, str) for span_id in span_ids):
             raise StructuredResponseError("segment.source_span_ids entries must be strings")
         return cls(
-            text=data["text"],
+            text=canonicalize_decorative_symbols(data["text"]),
             source_span_ids=tuple(span_ids),
             id=str(data.get("id", "")),
         )
@@ -620,7 +782,7 @@ class StructuredRegionTranslation:
             segments.append(segment)
         return cls(
             region_id=region_id,
-            full_translation=full_translation,
+            full_translation=canonicalize_decorative_symbols(full_translation),
             segments=tuple(segments),
         )
 
@@ -815,7 +977,10 @@ _NO_SPACE_AFTER_OPEN = re.compile(r"([([{“‘])\s+")
 
 
 def normalize_semantic_text(value: str) -> str:
-    normalized = unicodedata.normalize("NFKC", str(value or ""))
+    normalized = unicodedata.normalize(
+        "NFKC",
+        canonicalize_decorative_symbols(str(value or "")),
+    )
     normalized = " ".join(normalized.split())
     normalized = _NO_SPACE_BEFORE.sub(r"\1", normalized)
     normalized = _NO_SPACE_AFTER_OPEN.sub(r"\1", normalized)
@@ -823,12 +988,21 @@ def normalize_semantic_text(value: str) -> str:
 
 
 def _source_text_for_region(region: Region) -> str:
-    return " ".join(span.text for span in source_spans_for_region(region)).strip()
+    return canonicalize_decorative_symbols(
+        " ".join(span.text for span in source_spans_for_region(region)).strip()
+    )
 
 
 def _number_tokens(value: str) -> Counter[str]:
     normalized = unicodedata.normalize("NFKC", value)
     return Counter(re.findall(r"\d+", normalized))
+
+
+def _decorative_symbol_tokens(value: str) -> Counter[str]:
+    """Return the canonical ornamental punctuation multiset."""
+
+    normalized = canonicalize_decorative_symbols(value)
+    return Counter(char for char in normalized if char in {"☆", "♡"})
 
 
 def _has_source_negation(value: str, language: str) -> bool:
@@ -997,6 +1171,20 @@ def validate_structured_translations(
                     f"number_missing:{item.region_id}:{number}",
                 )
 
+        source_symbols = _decorative_symbol_tokens(source_text)
+        translated_symbols = _decorative_symbol_tokens(item.full_translation)
+        for symbol in sorted(set(source_symbols) | set(translated_symbols)):
+            expected_count = source_symbols[symbol]
+            actual_count = translated_symbols[symbol]
+            if actual_count != expected_count:
+                add_region_error(
+                    item.region_id,
+                    (
+                        f"decorative_symbol_mismatch:{item.region_id}:{symbol}:"
+                        f"{expected_count}:{actual_count}"
+                    ),
+                )
+
         if (
             _has_source_negation(source_text, chapter_context.source_language)
             and not _has_target_negation(item.full_translation, language)
@@ -1037,12 +1225,32 @@ def validate_structured_translations(
     )
 
 
+def _canonicalize_prompt_payload(value: Any) -> Any:
+    """Canonicalize source ornaments everywhere a context payload can carry text."""
+
+    if isinstance(value, str):
+        return canonicalize_decorative_symbols(value)
+    if isinstance(value, Mapping):
+        return {
+            key: _canonicalize_prompt_payload(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_canonicalize_prompt_payload(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_canonicalize_prompt_payload(item) for item in value)
+    return value
+
+
 def _current_translation_payload(regions: Iterable[Region]) -> list[dict[str, Any]]:
     return [
         {
             "id": region.id,
             "type": region.type,
-            "source_spans": [span.to_dict() for span in source_spans_for_region(region)],
+            "source_spans": [
+                _canonicalize_prompt_payload(span.to_dict())
+                for span in source_spans_for_region(region)
+            ],
         }
         for region in regions
     ]
@@ -1081,10 +1289,12 @@ def _build_structured_region_user_message(
             region_id: list(errors)
             for region_id, errors in validation_errors_by_region.items()
         }
+    payload = _canonicalize_prompt_payload(payload)
     return (
         "Translate only current_page_regions. Previous/current/next page source text is context only; "
-        "never return an ID outside current_page_regions. Preserve every locked name, number, and "
-        "negation. Return JSON only as {\"translations\":[{\"id\":str,"
+        "never return an ID outside current_page_regions. Preserve every locked name, number, "
+        "negation, and each canonical ornamental symbol ☆ or ♡ exactly. Return JSON only as "
+        "{\"translations\":[{\"id\":str,"
         "\"full_translation\":str,\"segments\":[{\"text\":str,"
         "\"source_span_ids\":[str]}]}]}. Every current Region must occur exactly once and every "
         "source span ID must be covered exactly once. Concatenated segment text must equal "

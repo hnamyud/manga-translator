@@ -12,6 +12,7 @@ const glossary = readFileSync(new URL("../components/chapter-glossary-editor.tsx
 const jobHook = readFileSync(new URL("../hooks/use-translation-job.ts", import.meta.url), "utf8");
 const settings = readFileSync(new URL("../components/settings-view.tsx", import.meta.url), "utf8");
 const compare = readFileSync(new URL("../components/compare-canvas.tsx", import.meta.url), "utf8");
+const reviewApproval = readFileSync(new URL("../lib/review-approval.ts", import.meta.url), "utf8");
 
 for (const code of ["vi", "en", "es", "fr", "de", "pt", "id", "it"]) {
   if (!apiClient.includes(`code: "${code}"`)) {
@@ -93,7 +94,7 @@ if (
   throw new Error("Translate workbench and glossary must use the selected language pair.");
 }
 if (
-  !translate.includes("translationInvalidForTarget") ||
+  !reviewApproval.includes("translationInvalidForTarget") ||
   !translate.includes("effectiveReviewReasons(region, targetLanguage)") ||
   /needsReview\(region\)(?!,)/.test(translate)
 ) {

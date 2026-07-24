@@ -40,6 +40,44 @@ def test_make_region_mask_masks_glyph_pixels_not_whole_text_box():
     assert np.count_nonzero(mask[30:41, 30:41]) < 40
 
 
+def test_make_region_mask_never_erases_explicit_decoration_exclusion_after_padding():
+    exclusion = (60, 60, 70, 70)
+    owner = Region(
+        id="p001_b001",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(10, 10, 90, 90),
+        text_boxes=((20, 20, 80, 80),),
+        source_text="本文",
+        render={
+            "decoration_exclusion_boxes": [list(exclusion)],
+            "obstacle_boxes": [list(exclusion)],
+            "preserved_decorations": [
+                {
+                    "bbox": list(exclusion),
+                    "classification": "ambient_decoration",
+                    "excluded_from_inpaint": True,
+                }
+            ],
+        },
+    )
+    # An overlapping Region must not be able to reintroduce destructive pixels
+    # after the owner's exclusion was applied.
+    overlap = Region(
+        id="p001_b002",
+        numeric_id=2,
+        type="dialogue",
+        bbox=(40, 40, 90, 90),
+        text_boxes=((50, 50, 85, 85),),
+        source_text="重なり",
+    )
+
+    mask = make_region_mask((100, 100, 3), [owner, overlap], pad=6)
+
+    assert mask[30, 30] == 255
+    assert np.count_nonzero(mask[59:71, 59:71]) == 0
+
+
 def test_make_region_mask_skips_sfx_regions():
     image = np.full((80, 80, 3), 255, dtype=np.uint8)
     cv2.rectangle(image, (10, 10), (60, 60), (0, 0, 0), thickness=-1)
@@ -296,11 +334,19 @@ def test_prefiltered_layout_retry_removes_source_glyphs_without_global_state_byp
         [region],
         include_inactive=True,
     )
+    forced_with_scoped_peer_override = remove_text_regions(
+        image_path,
+        [region],
+        include_inactive=True,
+        ignore_review_warnings=True,
+        force_region_ids={"another-region"},
+    )
 
     assert np.count_nonzero(blocked.attempted_mask) == 0
     assert tuple(int(value) for value in blocked.image[40, 40]) == (0, 0, 0)
     assert np.count_nonzero(forced.committed_mask) > 0
     assert tuple(int(value) for value in forced.image[40, 40]) == (255, 255, 255)
+    assert np.count_nonzero(forced_with_scoped_peer_override.committed_mask) > 0
     assert region.review_reasons == ["layout_unfit"]
 
 
@@ -362,6 +408,68 @@ def test_remove_text_regions_downscales_large_image_before_iopaint(tmp_path, mon
     assert np.array_equal(result.image[outside_commit], original[outside_commit])
 
 
+def test_downscaled_inpaint_scales_decoration_exclusion_before_masking(
+    tmp_path,
+    monkeypatch,
+):
+    image_path = _write_test_image(
+        tmp_path,
+        w=3000,
+        h=1500,
+        color=(255, 255, 255),
+    )
+    image = cv2.imread(str(image_path))
+    cv2.line(image, (550, 520), (550, 590), (0, 0, 0), thickness=8)
+    decoration_bbox = (620, 620, 630, 640)
+    cv2.rectangle(
+        image,
+        (decoration_bbox[0], decoration_bbox[1]),
+        (decoration_bbox[2] - 1, decoration_bbox[3] - 1),
+        (0, 0, 0),
+        thickness=-1,
+    )
+    cv2.imwrite(str(image_path), image)
+    monkeypatch.setattr(
+        pipeline_inpaint,
+        "_iopaint_inpaint",
+        lambda img_bgr, _mask, _base_url: np.full_like(img_bgr, 255),
+    )
+    monkeypatch.setattr(
+        pipeline_inpaint,
+        "get_iopaint_url",
+        lambda: "http://127.0.0.1:8081",
+        raising=False,
+    )
+    region = Region(
+        id="p001_b001",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(480, 480, 680, 680),
+        text_boxes=((500, 500, 650, 650),),
+        source_text="本文",
+        render={
+            "decoration_exclusion_boxes": [list(decoration_bbox)],
+            "obstacle_boxes": [list(decoration_bbox)],
+            "preserved_decorations": [
+                {
+                    "bbox": list(decoration_bbox),
+                    "excluded_from_inpaint": True,
+                }
+            ],
+        },
+    )
+
+    result = remove_text_regions(image_path, [region])
+
+    assert np.count_nonzero(result.attempted_mask[515:595, 540:560]) > 0
+    assert np.count_nonzero(result.attempted_mask[619:641, 619:631]) == 0
+    original = cv2.imread(str(image_path))
+    assert np.array_equal(
+        result.image[620:640, 620:630],
+        original[620:640, 620:630],
+    )
+
+
 def test_scale_regions_scales_every_geometry_field():
     region = Region(
         id="p001_b001",
@@ -373,6 +481,17 @@ def test_scale_regions_scales_every_geometry_field():
         text_boxes=((40, 50, 80, 100),),
         source_text="待って",
         bubble_bbox=(20, 30, 120, 150),
+        render={
+            "decoration_exclusion_boxes": [[44, 60, 52, 72]],
+            "inpaint_exclusion_boxes": [[46, 62, 54, 74]],
+            "obstacle_boxes": [[48, 64, 56, 76]],
+            "preserved_decorations": [
+                {
+                    "bbox": [44, 60, 52, 72],
+                    "classification": "ambient_decoration",
+                }
+            ],
+        },
     )
 
     scaled = pipeline_inpaint._scale_regions([region], 0.5)[0]
@@ -382,6 +501,17 @@ def test_scale_regions_scales_every_geometry_field():
     assert scaled.polygon == ((10, 15), (60, 15), (60, 75))
     assert scaled.render_polygon == ((15, 20), (55, 20), (55, 70))
     assert scaled.text_boxes == ((20, 25, 40, 50),)
+    assert scaled.render["decoration_exclusion_boxes"] == [[22, 30, 26, 36]]
+    assert scaled.render["inpaint_exclusion_boxes"] == [[23, 31, 27, 37]]
+    assert scaled.render["obstacle_boxes"] == [[24, 32, 28, 38]]
+    assert scaled.render["preserved_decorations"][0]["bbox"] == [
+        22,
+        30,
+        26,
+        36,
+    ]
+    # Scaling operates on the deep-copied work Region only.
+    assert region.render["decoration_exclusion_boxes"] == [[44, 60, 52, 72]]
 
 
 def test_remove_text_regions_keeps_iopaint_changes_inside_mask_only(tmp_path, monkeypatch):
@@ -494,6 +624,258 @@ def test_remove_text_regions_marks_review_after_single_failed_retry(tmp_path, mo
     assert region.render["inpaint_reject_reason"] == "residual_glyph"
 
 
+def test_ignore_review_warnings_force_commits_nonempty_failed_mask_with_audit(
+    tmp_path,
+    monkeypatch,
+):
+    image_path = _write_test_image(tmp_path, w=80, h=80, color=(255, 255, 255))
+    image = cv2.imread(str(image_path))
+    cv2.line(image, (40, 25), (40, 55), (0, 0, 0), thickness=2)
+    cv2.imwrite(str(image_path), image)
+
+    monkeypatch.setattr(
+        pipeline_inpaint,
+        "_iopaint_inpaint",
+        lambda img_bgr, mask, base_url: img_bgr.copy(),
+    )
+    monkeypatch.setattr(
+        pipeline_inpaint,
+        "get_iopaint_url",
+        lambda: "http://127.0.0.1:8081",
+    )
+    monkeypatch.setattr(
+        pipeline_inpaint,
+        "_fill_flat_dialogue_regions",
+        lambda img, mask, regions, region_footprints=None: (
+            img.copy(),
+            mask.copy(),
+        ),
+    )
+    region = Region(
+        id="p001_t001",
+        numeric_id=1,
+        type="ambient",
+        bbox=(30, 20, 50, 60),
+        polygon=((30, 20), (50, 20), (50, 60), (30, 60)),
+        text_boxes=((35, 20, 45, 60),),
+        source_text="待って",
+    )
+
+    result = remove_text_regions(
+        image_path,
+        [region],
+        include_inactive=True,
+        ignore_review_warnings=True,
+    )
+
+    assert result.succeeded_region_ids == (region.id,)
+    assert result.rejected_region_ids == ()
+    assert np.count_nonzero(result.attempted_mask) > 0
+    assert np.array_equal(result.committed_mask, result.attempted_mask)
+    assert region.processing_state == "review"
+    assert region.review_reasons == ["mask_incomplete"]
+    assert region.render["inpaint_committed"] is True
+    assert region.render["inpaint_reject_reason"] == "residual_glyph"
+    override = region.render["forced_review_override"]
+    assert override["inpaint_committed"] is True
+    assert override["reasons"] == ["mask_incomplete"]
+    assert override["inpaint_validation_reason"] == "residual_glyph"
+
+
+def test_flat_ambient_banner_uses_dominant_background_fill():
+    image = np.zeros((90, 240, 3), dtype=np.uint8)
+    cv2.putText(
+        image,
+        "ON AIR",
+        (25, 62),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        1.8,
+        (255, 255, 255),
+        thickness=4,
+        lineType=cv2.LINE_AA,
+    )
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    mask = np.where(gray >= 245, 255, 0).astype(np.uint8)
+    mask = cv2.dilate(
+        mask,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)),
+        iterations=1,
+    )
+    region = Region(
+        id="p001_t001",
+        numeric_id=1,
+        type="ambient",
+        bbox=(10, 10, 225, 80),
+        polygon=((10, 10), (225, 10), (225, 80), (10, 80)),
+        text_boxes=((20, 20, 220, 75),),
+        source_text="ON AIR",
+    )
+
+    filled, remaining = pipeline_inpaint._fill_flat_dialogue_regions(
+        image,
+        mask,
+        [region],
+    )
+
+    assert np.count_nonzero(remaining) == 0
+    assert np.count_nonzero(filled[mask > 0]) == 0
+
+
+def test_flat_ambient_banner_mask_recovers_only_connected_glyph_remnants():
+    image = np.zeros((100, 260, 3), dtype=np.uint8)
+    # One title glyph whose long horizontal stroke extends well beyond the
+    # already accepted vertical stroke.
+    cv2.rectangle(image, (40, 24), (54, 72), (255, 255, 255), thickness=-1)
+    cv2.rectangle(image, (40, 24), (124, 38), (255, 255, 255), thickness=-1)
+    # A disconnected bright decoration in the same detector rectangle must
+    # not be treated as source text.
+    cv2.rectangle(image, (180, 36), (194, 50), (255, 255, 255), thickness=-1)
+    region = Region(
+        id="p001_t001",
+        numeric_id=1,
+        type="ambient",
+        bbox=(10, 10, 245, 90),
+        polygon=((10, 10), (245, 10), (245, 90), (10, 90)),
+        text_boxes=((20, 15, 235, 85),),
+        source_text="TITLE",
+    )
+    initial = np.zeros(image.shape[:2], dtype=np.uint8)
+    initial[20:77, 35:60] = 255
+
+    expanded, fully_recovered = pipeline_inpaint._expand_flat_ambient_banner_mask(
+        image,
+        initial,
+        region,
+        pad=2,
+    )
+
+    assert fully_recovered is False
+    assert initial[30, 110] == 0
+    assert expanded[30, 110] == 255
+    assert expanded[42, 187] == 0
+    assert np.count_nonzero(expanded) > np.count_nonzero(initial)
+    assert np.count_nonzero(expanded[:10]) == 0
+
+
+def test_flat_ambient_banner_mask_does_not_expand_on_textured_artwork():
+    rows, columns = np.indices((100, 260))
+    texture = np.where((rows + columns) % 2 == 0, 20, 90).astype(np.uint8)
+    image = np.repeat(texture[:, :, None], 3, axis=2)
+    cv2.rectangle(image, (40, 24), (54, 72), (255, 255, 255), thickness=-1)
+    cv2.rectangle(image, (40, 24), (124, 38), (255, 255, 255), thickness=-1)
+    region = Region(
+        id="p001_t001",
+        numeric_id=1,
+        type="ambient",
+        bbox=(10, 10, 245, 90),
+        polygon=((10, 10), (245, 10), (245, 90), (10, 90)),
+        text_boxes=((20, 15, 235, 85),),
+        source_text="TITLE",
+    )
+    initial = np.zeros(image.shape[:2], dtype=np.uint8)
+    initial[20:77, 35:60] = 255
+
+    expanded, fully_recovered = pipeline_inpaint._expand_flat_ambient_banner_mask(
+        image,
+        initial,
+        region,
+        pad=2,
+    )
+
+    assert fully_recovered is False
+    assert np.array_equal(expanded, initial)
+
+
+def test_flat_banner_recovery_clears_excluded_ink_diagnostic_and_commits(
+    tmp_path,
+    monkeypatch,
+):
+    image = np.zeros((100, 260, 3), dtype=np.uint8)
+    cv2.rectangle(image, (40, 24), (54, 72), (255, 255, 255), thickness=-1)
+    cv2.rectangle(image, (40, 24), (124, 38), (255, 255, 255), thickness=-1)
+    image_path = tmp_path / "flat-banner.png"
+    assert cv2.imwrite(str(image_path), image)
+    region = Region(
+        id="p001_t001",
+        numeric_id=1,
+        type="ambient",
+        bbox=(10, 10, 245, 90),
+        polygon=((10, 10), (245, 10), (245, 90), (10, 90)),
+        text_boxes=((20, 15, 235, 85),),
+        source_text="TITLE",
+    )
+
+    def partially_excluded_selection(gray, core_box, *, allowed_mask=None):
+        selected = np.where(gray >= 200, 255, 0).astype(np.uint8)
+        core_x1, _core_y1, core_x2, _core_y2 = core_box
+        selected[:, core_x1 + (core_x2 - core_x1) // 2:] = 0
+        return pipeline_inpaint._GlyphMaskSelection(
+            selected,
+            owned_ink_pixels=100,
+            ambiguous_excluded_pixels=30,
+        )
+
+    monkeypatch.setattr(
+        pipeline_inpaint,
+        "_source_glyph_mask",
+        partially_excluded_selection,
+    )
+    monkeypatch.setattr(pipeline_inpaint, "get_iopaint_url", lambda: None)
+    diagnostics = {}
+
+    mask = make_region_mask(image, [region], pad=2, diagnostics=diagnostics)
+    result = remove_text_regions(image_path, [region])
+
+    assert mask[30, 116] == 255
+    assert diagnostics[region.id] == 0.0
+    assert result.succeeded_region_ids == (region.id,)
+    assert result.rejected_region_ids == ()
+    assert region.review_reasons == []
+    assert region.render["inpaint_ambiguity_score"] == 0.0
+    assert np.count_nonzero(result.image[20:76, 30:132]) == 0
+
+
+def test_ignore_review_warnings_does_not_bypass_hard_semantic_reason(
+    tmp_path,
+    monkeypatch,
+):
+    image_path = _write_test_image(tmp_path, w=80, h=80, color=(255, 255, 255))
+    calls = {"count": 0}
+
+    def should_not_inpaint(img_bgr, mask, base_url):
+        calls["count"] += 1
+        return np.full_like(img_bgr, 255)
+
+    monkeypatch.setattr(pipeline_inpaint, "_iopaint_inpaint", should_not_inpaint)
+    monkeypatch.setattr(
+        pipeline_inpaint,
+        "get_iopaint_url",
+        lambda: "http://127.0.0.1:8081",
+    )
+    region = Region(
+        id="p001_t001",
+        numeric_id=1,
+        type="ambient",
+        bbox=(20, 20, 60, 60),
+        text_boxes=((25, 25, 55, 55),),
+        source_text="待って",
+        processing_state="review",
+        review_reasons=["ambient_sfx_ambiguous"],
+    )
+
+    result = remove_text_regions(
+        image_path,
+        [region],
+        include_inactive=True,
+        ignore_review_warnings=True,
+    )
+
+    assert calls["count"] == 0
+    assert np.count_nonzero(result.attempted_mask) == 0
+    assert region.review_reasons == ["ambient_sfx_ambiguous"]
+    assert "forced_review_override" not in region.render
+
+
 def test_ambient_without_exact_glyph_mask_is_preserved(tmp_path, monkeypatch):
     """Free text must never fall back to erasing its whole detector bbox."""
     image_path = _write_test_image(tmp_path, w=80, h=80, color=(40, 40, 40))
@@ -522,6 +904,12 @@ def test_ambient_without_exact_glyph_mask_is_preserved(tmp_path, monkeypatch):
     )
 
     result = remove_text_regions(image_path, [region])
+    forced = remove_text_regions(
+        image_path,
+        [region],
+        include_inactive=True,
+        ignore_review_warnings=True,
+    )
 
     assert calls["count"] == 0
     assert region.processing_state == "review"
@@ -530,6 +918,9 @@ def test_ambient_without_exact_glyph_mask_is_preserved(tmp_path, monkeypatch):
     assert np.count_nonzero(result.attempted_mask) == 0
     assert np.count_nonzero(result.committed_mask) == 0
     assert np.array_equal(result.image, original)
+    assert forced.rejected_region_ids == (region.id,)
+    assert np.count_nonzero(forced.attempted_mask) == 0
+    assert "forced_review_override" not in region.render
 
 
 def test_remove_text_regions_rolls_back_whole_overlapping_group(tmp_path, monkeypatch):

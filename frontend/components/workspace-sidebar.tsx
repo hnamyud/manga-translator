@@ -46,7 +46,7 @@ type Props = {
   onSelectPage: (index: number) => void;
   running: boolean;
   error: string | null;
-  onStart: () => void;
+  onStart: (ignoreReviewWarnings: boolean) => Promise<boolean>;
   onCancel: () => void;
   onPageRegenerated: (
     pageNumber: number,
@@ -107,6 +107,7 @@ export function WorkspaceSidebar({
 }: Props) {
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [rerunning, setRerunning] = useState(false);
+  const [ignoreReviewWarnings, setIgnoreReviewWarnings] = useState(false);
   const selectedPage =
     selectedPageIndex != null ? pages[selectedPageIndex] ?? null : null;
   const attentionCount = countAttentionPages(pages);
@@ -164,6 +165,13 @@ export function WorkspaceSidebar({
       toast.error(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setRerunning(false);
+    }
+  }
+
+  async function handleStart() {
+    const reviewOverride = ignoreReviewWarnings;
+    if (await onStart(reviewOverride)) {
+      setIgnoreReviewWarnings(false);
     }
   }
 
@@ -416,6 +424,33 @@ export function WorkspaceSidebar({
       </div>
 
       <div className="flex flex-col gap-2 border-t border-border p-4">
+        <label
+          className={cn(
+            "flex cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2.5 transition-colors",
+            ignoreReviewWarnings
+              ? "border-amber-500/60 bg-amber-500/10"
+              : "border-border bg-background/70",
+            running && "cursor-not-allowed opacity-60",
+          )}
+        >
+          <input
+            type="checkbox"
+            checked={ignoreReviewWarnings}
+            onChange={(event) => setIgnoreReviewWarnings(event.target.checked)}
+            disabled={running}
+            className="mt-0.5 size-3.5 shrink-0 accent-amber-600"
+          />
+          <span className="min-w-0">
+            <span className="block text-xs font-medium text-foreground">
+              Bỏ qua cảnh báo review khi chạy
+            </span>
+            <span className="mt-1 block text-[10px] leading-4 text-muted-foreground">
+              Chỉ cưỡng chế cảnh báo nhận diện/mask cho phép trong một lần chạy.
+              Có thể xóa nhầm nét vẽ; SFX, thiếu hộp chữ, bản dịch lỗi và lỗi
+              font/layout không bị bỏ qua.
+            </span>
+          </span>
+        </label>
         <Button
           type="button"
           variant="outline"
@@ -430,7 +465,7 @@ export function WorkspaceSidebar({
           <Button
             type="button"
             variant="default"
-            onClick={onStart}
+            onClick={() => void handleStart()}
             disabled={
               !initializationSettled || running || sameLanguage || targetUnavailable
             }

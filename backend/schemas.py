@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from pipeline.languages import canonical_target_language
 
@@ -50,6 +57,7 @@ class TranslateJobRequest(BaseModel):
     source_lang: Literal["ja", "en", "ko", "zh"] = "ja"
     reading_direction: Literal["rtl", "ltr"] = "rtl"
     target_lang: str = "vi"
+    ignore_review_warnings: StrictBool = False
 
     @field_validator("target_lang")
     @classmethod
@@ -212,6 +220,10 @@ class RegeneratePageRequest(BaseModel):
     style: str = "scanlation"
     provider: str = "anthropic"
     translate_missing: bool = False
+    review_override_region_ids: list[str] = Field(
+        default_factory=list,
+        max_length=500,
+    )
 
     @field_validator("target_lang")
     @classmethod

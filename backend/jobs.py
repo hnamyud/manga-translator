@@ -795,6 +795,7 @@ def _run_phase_a_with_source_options(
     page_number: int,
     source_lang: str,
     reading_direction: str,
+    ignore_review_warnings: bool = False,
 ):
     """Pass source options while retaining compatibility with 3-arg adapters."""
     try:
@@ -812,6 +813,8 @@ def _run_phase_a_with_source_options(
         kwargs["source_lang"] = source_lang
     if accepts_kwargs or "reading_direction" in parameters:
         kwargs["reading_direction"] = reading_direction
+    if accepts_kwargs or "ignore_review_warnings" in parameters:
+        kwargs["ignore_review_warnings"] = ignore_review_warnings
     return callable_obj(image_path, output_dir, page_number, **kwargs)
 
 
@@ -823,6 +826,7 @@ def run_translation_job(
     source_lang: str = "ja",
     reading_direction: str = "rtl",
     target_lang: str = "vi",
+    ignore_review_warnings: bool = False,
 ) -> None:
     from pipeline import phase_b
     from pipeline.chapter_context import (
@@ -852,6 +856,11 @@ def run_translation_job(
                     "Bắt đầu Phase A toàn chapter "
                     f"· source={source_lang}/{reading_direction} "
                     f"· target={target_lang}"
+                    + (
+                        " · bỏ qua cảnh báo review=ON"
+                        if ignore_review_warnings
+                        else ""
+                    )
                 ),
             )
         )
@@ -877,6 +886,7 @@ def run_translation_job(
                 page_num,
                 source_lang,
                 reading_direction,
+                ignore_review_warnings,
             )
             for split_index, metadata in enumerate(metadata_pages):
                 output_page_num += 1
@@ -899,7 +909,21 @@ def run_translation_job(
                 if metadata.regions:
                     job.events.put(JobEvent(type="ocr_started", job_id=job.job_id, page=event_page, total=input_total, message="OCR ...", progress=base_progress, target_language=target_lang))
                     job.events.put(JobEvent(type="ocr_done", job_id=job.job_id, page=event_page, total=input_total, message=f"{len(metadata.regions)} region(s) found", progress=base_progress + 0.10 / max(input_total, 1), target_language=target_lang))
-                    job.events.put(JobEvent(type="inpaint_done", job_id=job.job_id, page=event_page, total=input_total, message="Mask/inpaint an toàn hoàn tất", progress=base_progress + 0.20 / max(input_total, 1), target_language=target_lang))
+                    job.events.put(
+                        JobEvent(
+                            type="inpaint_done",
+                            job_id=job.job_id,
+                            page=event_page,
+                            total=input_total,
+                            message=(
+                                "Mask/inpaint cưỡng chế hoàn tất"
+                                if ignore_review_warnings
+                                else "Mask/inpaint an toàn hoàn tất"
+                            ),
+                            progress=base_progress + 0.20 / max(input_total, 1),
+                            target_language=target_lang,
+                        )
+                    )
 
                 prepared.append(
                     _PreparedPage(
@@ -995,6 +1019,12 @@ def run_translation_job(
                     phase_b.run_phase_b_for_page, "source_lang"
                 ):
                     phase_b_kwargs["source_lang"] = source_lang
+                if _supports_parameter(
+                    phase_b.run_phase_b_for_page, "ignore_review_warnings"
+                ):
+                    phase_b_kwargs["ignore_review_warnings"] = (
+                        ignore_review_warnings
+                    )
                 phase_b_result = phase_b.run_phase_b_for_page(
                     metadata,
                     out_dir,
@@ -1005,8 +1035,20 @@ def run_translation_job(
                 )
             else:
                 # Compatibility for third-party/test Phase B adapters.
+                phase_b_kwargs = {}
+                if _supports_parameter(
+                    phase_b.run_phase_b_for_page, "ignore_review_warnings"
+                ):
+                    phase_b_kwargs["ignore_review_warnings"] = (
+                        ignore_review_warnings
+                    )
                 phase_b_result = phase_b.run_phase_b_for_page(
-                    metadata, out_dir, target_lang, style, provider
+                    metadata,
+                    out_dir,
+                    target_lang,
+                    style,
+                    provider,
+                    **phase_b_kwargs,
                 )
 
             page_diagnostics = _phase_b_diagnostics_payload(phase_b_result)

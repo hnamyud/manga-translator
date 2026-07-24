@@ -10,6 +10,7 @@ import logging
 import time
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -19,8 +20,8 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 from pipeline import config as _config
 from pipeline.font_registry import (
     FontProfile,
-    font_supports_characters,
     font_supports_vietnamese,
+    resolve_fallback_fonts,
     resolve_font_profile,
 )
 from pipeline.ocr import BubbleBox
@@ -111,7 +112,16 @@ def _multiline_bbox(
     lines: tuple[str, ...] | list[str],
     font: ImageFont.FreeTypeFont,
     line_gap_em: float = 0.08,
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> tuple[float, float, float, float]:
+    if fallback_by_glyph:
+        return _mixed_multiline_bbox(
+            draw,
+            lines,
+            font,
+            fallback_by_glyph,
+            line_gap_em=line_gap_em,
+        )
     return draw.multiline_textbbox(
         (0, 0),
         "\n".join(lines),
@@ -125,9 +135,18 @@ def _text_width(
     draw: ImageDraw.ImageDraw,
     text: str,
     font: ImageFont.FreeTypeFont,
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> float:
     if not text:
         return 0
+    if fallback_by_glyph:
+        bbox, _advance = _mixed_line_bbox(
+            draw,
+            text,
+            font,
+            fallback_by_glyph,
+        )
+        return bbox[2] - bbox[0]
     left, _top, right, _bottom = draw.multiline_textbbox(
         (0, 0), text, font=font, spacing=_line_spacing(font), align="center"
     )
@@ -150,12 +169,22 @@ def _split_oversized_word(
     font: ImageFont.FreeTypeFont,
     max_width: int,
     draw: ImageDraw.ImageDraw,
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> list[str]:
     chunks: list[str] = []
     current = ""
     for cluster in _text_clusters(word):
         trial = f"{current}{cluster}"
-        if current and _text_width(draw, trial, font) > max_width:
+        if (
+            current
+            and _text_width(
+                draw,
+                trial,
+                font,
+                fallback_by_glyph,
+            )
+            > max_width
+        ):
             chunks.append(current)
             current = cluster
         else:
@@ -170,6 +199,7 @@ def _wrap_text_result(
     font: ImageFont.FreeTypeFont,
     max_width: int,
     draw: ImageDraw.ImageDraw | None = None,
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> _WrapResult:
     """Wrap words while preserving user-supplied line breaks."""
     normalized = _normalize_text(text)
@@ -189,7 +219,15 @@ def _wrap_text_result(
         current = ""
         for word in words:
             trial = f"{current} {word}".strip()
-            if _text_width(measure, trial, font) <= max_width:
+            if (
+                _text_width(
+                    measure,
+                    trial,
+                    font,
+                    fallback_by_glyph,
+                )
+                <= max_width
+            ):
                 current = trial
                 continue
 
@@ -197,11 +235,25 @@ def _wrap_text_result(
                 lines.append(current)
                 current = ""
 
-            if _text_width(measure, word, font) <= max_width:
+            if (
+                _text_width(
+                    measure,
+                    word,
+                    font,
+                    fallback_by_glyph,
+                )
+                <= max_width
+            ):
                 current = word
                 continue
 
-            chunks = _split_oversized_word(word, font, max_width, measure)
+            chunks = _split_oversized_word(
+                word,
+                font,
+                max_width,
+                measure,
+                fallback_by_glyph,
+            )
             if len(chunks) > 1:
                 hard_splits += 1
             lines.extend(chunks[:-1])
@@ -337,6 +389,7 @@ def _fit_font_size_legacy(
     *,
     page_height: int,
     settings: dict | None = None,
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> _LegacyFitSearch:
     """Fit legacy centered text with the configured page-relative scale.
 
@@ -372,21 +425,45 @@ def _fit_font_size_legacy(
         if usable_w <= 0 or usable_h <= 0:
             continue
 
-        wrapped = _wrap_text_result(text, font, usable_w, measure)
-        bbox = measure.multiline_textbbox(
-            (0, 0),
-            "\n".join(wrapped.lines),
-            font=font,
-            spacing=_line_spacing(font, profile.line_gap_em),
-            align="center",
-            stroke_width=stroke_width,
+        wrapped = _wrap_text_result(
+            text,
+            font,
+            usable_w,
+            measure,
+            fallback_by_glyph,
         )
+        if fallback_by_glyph:
+            bbox = _mixed_multiline_bbox(
+                measure,
+                wrapped.lines,
+                font,
+                fallback_by_glyph,
+                line_gap_em=profile.line_gap_em,
+                stroke_width=stroke_width,
+            )
+        else:
+            bbox = measure.multiline_textbbox(
+                (0, 0),
+                "\n".join(wrapped.lines),
+                font=font,
+                spacing=_line_spacing(font, profile.line_gap_em),
+                align="center",
+                stroke_width=stroke_width,
+            )
         block_w = bbox[2] - bbox[0]
         block_h = bbox[3] - bbox[1]
         if block_w > usable_w or block_h > usable_h:
             continue
 
-        widths = [_text_width(measure, line, font) for line in wrapped.lines]
+        widths = [
+            _text_width(
+                measure,
+                line,
+                font,
+                fallback_by_glyph,
+            )
+            for line in wrapped.lines
+        ]
         widest = max(widths, default=0.0)
         raggedness = sum((widest - width) ** 2 for width in widths) / max(
             usable_w * usable_w, 1
@@ -470,6 +547,7 @@ def _wrap_paragraph_dp(
     max_width: int,
     draw: ImageDraw.ImageDraw,
     width_cache: dict[tuple[int, str], float] | None = None,
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> tuple[str, ...] | None:
     """Balanced word wrapping without ever splitting a word or punctuation."""
     if not words:
@@ -480,7 +558,12 @@ def _wrap_paragraph_dp(
         key = (font.size, value)
         measured = cache.get(key)
         if measured is None:
-            measured = _text_width(draw, value, font)
+            measured = _text_width(
+                draw,
+                value,
+                font,
+                fallback_by_glyph,
+            )
             cache[key] = measured
         return measured
 
@@ -500,7 +583,10 @@ def _wrap_paragraph_dp(
             width = width_of(line)
             if width > max_width:
                 break
-            if line and line[0] in _ORPHAN_LINE_START:
+            # Leading punctuation is valid at the start of the paragraph
+            # (for example an intentional Vietnamese hesitation "...ta").
+            # It is only an orphan when wrapping would move it to a later line.
+            if start > 0 and line and line[0] in _ORPHAN_LINE_START:
                 continue
             slack = max_width - width
             # The final line is allowed to be shorter, but not free: a small
@@ -533,11 +619,17 @@ def _wrap_text_dp(
     max_width: int,
     draw: ImageDraw.ImageDraw,
     width_cache: dict[tuple[int, str], float] | None = None,
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> tuple[str, ...] | None:
     lines: list[str] = []
     for paragraph in _normalize_text(text).split("\n"):
         wrapped = _wrap_paragraph_dp(
-            paragraph.split(), font, max_width, draw, width_cache
+            paragraph.split(),
+            font,
+            max_width,
+            draw,
+            width_cache,
+            fallback_by_glyph,
         )
         if wrapped is None:
             return None
@@ -564,6 +656,7 @@ def _fit_font_size_v2(
     page_height: int,
     mode_override: str = "",
     settings: dict | None = None,
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> LayoutFit | None:
     """Fit one block using page-normalized size and balanced DP wrapping."""
     cfg = settings or {}
@@ -596,12 +689,23 @@ def _fit_font_size_v2(
                     font = ImageFont.truetype(str(profile.path), size)
                     font_cache[size] = font
                 lines = _wrap_text_dp(
-                    text, font, layout_width, measure, width_cache
+                    text,
+                    font,
+                    layout_width,
+                    measure,
+                    width_cache,
+                    fallback_by_glyph,
                 )
                 if lines is None:
                     evaluation_cache[size] = None
                     return None
-                bbox = _multiline_bbox(measure, lines, font, profile.line_gap_em)
+                bbox = _multiline_bbox(
+                    measure,
+                    lines,
+                    font,
+                    profile.line_gap_em,
+                    fallback_by_glyph,
+                )
                 block_w = bbox[2] - bbox[0]
                 block_h = bbox[3] - bbox[1]
                 if block_w > layout_width or block_h > usable_h:
@@ -611,7 +715,12 @@ def _fit_font_size_v2(
                 for line in lines:
                     key = (font.size, line)
                     if key not in width_cache:
-                        width_cache[key] = _text_width(measure, line, font)
+                        width_cache[key] = _text_width(
+                            measure,
+                            line,
+                            font,
+                            fallback_by_glyph,
+                        )
                     widths.append(width_cache[key])
                 widest = max(widths, default=0.0)
                 raggedness = sum((widest - width) ** 2 for width in widths) / max(layout_width * layout_width, 1)
@@ -891,6 +1000,278 @@ def _region_render_box(region) -> tuple[int, int, int, int]:
     return x1, y1, x2 - x1, y2 - y1
 
 
+def _fallback_diagnostics(
+    fallback_by_glyph: dict[str, FontProfile],
+) -> dict[str, object]:
+    """Return stable JSON diagnostics for a glyph-level fallback plan."""
+    grouped: dict[str, dict[str, object]] = {}
+    chain: list[dict[str, object]] = []
+    glyph_map: dict[str, str] = {}
+    for glyph, profile in fallback_by_glyph.items():
+        glyph_map[glyph] = profile.id
+        item = grouped.get(profile.id)
+        if item is None:
+            item = {
+                "font_id": profile.id,
+                "font_file": profile.path.name,
+                "glyphs": [],
+            }
+            grouped[profile.id] = item
+            chain.append(item)
+        glyphs = item["glyphs"]
+        if isinstance(glyphs, list):
+            glyphs.append(glyph)
+    return {
+        "fallback_fonts": chain,
+        "fallback_glyph_map": glyph_map,
+    }
+
+
+def _fallback_plan(
+    text: str,
+    profile: FontProfile,
+    *,
+    role: str,
+) -> tuple[dict[str, FontProfile], tuple[str, ...]]:
+    """Resolve the exact secondary fonts used by the rasterizer."""
+    return resolve_fallback_fonts(text, profile, role=role)
+
+
+@lru_cache(maxsize=128)
+def _load_fallback_font(
+    path: str,
+    size: int,
+    sha256: str,
+) -> ImageFont.FreeTypeFont:
+    del sha256  # Part of the cache key so replacing a user font invalidates it.
+    return ImageFont.truetype(path, size)
+
+
+def _font_runs(
+    text: str,
+    primary_font: ImageFont.FreeTypeFont,
+    fallback_by_glyph: dict[str, FontProfile],
+    fallback_fonts: dict[str, ImageFont.FreeTypeFont] | None = None,
+) -> list[tuple[ImageFont.FreeTypeFont, str]]:
+    """Split a line only where the selected font changes.
+
+    Keeping supported Vietnamese characters in contiguous primary-font runs
+    preserves shaping and kerning.  Only the missing symbol itself is handed
+    to a fallback font.
+    """
+    loaded_fallbacks = (
+        fallback_fonts
+        if fallback_fonts is not None
+        else {
+            profile.id: _load_fallback_font(
+                str(profile.path),
+                primary_font.size,
+                profile.sha256,
+            )
+            for profile in dict.fromkeys(fallback_by_glyph.values())
+        }
+    )
+    runs: list[tuple[ImageFont.FreeTypeFont, str]] = []
+    for char in text:
+        profile = fallback_by_glyph.get(char)
+        if profile is None:
+            selected = primary_font
+        else:
+            selected = loaded_fallbacks[profile.id]
+
+        # A variation selector belongs to the preceding base glyph even when
+        # the registry reports no standalone glyph for the selector.
+        if char == "\ufe0f" and runs:
+            prior_font, prior_text = runs[-1]
+            runs[-1] = (prior_font, prior_text + char)
+        elif runs and runs[-1][0] is selected:
+            prior_font, prior_text = runs[-1]
+            runs[-1] = (prior_font, prior_text + char)
+        else:
+            runs.append((selected, char))
+    return runs
+
+
+def _mixed_line_bbox(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    primary_font: ImageFont.FreeTypeFont,
+    fallback_by_glyph: dict[str, FontProfile],
+    *,
+    fallback_fonts: dict[str, ImageFont.FreeTypeFont] | None = None,
+    baseline: float = 0,
+    stroke_width: int = 0,
+) -> tuple[tuple[float, float, float, float], float]:
+    """Measure the same mixed-font line later handed to ``draw.text``."""
+    loaded_fallbacks = (
+        fallback_fonts
+        if fallback_fonts is not None
+        else {
+            profile.id: _load_fallback_font(
+                str(profile.path),
+                primary_font.size,
+                profile.sha256,
+            )
+            for profile in dict.fromkeys(fallback_by_glyph.values())
+        }
+    )
+    cursor = 0.0
+    left = float("inf")
+    top = float("inf")
+    right = float("-inf")
+    bottom = float("-inf")
+    for run_font, run_text in _font_runs(
+        text,
+        primary_font,
+        fallback_by_glyph,
+        loaded_fallbacks,
+    ):
+        run_box = draw.textbbox(
+            (cursor, baseline),
+            run_text,
+            font=run_font,
+            anchor="ls",
+            stroke_width=stroke_width,
+        )
+        left = min(left, float(run_box[0]))
+        top = min(top, float(run_box[1]))
+        right = max(right, float(run_box[2]))
+        bottom = max(bottom, float(run_box[3]))
+        cursor += float(draw.textlength(run_text, font=run_font))
+    if left == float("inf"):
+        return (0.0, baseline, 0.0, baseline), 0.0
+    return (left, top, right, bottom), cursor
+
+
+def _mixed_multiline_bbox(
+    draw: ImageDraw.ImageDraw,
+    lines: tuple[str, ...] | list[str],
+    primary_font: ImageFont.FreeTypeFont,
+    fallback_by_glyph: dict[str, FontProfile],
+    *,
+    line_gap_em: float,
+    stroke_width: int = 0,
+) -> tuple[float, float, float, float]:
+    """Measure a multiline fallback block using its real fonts and baselines."""
+    fallback_fonts = {
+        profile.id: _load_fallback_font(
+            str(profile.path),
+            primary_font.size,
+            profile.sha256,
+        )
+        for profile in dict.fromkeys(fallback_by_glyph.values())
+    }
+    all_fonts = (primary_font, *fallback_fonts.values())
+    max_ascent = max(font.getmetrics()[0] for font in all_fonts)
+    max_descent = max(font.getmetrics()[1] for font in all_fonts)
+    line_step = max_ascent + max_descent + _line_spacing(
+        primary_font,
+        line_gap_em,
+    )
+    left = float("inf")
+    top = float("inf")
+    right = float("-inf")
+    bottom = float("-inf")
+    for line_index, line in enumerate(lines):
+        line_box, _advance = _mixed_line_bbox(
+            draw,
+            line,
+            primary_font,
+            fallback_by_glyph,
+            fallback_fonts=fallback_fonts,
+            baseline=line_index * line_step,
+            stroke_width=stroke_width,
+        )
+        if not line:
+            continue
+        left = min(left, line_box[0])
+        top = min(top, line_box[1])
+        right = max(right, line_box[2])
+        bottom = max(bottom, line_box[3])
+    if left == float("inf"):
+        return (0.0, 0.0, 0.0, 0.0)
+    return left, top, right, bottom
+
+
+def _draw_multiline_with_fallbacks(
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    primary_font: ImageFont.FreeTypeFont,
+    lines: tuple[str, ...] | list[str],
+    fill,
+    fallback_by_glyph: dict[str, FontProfile],
+    *,
+    line_gap_em: float,
+    stroke_width: int,
+) -> None:
+    """Draw a centered multiline block with a shared baseline per line."""
+    x, y, width, height = box
+    fallback_fonts = {
+        profile.id: _load_fallback_font(
+            str(profile.path),
+            primary_font.size,
+            profile.sha256,
+        )
+        for profile in dict.fromkeys(fallback_by_glyph.values())
+    }
+    all_fonts = (primary_font, *fallback_fonts.values())
+    max_ascent = max(font.getmetrics()[0] for font in all_fonts)
+    max_descent = max(font.getmetrics()[1] for font in all_fonts)
+    line_step = max_ascent + max_descent + _line_spacing(
+        primary_font,
+        line_gap_em,
+    )
+
+    measured_lines: list[
+        tuple[list[tuple[ImageFont.FreeTypeFont, str, float]], float, int]
+    ] = []
+    block_top = float("inf")
+    block_bottom = float("-inf")
+    for line_index, line in enumerate(lines):
+        baseline = line_index * line_step
+        cursor = 0.0
+        positioned_runs: list[tuple[ImageFont.FreeTypeFont, str, float]] = []
+        for run_font, run_text in _font_runs(
+            line,
+            primary_font,
+            fallback_by_glyph,
+            fallback_fonts,
+        ):
+            positioned_runs.append((run_font, run_text, cursor))
+            run_box = draw.textbbox(
+                (cursor, baseline),
+                run_text,
+                font=run_font,
+                anchor="ls",
+                stroke_width=stroke_width,
+            )
+            block_top = min(block_top, float(run_box[1]))
+            block_bottom = max(block_bottom, float(run_box[3]))
+            cursor += float(draw.textlength(run_text, font=run_font))
+        measured_lines.append((positioned_runs, cursor, baseline))
+
+    if block_top == float("inf"):
+        return
+
+    # Each line is independently centered, matching Pillow's multiline
+    # ``align="center"`` behavior.  Vertical centering uses the union of the
+    # real mixed-font glyph bounds, which is also the alpha later validated.
+    block_height = block_bottom - block_top
+    shift_y = y + (height - block_height) / 2 - block_top
+    for positioned_runs, line_width, baseline in measured_lines:
+        shift_x = x + (width - line_width) / 2
+        for run_font, run_text, cursor in positioned_runs:
+            draw.text(
+                (shift_x + cursor, shift_y + baseline),
+                run_text,
+                fill=fill,
+                font=run_font,
+                anchor="ls",
+                stroke_width=stroke_width,
+                stroke_fill=fill,
+            )
+
+
 def _draw_multiline_centered(
     draw: ImageDraw.ImageDraw,
     box: tuple[int, int, int, int],
@@ -900,8 +1281,22 @@ def _draw_multiline_centered(
     *,
     line_gap_em: float = 0.08,
     stroke_width: int = 0,
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> None:
     """Measure and draw the exact same multiline block, centered in *box*."""
+    if fallback_by_glyph:
+        _draw_multiline_with_fallbacks(
+            draw,
+            box,
+            font,
+            lines,
+            fill,
+            fallback_by_glyph,
+            line_gap_em=line_gap_em,
+            stroke_width=stroke_width,
+        )
+        return
+
     x, y, width, height = box
     rendered_text = "\n".join(lines)
     spacing = _line_spacing(font, line_gap_em)
@@ -1011,21 +1406,141 @@ def _rasterize_fit(
     canvas_size: tuple[int, int],
     fit: LayoutFit,
     profile: FontProfile,
+    *,
+    fill: str = "black",
+    role: str = "dialogue",
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> tuple[Image.Image, np.ndarray, int]:
     layer = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
     stroke_width = max(0, int(round(fit.font.size * profile.stroke_em)))
+    if fallback_by_glyph is None:
+        fallback_by_glyph, _unresolved = _fallback_plan(
+            "\n".join(fit.lines),
+            profile,
+            role=role,
+        )
     _draw_multiline_centered(
         draw,
         fit.box,
         fit.font,
         fit.lines,
-        "black",
+        fill,
         line_gap_em=profile.line_gap_em,
         stroke_width=stroke_width,
+        fallback_by_glyph=fallback_by_glyph,
     )
     alpha = np.asarray(layer.getchannel("A"), dtype=np.uint8)
     return layer, alpha, stroke_width
+
+
+@dataclass(frozen=True, slots=True)
+class _TextPaint:
+    """Contrast diagnostics for one rendered text block."""
+
+    fill: str
+    color: str
+    background_luminance: float
+    contrast_ratio: float
+
+
+def _contrast_text_paint(
+    image_bgr: np.ndarray,
+    alpha: np.ndarray,
+    region,
+    *,
+    font_size: int,
+) -> _TextPaint:
+    """Choose black or white from the cleaned pixels local to the glyphs.
+
+    Manga dialogue is usually black on white, while narration and ambient
+    captions are commonly placed on solid black banners.  Region type is not
+    a reliable color signal, so sample the actual inpainted background.  A
+    small dilation makes the estimate robust to antialiasing and a few
+    surviving source-glyph pixels.
+    """
+    support = np.asarray(alpha, dtype=np.uint8) > 0
+    if support.shape != image_bgr.shape[:2] or not np.any(support):
+        return _TextPaint("black", "#000000", 1.0, 21.0)
+
+    radius = max(1, min(9, int(round(max(1, font_size) * 0.08))))
+    kernel_size = radius * 2 + 1
+    local = cv2.dilate(
+        support.astype(np.uint8),
+        np.ones((kernel_size, kernel_size), dtype=np.uint8),
+        iterations=1,
+    ) > 0
+    if region is not None:
+        safe = _region_render_mask(region, image_bgr.shape) > 0
+        constrained = local & safe
+        if np.any(constrained):
+            local = constrained
+
+    pixels = image_bgr[local]
+    if not len(pixels):
+        return _TextPaint("black", "#000000", 1.0, 21.0)
+
+    # OpenCV images are BGR. Convert sRGB channels to linear light before
+    # applying the WCAG relative-luminance contrast calculation.
+    rgb = pixels[:, ::-1].astype(np.float32) / 255.0
+    linear = np.where(
+        rgb <= 0.04045,
+        rgb / 12.92,
+        ((rgb + 0.055) / 1.055) ** 2.4,
+    )
+    luminance = (
+        0.2126 * linear[:, 0]
+        + 0.7152 * linear[:, 1]
+        + 0.0722 * linear[:, 2]
+    )
+    background = float(np.median(luminance))
+    black_contrast = (luminance + 0.05) / 0.05
+    white_contrast = 1.05 / (luminance + 0.05)
+    black_typical = float(np.median(black_contrast))
+    white_typical = float(np.median(white_contrast))
+    # Report a conservative lower-quintile score. The median selects the
+    # foreground, so residual source pixels can occupy a meaningful minority
+    # of the sample without making a dark banner choose black again.
+    black_score = float(np.percentile(black_contrast, 20))
+    white_score = float(np.percentile(white_contrast, 20))
+    if white_typical > black_typical:
+        return _TextPaint("white", "#ffffff", background, white_score)
+    return _TextPaint("black", "#000000", background, black_score)
+
+
+def _rasterize_contrast_fit(
+    image_bgr: np.ndarray,
+    region,
+    fit: LayoutFit,
+    profile: FontProfile,
+    *,
+    role: str = "dialogue",
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
+) -> tuple[Image.Image, int, _TextPaint]:
+    """Rasterize a fit with a foreground visible on its local background."""
+    layer, alpha, stroke_width = _rasterize_fit(
+        (image_bgr.shape[1], image_bgr.shape[0]),
+        fit,
+        profile,
+        role=role,
+        fallback_by_glyph=fallback_by_glyph,
+    )
+    paint = _contrast_text_paint(
+        image_bgr,
+        alpha,
+        region,
+        font_size=fit.font.size,
+    )
+    if paint.fill != "black":
+        layer, _alpha, stroke_width = _rasterize_fit(
+            (image_bgr.shape[1], image_bgr.shape[0]),
+            fit,
+            profile,
+            fill=paint.fill,
+            role=role,
+            fallback_by_glyph=fallback_by_glyph,
+        )
+    return layer, stroke_width, paint
 
 
 def _validate_fit(
@@ -1035,9 +1550,18 @@ def _validate_fit(
     canvas_size: tuple[int, int],
     image_shape: tuple[int, ...],
     extra_obstacle: np.ndarray | None = None,
+    *,
+    role: str = "dialogue",
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> tuple[Image.Image, int, int, int]:
     """Validate the exact raster glyphs against clearance and obstacles."""
-    layer, alpha, stroke_width = _rasterize_fit(canvas_size, fit, profile)
+    layer, alpha, stroke_width = _rasterize_fit(
+        canvas_size,
+        fit,
+        profile,
+        role=role,
+        fallback_by_glyph=fallback_by_glyph,
+    )
     glyph = alpha > 0
     safe = _region_render_mask(region, image_shape) > 0
     clearance = max(1, int(np.ceil(fit.font.size * 0.15)))
@@ -1059,6 +1583,9 @@ def _plan_region_v2(
     image_shape: tuple[int, ...],
     canvas_size: tuple[int, int],
     settings: dict,
+    *,
+    role: str = "dialogue",
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> tuple[LayoutFit, Image.Image, int] | None:
     """Generate at most eight slots and return the best hard-valid layout."""
     boxes = _candidate_region_boxes(region, image_shape, limit=8)
@@ -1077,11 +1604,18 @@ def _plan_region_v2(
             page_height=page_height,
             mode_override=mode_override,
             settings=settings,
+            fallback_by_glyph=fallback_by_glyph,
         )
         if fit is None:
             continue
         layer, outside, collisions, stroke_width = _validate_fit(
-            fit, profile, region, canvas_size, image_shape
+            fit,
+            profile,
+            region,
+            canvas_size,
+            image_shape,
+            role=role,
+            fallback_by_glyph=fallback_by_glyph,
         )
         if outside or collisions:
             continue
@@ -1113,7 +1647,10 @@ class _BlockRequest:
     text: str
     source_span_ids: tuple[str, ...]
     profile: FontProfile
+    fallback_by_glyph: dict[str, FontProfile]
+    unresolved_glyphs: tuple[str, ...]
     anchor: tuple[float, float]
+    role: str = "dialogue"
     locked: bool = False
     locked_box: tuple[int, int, int, int] | None = None
 
@@ -1130,11 +1667,20 @@ class _BlockCandidate:
 def _rasterize_fit_local(
     fit: LayoutFit,
     profile: FontProfile,
+    *,
+    role: str = "dialogue",
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> tuple[np.ndarray, int]:
     _x, _y, width, height = fit.box
     layer = Image.new("L", (width, height), 0)
     draw = ImageDraw.Draw(layer)
     stroke_width = max(0, int(round(fit.font.size * profile.stroke_em)))
+    if fallback_by_glyph is None:
+        fallback_by_glyph, _unresolved = _fallback_plan(
+            "\n".join(fit.lines),
+            profile,
+            role=role,
+        )
     _draw_multiline_centered(
         draw,
         (0, 0, width, height),
@@ -1143,6 +1689,7 @@ def _rasterize_fit_local(
         255,
         line_gap_em=profile.line_gap_em,
         stroke_width=stroke_width,
+        fallback_by_glyph=fallback_by_glyph,
     )
     return np.asarray(layer, dtype=np.uint8) > 0, stroke_width
 
@@ -1151,11 +1698,27 @@ def _region_processable(region, target_lang: str) -> bool:
     return render_processing_enabled_for_target(region, target_lang)
 
 
+def _render_font_source(render_meta: dict) -> str:
+    source = str(render_meta.get("font_source") or "")
+    if source in {"settings", "override"}:
+        return source
+    # Legacy metadata did not distinguish a user override from the resolved
+    # font diagnostic. Preserve an existing ID as an override; newly rendered
+    # regions are stamped explicitly below so future Settings changes work.
+    return "override" if render_meta.get("font_id") else "settings"
+
+
 def _resolve_region_profile(region, settings: dict) -> tuple[FontProfile | None, str]:
     render_meta = getattr(region, "render", {}) or {}
     role = "narration" if getattr(region, "type", "dialogue") == "ambient" else "dialogue"
+    font_source = _render_font_source(render_meta)
     configured_id = str(
-        render_meta.get("font_id") or settings.get(f"{role}_font_id") or ""
+        (
+            render_meta.get("font_id")
+            if font_source == "override"
+            else settings.get(f"{role}_font_id")
+        )
+        or ""
     )
     profile = resolve_font_profile(configured_id, role=role)
     if profile is None or (configured_id and profile.id != configured_id):
@@ -1206,6 +1769,11 @@ def _block_requests_for_region(
     case_mode: str,
 ) -> list[_BlockRequest]:
     render_meta = getattr(region, "render", {}) or {}
+    role = (
+        "narration"
+        if getattr(region, "type", "dialogue") == "ambient"
+        else "dialogue"
+    )
     locked_blocks = [
         block
         for block in (render_meta.get("blocks", ()) or ())
@@ -1226,6 +1794,11 @@ def _block_requests_for_region(
                 continue
             box = tuple(int(value) for value in box_value)
             source_ids = tuple(str(value) for value in block.get("source_span_ids", ()))
+            fallback_by_glyph, unresolved_glyphs = _fallback_plan(
+                text,
+                profile,
+                role=role,
+            )
             requests.append(
                 _BlockRequest(
                     region=region,
@@ -1233,7 +1806,10 @@ def _block_requests_for_region(
                     text=text,
                     source_span_ids=source_ids,
                     profile=profile,
+                    fallback_by_glyph=fallback_by_glyph,
+                    unresolved_glyphs=unresolved_glyphs,
                     anchor=(box[0] + box[2] / 2, box[1] + box[3] / 2),
+                    role=role,
                     locked=True,
                     locked_box=box,
                 )
@@ -1244,32 +1820,50 @@ def _block_requests_for_region(
     segments = _translation_segment_values(region, target_lang)
     if len(segments) > 1:
         for index, (text, source_ids, segment_id) in enumerate(segments):
+            rendered_text = _apply_case_mode(text, case_mode)
+            fallback_by_glyph, unresolved_glyphs = _fallback_plan(
+                rendered_text,
+                profile,
+                role=role,
+            )
             requests.append(
                 _BlockRequest(
                     region=region,
                     block_id=f"{region.id}:block:{index}:{segment_id}",
-                    text=_apply_case_mode(text, case_mode),
+                    text=rendered_text,
                     source_span_ids=source_ids,
                     profile=profile,
+                    fallback_by_glyph=fallback_by_glyph,
+                    unresolved_glyphs=unresolved_glyphs,
                     anchor=_span_anchor(region, source_ids),
+                    role=role,
                 )
             )
         return requests
 
     text = str((getattr(region, "translations", {}) or {}).get(target_lang, "")).strip()
     if text:
+        rendered_text = _apply_case_mode(text, case_mode)
+        fallback_by_glyph, unresolved_glyphs = _fallback_plan(
+            rendered_text,
+            profile,
+            role=role,
+        )
         requests.append(
             _BlockRequest(
                 region=region,
                 block_id=f"{region.id}:block:0",
-                text=_apply_case_mode(text, case_mode),
+                text=rendered_text,
                 source_span_ids=tuple(
                     span.id
                     for span in (getattr(region, "spans", ()) or ())
                     if (span.text or "").strip()
                 ),
                 profile=profile,
+                fallback_by_glyph=fallback_by_glyph,
+                unresolved_glyphs=unresolved_glyphs,
                 anchor=_source_anchor(region),
+                role=role,
             )
         )
     return requests
@@ -1360,10 +1954,16 @@ def _block_candidates(
             page_height=image_shape[0],
             mode_override=mode_override,
             settings=settings,
+            fallback_by_glyph=request.fallback_by_glyph,
         )
         if fit is None:
             continue
-        glyph, stroke_width = _rasterize_fit_local(fit, request.profile)
+        glyph, stroke_width = _rasterize_fit_local(
+            fit,
+            request.profile,
+            role=request.role,
+            fallback_by_glyph=request.fallback_by_glyph,
+        )
         x, y, width, height = fit.box
         clearance = max(1, int(np.ceil(fit.font.size * 0.15)))
         distance_crop = safe_distance[y : y + height, x : x + width]
@@ -1468,6 +2068,7 @@ def _render_v2_groups(
     """Plan layout groups jointly and persist deterministic render blocks."""
     handled: set[int] = set()
     eligible: list[tuple[object, FontProfile]] = []
+    case_default = str(settings.get("case_mode") or "preserve")
     for region in regions:
         if not _region_processable(region, target_lang):
             continue
@@ -1476,6 +2077,7 @@ def _render_v2_groups(
         if not ((getattr(region, "translations", {}) or {}).get(target_lang, "") or "").strip():
             continue
         render_meta = dict(getattr(region, "render", {}) or {})
+        render_meta["font_source"] = _render_font_source(render_meta)
         use_v2 = bool(
             render_meta.get("layout_engine") == "v2"
             or settings.get("layout_engine_v2", False)
@@ -1499,26 +2101,36 @@ def _render_v2_groups(
             (getattr(region, "translations", {}) or {}).get(target_lang, "")
             or ""
         )
-        required_glyphs = "".join(
-            dict.fromkeys(
-                char for char in translated_text if not char.isspace()
-            )
+        translated_text = _apply_case_mode(
+            translated_text,
+            str(render_meta.get("case_mode") or case_default),
         )
-        if required_glyphs and not font_supports_characters(
-            profile.path,
-            required_glyphs,
-        ):
+        role = (
+            "narration"
+            if getattr(region, "type", "dialogue") == "ambient"
+            else "dialogue"
+        )
+        fallback_by_glyph, unresolved_glyphs = _fallback_plan(
+            translated_text,
+            profile,
+            role=role,
+        )
+        render_meta.update(_fallback_diagnostics(fallback_by_glyph))
+        if unresolved_glyphs:
             render_meta.update(
                 {
                     "status": "font_unavailable",
                     "font_id": profile.id,
                     "font_file": profile.path.name,
                     "reject_reason": "font_missing_glyphs",
+                    "missing_glyphs": list(unresolved_glyphs),
                 }
             )
             region.render = render_meta
             _mark_review(region, "font_unavailable")
             continue
+        render_meta["missing_glyphs"] = []
+        region.render = render_meta
         eligible.append((region, profile))
 
     if not eligible:
@@ -1539,7 +2151,6 @@ def _render_v2_groups(
         group_id = str(getattr(region, "layout_group_id", None) or f"layout:{region.id}")
         groups.setdefault(group_id, []).append((region, profile))
 
-    case_default = str(settings.get("case_mode") or "preserve")
     for group_id in sorted(groups):
         planner_started = time.perf_counter()
         members = sorted(groups[group_id], key=lambda item: (getattr(item[0], "reading_order", 0), str(item[0].id)))
@@ -1550,6 +2161,58 @@ def _render_v2_groups(
             requests.extend(
                 _block_requests_for_region(region, target_lang, profile, case_mode)
             )
+        invalid_region_ids = {
+            id(request.region)
+            for request in requests
+            if request.unresolved_glyphs
+        }
+        if invalid_region_ids:
+            for region, profile in members:
+                if id(region) not in invalid_region_ids:
+                    continue
+                affected = [
+                    request
+                    for request in requests
+                    if request.region is region
+                ]
+                unresolved = tuple(
+                    dict.fromkeys(
+                        glyph
+                        for request in affected
+                        for glyph in request.unresolved_glyphs
+                    )
+                )
+                fallback_by_glyph = {
+                    glyph: fallback_profile
+                    for request in affected
+                    for glyph, fallback_profile
+                    in request.fallback_by_glyph.items()
+                }
+                render_meta = dict(getattr(region, "render", {}) or {})
+                render_meta.update(_fallback_diagnostics(fallback_by_glyph))
+                render_meta.update(
+                    {
+                        "status": "font_unavailable",
+                        "font_id": profile.id,
+                        "font_file": profile.path.name,
+                        "reject_reason": "font_missing_glyphs",
+                        "missing_glyphs": list(unresolved),
+                    }
+                )
+                region.render = render_meta
+                _mark_review(region, "font_unavailable")
+            members = [
+                member
+                for member in members
+                if id(member[0]) not in invalid_region_ids
+            ]
+            requests = [
+                request
+                for request in requests
+                if id(request.region) not in invalid_region_ids
+            ]
+            if not requests:
+                continue
         candidate_sets = [
             _block_candidates(
                 request,
@@ -1586,11 +2249,18 @@ def _render_v2_groups(
             continue
 
         by_region: dict[int, list[_BlockCandidate]] = {}
+        paint_by_candidate: dict[int, _TextPaint] = {}
         for candidate in selected:
             by_region.setdefault(id(candidate.request.region), []).append(candidate)
-            layer, _alpha, _stroke = _rasterize_fit(
-                pil_img.size, candidate.fit, candidate.request.profile
+            layer, _stroke, paint = _rasterize_contrast_fit(
+                image_bgr,
+                candidate.request.region,
+                candidate.fit,
+                candidate.request.profile,
+                role=candidate.request.role,
+                fallback_by_glyph=candidate.request.fallback_by_glyph,
             )
+            paint_by_candidate[id(candidate)] = paint
             _composite_region_text(pil_img, layer, candidate.request.region)
 
         for region, profile in members:
@@ -1606,8 +2276,9 @@ def _render_v2_groups(
                 obstacle_payload = None if encoded_obstacle is None else encoded_obstacle.to_dict()
             except (TypeError, ValueError):
                 obstacle_payload = None
-            blocks = [
-                {
+            blocks = []
+            for candidate in chosen:
+                blocks.append({
                     "id": candidate.request.block_id,
                     "text": candidate.request.text,
                     "source_span_ids": list(candidate.request.source_span_ids),
@@ -1617,10 +2288,25 @@ def _render_v2_groups(
                     "mode": candidate.fit.mode,
                     "occupancy": round(candidate.fit.occupancy, 6),
                     "raggedness": round(candidate.fit.raggedness, 6),
+                    "text_color": paint_by_candidate[id(candidate)].color,
+                    "background_luminance": round(
+                        paint_by_candidate[id(candidate)].background_luminance,
+                        6,
+                    ),
+                    "text_contrast_ratio": round(
+                        paint_by_candidate[id(candidate)].contrast_ratio,
+                        3,
+                    ),
                     "locked": candidate.request.locked,
-                }
+                    **_fallback_diagnostics(
+                        candidate.request.fallback_by_glyph
+                    ),
+                })
+            chosen_paints = [
+                paint_by_candidate[id(candidate)]
                 for candidate in chosen
             ]
+            text_colors = {paint.color for paint in chosen_paints}
             render_meta.update(
                 {
                     "status": "rendered",
@@ -1644,7 +2330,34 @@ def _render_v2_groups(
                     "planner_ms": round(planner_ms, 3),
                     "obstacle_mask": obstacle_payload,
                     "blocks": blocks,
+                    "text_color": (
+                        next(iter(text_colors))
+                        if len(text_colors) == 1
+                        else "mixed"
+                    ),
+                    "background_luminance": round(
+                        float(
+                            np.median(
+                                [
+                                    paint.background_luminance
+                                    for paint in chosen_paints
+                                ]
+                            )
+                        ),
+                        6,
+                    ),
+                    "text_contrast_ratio": round(
+                        min(
+                            (
+                                paint.contrast_ratio
+                                for paint in chosen_paints
+                            ),
+                            default=0.0,
+                        ),
+                        3,
+                    ),
                     "reject_reason": None,
+                    "missing_glyphs": [],
                 }
             )
             region.render = render_meta
@@ -1692,12 +2405,25 @@ def render_text(
             continue
 
         text_vi = _apply_case_mode(text_vi, str(settings.get("case_mode") or "preserve"))
+        fallback_by_glyph, unresolved_glyphs = _fallback_plan(
+            text_vi,
+            profile,
+            role="dialogue",
+        )
+        if unresolved_glyphs:
+            logger.warning(
+                "Skipping box %s: no font covers %s",
+                box.id,
+                "".join(unresolved_glyphs),
+            )
+            continue
         search = _fit_font_size_legacy(
             text_vi,
             (box.x, box.y, box.w, box.h),
             profile,
             page_height=inpainted_bgr.shape[0],
             settings=settings,
+            fallback_by_glyph=fallback_by_glyph,
         )
         if search.fit is None:
             logger.warning(
@@ -1715,6 +2441,7 @@ def render_text(
             "black",
             line_gap_em=profile.line_gap_em,
             stroke_width=max(0, int(round(fit.font.size * profile.stroke_em))),
+            fallback_by_glyph=fallback_by_glyph,
         )
 
     # Convert back to BGR
@@ -1757,10 +2484,15 @@ def render_regions(
             continue
 
         render_meta = dict(getattr(region, "render", {}) or {})
+        font_source = _render_font_source(render_meta)
+        render_meta["font_source"] = font_source
         role = "narration" if getattr(region, "type", "dialogue") == "ambient" else "dialogue"
         configured_id = str(
-            render_meta.get("font_id")
-            or settings.get(f"{role}_font_id")
+            (
+                render_meta.get("font_id")
+                if font_source == "override"
+                else settings.get(f"{role}_font_id")
+            )
             or ""
         )
         profile = resolve_font_profile(configured_id, role=role)
@@ -1777,13 +2509,17 @@ def render_regions(
             _mark_review(region, "font_unavailable")
             continue
 
-        required_glyphs = "".join(
-            dict.fromkeys(char for char in text_vi if not char.isspace())
+        text_vi = _apply_case_mode(
+            text_vi,
+            str(render_meta.get("case_mode") or case_mode),
         )
-        if required_glyphs and not font_supports_characters(
-            profile.path,
-            required_glyphs,
-        ):
+        fallback_by_glyph, unresolved_glyphs = _fallback_plan(
+            text_vi,
+            profile,
+            role=role,
+        )
+        render_meta.update(_fallback_diagnostics(fallback_by_glyph))
+        if unresolved_glyphs:
             render_meta.update(
                 {
                     "status": "font_unavailable",
@@ -1791,13 +2527,14 @@ def render_regions(
                     "font_file": profile.path.name,
                     "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
                     "reject_reason": "font_missing_glyphs",
+                    "missing_glyphs": list(unresolved_glyphs),
                 }
             )
             region.render = render_meta
             _mark_review(region, "font_unavailable")
             continue
+        render_meta["missing_glyphs"] = []
 
-        text_vi = _apply_case_mode(text_vi, str(render_meta.get("case_mode") or case_mode))
         use_v2 = bool(
             render_meta.get("layout_engine") == "v2"
             or settings.get("layout_engine_v2", False)
@@ -1811,6 +2548,8 @@ def render_regions(
                 image_shape,
                 pil_img.size,
                 settings,
+                role=role,
+                fallback_by_glyph=fallback_by_glyph,
             )
             planner_ms = (time.perf_counter() - planner_started) * 1000.0
             if planned is None:
@@ -1829,7 +2568,15 @@ def render_regions(
                 _mark_review(region, "layout_unfit")
                 continue
 
-            fit, text_layer, stroke_width = planned
+            fit, _text_layer, stroke_width = planned
+            text_layer, stroke_width, paint = _rasterize_contrast_fit(
+                inpainted_bgr,
+                region,
+                fit,
+                profile,
+                role=role,
+                fallback_by_glyph=fallback_by_glyph,
+            )
             _composite_region_text(pil_img, text_layer, region)
             clearance = max(1, int(np.ceil(fit.font.size * 0.15)))
             block = {
@@ -1839,7 +2586,11 @@ def render_regions(
                 "lines": list(fit.lines),
                 "font_size": fit.font.size,
                 "mode": fit.mode,
+                "text_color": paint.color,
+                "background_luminance": round(paint.background_luminance, 6),
+                "text_contrast_ratio": round(paint.contrast_ratio, 3),
                 "locked": False,
+                **_fallback_diagnostics(fallback_by_glyph),
             }
             render_meta.update(
                 {
@@ -1860,7 +2611,17 @@ def render_regions(
                     "candidate_slots": len(_candidate_region_boxes(region, image_shape, limit=8)),
                     "planner_ms": round(planner_ms, 3),
                     "blocks": [block],
+                    "text_color": paint.color,
+                    "background_luminance": round(
+                        paint.background_luminance,
+                        6,
+                    ),
+                    "text_contrast_ratio": round(
+                        paint.contrast_ratio,
+                        3,
+                    ),
                     "reject_reason": None,
+                    "missing_glyphs": [],
                 }
             )
             region.render = render_meta
@@ -1889,6 +2650,7 @@ def render_regions(
                 profile,
                 page_height=image_shape[0],
                 settings=settings,
+                fallback_by_glyph=fallback_by_glyph,
             )
             search_attempts.append((box_source, search))
             if search.fit is None:
@@ -1903,6 +2665,8 @@ def render_regions(
                         region,
                         pil_img.size,
                         image_shape,
+                        role=role,
+                        fallback_by_glyph=fallback_by_glyph,
                     )
                 )
                 item = (
@@ -2006,7 +2770,7 @@ def render_regions(
 
         (
             fit,
-            text_layer,
+            _text_layer,
             outside,
             collisions,
             stroke_width,
@@ -2014,6 +2778,14 @@ def render_regions(
             box_source,
         ) = valid_candidate
 
+        text_layer, stroke_width, paint = _rasterize_contrast_fit(
+            inpainted_bgr,
+            region,
+            fit,
+            profile,
+            role=role,
+            fallback_by_glyph=fallback_by_glyph,
+        )
         _composite_region_text(pil_img, text_layer, region)
         block = {
             "id": f"{getattr(region, 'id', 'region')}:block:0",
@@ -2022,7 +2794,11 @@ def render_regions(
             "lines": list(fit.lines),
             "font_size": fit.font.size,
             "mode": fit.mode,
+            "text_color": paint.color,
+            "background_luminance": round(paint.background_luminance, 6),
+            "text_contrast_ratio": round(paint.contrast_ratio, 3),
             "locked": False,
+            **_fallback_diagnostics(fallback_by_glyph),
         }
         render_meta.update(
             {
@@ -2049,7 +2825,17 @@ def render_regions(
                 "validated_candidate_count": len(validated_candidates),
                 "planner_ms": round(planner_ms, 3),
                 "blocks": [block],
+                "text_color": paint.color,
+                "background_luminance": round(
+                    paint.background_luminance,
+                    6,
+                ),
+                "text_contrast_ratio": round(
+                    paint.contrast_ratio,
+                    3,
+                ),
                 "reject_reason": None,
+                "missing_glyphs": [],
             }
         )
         region.render = render_meta

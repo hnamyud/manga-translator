@@ -113,6 +113,141 @@ def test_run_phase_b_for_page_writes_vi_output_and_updates_metadata(tmp_path: Pa
     assert persisted.regions[0].translations["vi"] == "Khoan đã"
 
 
+def test_phase_b_force_success_resolves_active_visual_review_with_audit(
+    tmp_path: Path,
+    monkeypatch,
+):
+    from pipeline.phase_b import run_phase_b_for_page
+    from pipeline.translate import (
+        record_forced_review_override,
+        render_processing_enabled_for_target,
+    )
+
+    chapter_dir = tmp_path / "output" / "chapter"
+    clean_path = chapter_dir / "clean_pages" / "forced.png"
+    metadata_path = chapter_dir / "metadata" / "forced.json"
+    clean_path.parent.mkdir(parents=True)
+    metadata_path.parent.mkdir(parents=True)
+    source_path = _write_source(tmp_path, "forced.png", (80, 80, 3))
+    _write_test_image(clean_path, (80, 80, 3))
+    region = Region(
+        id="forced",
+        numeric_id=1,
+        type="ambient",
+        bbox=(10, 10, 60, 60),
+        text_boxes=((15, 15, 55, 55),),
+        source_text="待って",
+        processing_state="review",
+        review_reasons=["low_confidence", "layout_unfit"],
+    )
+    record_forced_review_override(
+        region,
+        region.review_reasons,
+        inpaint_committed=True,
+    )
+    metadata = PageMetadata(
+        page_id="forced",
+        image_path=str(source_path),
+        clean_image_path=str(clean_path),
+        regions=[region],
+    )
+    metadata.write_json(metadata_path)
+    monkeypatch.setattr(
+        "pipeline.phase_b.translate_regions",
+        lambda *args, **kwargs: {region.id: "Khoan đã"},
+    )
+    render_calls = {"count": 0}
+
+    def render(image, regions, target_lang):
+        render_calls["count"] += 1
+        for rendered_region in regions:
+            assert rendered_region.processing_state == "review"
+            assert rendered_region.review_reasons == ["layout_unfit"]
+            rendered_region.remove_review_reason("layout_unfit")
+            rendered_region.render["status"] = "rendered"
+        return image
+
+    monkeypatch.setattr("pipeline.phase_b.render_regions", render)
+
+    normal = run_phase_b_for_page(metadata, chapter_dir)
+
+    assert normal.rendered_count == 0
+    assert normal.review_count == 1
+    assert render_calls["count"] == 0
+
+    forced = run_phase_b_for_page(
+        metadata,
+        chapter_dir,
+        ignore_review_warnings=True,
+    )
+
+    assert forced.rendered_count == 1
+    assert forced.review_count == 0
+    assert forced.diagnostics.counts["review"] == 0
+    assert render_calls["count"] == 1
+    assert region.review_reasons == []
+    assert region.processing_state == "ready"
+    assert render_processing_enabled_for_target(region, "vi")
+    override = region.render["forced_review_override"]
+    assert override["resolved"] is True
+    assert override["resolved_reasons"] == ["low_confidence"]
+    persisted = PageMetadata.read_json(metadata_path)
+    assert persisted.regions[0].review_reasons == []
+    assert persisted.regions[0].processing_state == "ready"
+
+
+def test_phase_b_force_flag_cannot_render_uncommitted_override(
+    tmp_path: Path,
+    monkeypatch,
+):
+    from pipeline.phase_b import run_phase_b_for_page
+    from pipeline.translate import record_forced_review_override
+
+    chapter_dir = tmp_path / "output" / "chapter"
+    clean_path = chapter_dir / "clean_pages" / "uncommitted.png"
+    clean_path.parent.mkdir(parents=True)
+    source_path = _write_source(tmp_path, "uncommitted.png", (60, 60, 3))
+    _write_test_image(clean_path, (60, 60, 3))
+    region = Region(
+        id="uncommitted",
+        numeric_id=1,
+        type="ambient",
+        bbox=(5, 5, 50, 50),
+        text_boxes=((10, 10, 45, 45),),
+        source_text="待って",
+        processing_state="review",
+        review_reasons=["mask_incomplete"],
+    )
+    record_forced_review_override(
+        region,
+        region.review_reasons,
+        inpaint_committed=False,
+    )
+    metadata = PageMetadata(
+        "uncommitted",
+        str(source_path),
+        str(clean_path),
+        [region],
+    )
+    monkeypatch.setattr(
+        "pipeline.phase_b.translate_regions",
+        lambda *args, **kwargs: {region.id: "Khoan đã"},
+    )
+    monkeypatch.setattr(
+        "pipeline.phase_b.render_regions",
+        lambda *args, **kwargs: pytest.fail("uncommitted mask must not render"),
+    )
+
+    result = run_phase_b_for_page(
+        metadata,
+        chapter_dir,
+        ignore_review_warnings=True,
+    )
+
+    assert result.rendered_count == 0
+    assert result.review_count == 1
+
+
 def test_run_phase_b_for_page_with_no_regions_copies_clean_page(tmp_path: Path, monkeypatch):
     from pipeline.phase_b import run_phase_b_for_page
 

@@ -134,6 +134,66 @@ def test_languages_returns_registry_and_active_font_capability():
     }
 
 
+def test_font_match_reports_missing_glyphs_and_recommends_compatible_font(
+    monkeypatch,
+):
+    current = SimpleNamespace(id="font:current", path="current.ttf")
+    fallback_payload = {
+        "id": "font:fallback",
+        "family": "Fallback",
+        "style": "Regular",
+    }
+    fallback = SimpleNamespace(
+        id="font:fallback",
+        public_dict=lambda: fallback_payload,
+    )
+    rescans = {"count": 0}
+
+    monkeypatch.setattr(
+        "backend.main.refresh_discovered_fonts",
+        lambda: rescans.update(count=rescans["count"] + 1) or (),
+    )
+    monkeypatch.setattr(
+        "backend.main.resolve_font_profile",
+        lambda font_id, role: current if font_id == current.id else None,
+    )
+    monkeypatch.setattr(
+        "backend.main.font_missing_characters",
+        lambda _path, _characters: ("☆",),
+    )
+    monkeypatch.setattr(
+        "backend.main.compatible_font_profiles",
+        lambda _characters, role: (fallback,),
+    )
+
+    response = TestClient(app).post(
+        "/api/fonts/match",
+        json={
+            "text": "Xin chào☆",
+            "role": "dialogue",
+            "current_font_id": current.id,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "current_font_id": current.id,
+        "missing_glyphs": ["☆"],
+        "fonts": [fallback_payload],
+        "recommended_font_id": fallback.id,
+    }
+    assert rescans["count"] == 1
+
+
+def test_font_match_rejects_unknown_role():
+    response = TestClient(app).post(
+        "/api/fonts/match",
+        json={"text": "Xin chào", "role": "sound_effect"},
+    )
+
+    assert response.status_code == 422
+
+
 def test_translate_job_passes_validated_source_options_to_worker(monkeypatch):
     captured = {}
 
@@ -160,9 +220,46 @@ def test_translate_job_passes_validated_source_options_to_worker(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert captured["args"][4:] == ("en", "ltr", "fr")
+    assert captured["args"][4:] == ("en", "ltr", "fr", False)
     assert captured["daemon"] is True
     assert captured["started"] is True
+
+
+def test_translate_job_passes_ignore_review_warnings_to_worker(monkeypatch):
+    captured = {}
+
+    class FakeThread:
+        def __init__(self, *, target, args, daemon):
+            captured["args"] = args
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr("backend.main.Thread", FakeThread)
+
+    response = TestClient(app).post(
+        "/api/jobs/translate",
+        json={
+            "folder_path": "chapter",
+            "ignore_review_warnings": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert captured["args"][-1] is True
+
+
+@pytest.mark.parametrize("value", [None, 1, "true"])
+def test_translate_job_rejects_non_boolean_review_override(value):
+    response = TestClient(app).post(
+        "/api/jobs/translate",
+        json={
+            "folder_path": "chapter",
+            "ignore_review_warnings": value,
+        },
+    )
+
+    assert response.status_code == 422
 
 
 @pytest.mark.parametrize(

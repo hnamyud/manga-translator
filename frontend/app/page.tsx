@@ -52,7 +52,7 @@ type WorkspaceViewProps = {
   onSelectPage: ReturnType<typeof useTranslationJob>["selectPage"];
   running: ReturnType<typeof useTranslationJob>["running"];
   error: ReturnType<typeof useTranslationJob>["error"];
-  onStart: () => void;
+  onStart: (ignoreReviewWarnings: boolean) => Promise<boolean>;
   onCancel: ReturnType<typeof useTranslationJob>["cancel"];
   selectedPage: ReturnType<typeof useTranslationJob>["pages"][number] | null;
   stage: ReturnType<typeof useTranslationJob>["stage"];
@@ -365,26 +365,27 @@ export default function Home() {
     onSelectPage: job.selectPage,
     running: job.running,
     error: job.error,
-    onStart: () => {
+    onStart: async (ignoreReviewWarnings) => {
       if (!initializationSettled || targetPreferenceSaving) {
         toast.error("Đang tải cấu hình ngôn ngữ, vui lòng thử lại sau giây lát.");
-        return;
+        return false;
       }
       if (sourceMatchesTarget) {
         toast.error("Ngôn ngữ nguồn và ngôn ngữ đích phải khác nhau.");
-        return;
+        return false;
       }
       if (targetUnavailable) {
         toast.error("Font hiện tại chưa hỗ trợ ngôn ngữ đích này.");
-        return;
+        return false;
       }
-      void job.start({
+      return job.start({
         folder_path: folderPath.trim(),
         provider,
         style,
         source_lang: sourceLanguage,
         target_lang: targetLanguage,
         reading_direction: readingDirection,
+        ignore_review_warnings: ignoreReviewWarnings,
       });
     },
     onCancel: job.cancel,

@@ -29,6 +29,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _BUNDLED_FONT_DIR = _PROJECT_ROOT / "assets" / "fonts"
 _MANIFEST_PATH = _BUNDLED_FONT_DIR / "manifest.json"
 _FONT_EXTENSIONS = {".ttf", ".otf"}
+_font_cache_signature: tuple[tuple[str, int, int], ...] | None = None
 
 DIALOGUE_PUNCTUATION = "…\"“”'‘’–—-?!.,:;()[]{}"
 
@@ -88,14 +89,27 @@ def _glyph_signature(
     )
 
 
-def font_supports_characters(path: Path, characters: str) -> bool:
-    """Return whether Pillow can render every requested character distinctly."""
+def font_missing_characters(path: Path, characters: str) -> tuple[str, ...]:
+    """Return distinct characters that Pillow cannot render with ``path``."""
+
+    distinct = tuple(dict.fromkeys(characters))
+    if not distinct:
+        return ()
     try:
         font = ImageFont.truetype(str(path), 32)
         missing = _missing_signature(font)
-        return all(_glyph_signature(font, char) != missing for char in characters)
+        return tuple(
+            char
+            for char in distinct
+            if _glyph_signature(font, char) == missing
+        )
     except (OSError, ValueError):
-        return False
+        return distinct
+
+
+def font_supports_characters(path: Path, characters: str) -> bool:
+    """Return whether Pillow can render every requested character distinctly."""
+    return not font_missing_characters(path, characters)
 
 
 def font_supports_vietnamese(path: Path) -> bool:
@@ -200,8 +214,32 @@ def _iter_font_files(directory: Path) -> Iterable[Path]:
     )
 
 
+def _font_inventory_signature() -> tuple[tuple[str, int, int], ...]:
+    """Return a cheap fingerprint for files that affect font discovery."""
+
+    user_dir = get_data_dir() / "fonts"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    paths = {
+        *_iter_font_files(_BUNDLED_FONT_DIR),
+        *_iter_font_files(user_dir),
+    }
+    if _MANIFEST_PATH.is_file():
+        paths.add(_MANIFEST_PATH)
+
+    signature: list[tuple[str, int, int]] = []
+    for path in sorted(paths, key=lambda item: str(item).casefold()):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        signature.append((str(path.resolve()), stat.st_size, stat.st_mtime_ns))
+    return tuple(signature)
+
+
 @lru_cache(maxsize=1)
 def discover_fonts() -> tuple[FontProfile, ...]:
+    global _font_cache_signature
+
     profiles: list[FontProfile] = []
     seen_paths: set[Path] = set()
 
@@ -259,11 +297,23 @@ def discover_fonts() -> tuple[FontProfile, ...]:
                 profiles.append(profile)
 
     profiles.sort(key=lambda profile: (profile.origin != "bundled", profile.family.casefold(), profile.id))
+    _font_cache_signature = _font_inventory_signature()
     return tuple(profiles)
 
 
 def clear_font_cache() -> None:
+    global _font_cache_signature
+
     discover_fonts.cache_clear()
+    _font_cache_signature = None
+
+
+def refresh_discovered_fonts() -> tuple[FontProfile, ...]:
+    """Rescan only when bundled or user font files changed on disk."""
+
+    if _font_cache_signature != _font_inventory_signature():
+        discover_fonts.cache_clear()
+    return discover_fonts()
 
 
 def resolve_font_profile(preferred_id: str = "", *, role: str = "dialogue") -> FontProfile | None:
@@ -294,3 +344,117 @@ def resolve_font_profile(preferred_id: str = "", *, role: str = "dialogue") -> F
     if bundled is not None:
         return bundled
     return next(iter(profiles), None)
+
+
+def compatible_font_profiles(
+    characters: str,
+    *,
+    role: str = "dialogue",
+) -> tuple[FontProfile, ...]:
+    """Return deterministic registry fonts that cover every requested glyph."""
+
+    required = "".join(
+        dict.fromkeys(char for char in characters if not char.isspace())
+    )
+    return tuple(
+        profile
+        for profile in discover_fonts()
+        if role in profile.roles
+        and (not required or font_supports_characters(profile.path, required))
+    )
+
+
+def _fallback_profile_sort_key(profile: FontProfile) -> tuple[Any, ...]:
+    """Keep fallback selection stable across discovery and filesystem order."""
+
+    return (
+        profile.origin != "bundled",
+        profile.family.casefold(),
+        profile.style.casefold(),
+        profile.path.name.casefold(),
+        profile.id,
+    )
+
+
+def _is_primary_font(candidate: FontProfile, primary: FontProfile) -> bool:
+    if candidate.id == primary.id:
+        return True
+    if primary.sha256 and candidate.sha256 == primary.sha256:
+        return True
+    try:
+        return candidate.path.resolve() == primary.path.resolve()
+    except OSError:
+        return candidate.path == primary.path
+
+
+def resolve_fallback_fonts(
+    text: str,
+    primary: FontProfile,
+    *,
+    role: str = "dialogue",
+) -> tuple[dict[str, FontProfile], tuple[str, ...]]:
+    """Resolve registry fallbacks only for glyphs missing from ``primary``.
+
+    The mapping contains one entry per distinct, non-whitespace missing glyph,
+    in source-text order.  Selection is a deterministic greedy set cover: a
+    single profile that covers more of the remaining glyphs wins before the
+    registry's stable font order is considered.  Glyphs that no eligible font
+    can render are returned separately so callers can fail closed rather than
+    silently drawing a replacement box.
+    """
+
+    required = "".join(
+        dict.fromkeys(char for char in text if not char.isspace())
+    )
+    missing = font_missing_characters(primary.path, required)
+    if not missing:
+        return {}, ()
+
+    try:
+        candidates = tuple(
+            sorted(
+                (
+                    profile
+                    for profile in refresh_discovered_fonts()
+                    if role in profile.roles
+                    and not _is_primary_font(profile, primary)
+                ),
+                key=_fallback_profile_sort_key,
+            )
+        )
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not refresh fonts for glyph fallback: %s", exc)
+        return {}, missing
+
+    remaining = list(missing)
+    selected_by_glyph: dict[str, FontProfile] = {}
+    while remaining:
+        best_profile: FontProfile | None = None
+        best_coverage: tuple[str, ...] = ()
+        requested = "".join(remaining)
+
+        for profile in candidates:
+            unsupported = set(font_missing_characters(profile.path, requested))
+            coverage = tuple(char for char in remaining if char not in unsupported)
+            if len(coverage) > len(best_coverage):
+                best_profile = profile
+                best_coverage = coverage
+
+        if best_profile is None or not best_coverage:
+            break
+
+        for char in best_coverage:
+            selected_by_glyph[char] = best_profile
+        covered = set(best_coverage)
+        remaining = [char for char in remaining if char not in covered]
+        candidates = tuple(
+            profile for profile in candidates if profile != best_profile
+        )
+
+    fallback_by_glyph = {
+        char: selected_by_glyph[char]
+        for char in missing
+        if char in selected_by_glyph
+    }
+    unresolved = tuple(char for char in missing if char not in selected_by_glyph)
+    return fallback_by_glyph, unresolved

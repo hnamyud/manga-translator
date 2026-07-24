@@ -1123,8 +1123,13 @@ def test_run_translation_job_propagates_english_ltr_and_rebases_context(
         page_index,
         source_lang="ja",
         reading_direction="rtl",
+        ignore_review_warnings=False,
     ):
-        observed["phase_a"] = (source_lang, reading_direction)
+        observed["phase_a"] = (
+            source_lang,
+            reading_direction,
+            ignore_review_warnings,
+        )
         return [metadata]
 
     def fake_phase_b(
@@ -1137,8 +1142,10 @@ def test_run_translation_job_propagates_english_ltr_and_rebases_context(
         chapter_context=None,
         previous_page=None,
         next_page=None,
+        ignore_review_warnings=False,
     ):
         observed["context"] = chapter_context
+        observed["phase_b_ignore_review_warnings"] = ignore_review_warnings
         return PhaseBResult(output_path=translated, bubbles=[])
 
     monkeypatch.setattr("backend.jobs.get_output_dir", lambda: output_root)
@@ -1162,10 +1169,12 @@ def test_run_translation_job_propagates_english_ltr_and_rebases_context(
         "anthropic",
         source_lang="en",
         reading_direction="ltr",
+        ignore_review_warnings=True,
     )
 
     assert fake.error is None
-    assert observed["phase_a"] == ("en", "ltr")
+    assert observed["phase_a"] == ("en", "ltr", True)
+    assert observed["phase_b_ignore_review_warnings"] is True
     assert observed["context"].source_language == "en"
     assert observed["context"].glossary == {}
     persisted = ChapterContext.read_json(

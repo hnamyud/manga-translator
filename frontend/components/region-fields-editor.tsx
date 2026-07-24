@@ -36,6 +36,9 @@ export function RegionFieldsEditor({
   if (!region) return null;
 
   const render = region.render ?? {};
+  const fontOverrideId = render.font_source === "settings"
+    ? undefined
+    : render.font_id;
 
   return (
     <section className="border-t border-border bg-background/80 p-4">
@@ -90,8 +93,16 @@ export function RegionFieldsEditor({
           <label className="grid gap-1 text-xs text-muted-foreground">
             <span>font override</span>
             <select
-              value={String(render.font_id ?? "default")}
-              onChange={(event) => onRenderPatch({ font_id: event.target.value === "default" ? undefined : event.target.value })}
+              value={String(fontOverrideId ?? "default")}
+              onChange={(event) => {
+                const fontId = event.target.value === "default"
+                  ? undefined
+                  : event.target.value;
+                onRenderPatch({
+                  font_id: fontId,
+                  font_source: fontId ? "override" : undefined,
+                });
+              }}
               className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
             >
               <option value="default">Theo Settings</option>

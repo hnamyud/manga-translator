@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from PIL import Image
 from pipeline.config import load
 from pipeline.models import Region, TextSpan
 from pipeline.state import get_ocr_model
+from pipeline.text_normalization import canonicalize_decorative_symbols
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +190,367 @@ def _ambient_evidence_ready(region: Region) -> bool:
     )
 
 
+def _bbox_area(bbox: tuple[int, int, int, int]) -> int:
+    return max(0, bbox[2] - bbox[0]) * max(0, bbox[3] - bbox[1])
+
+
+def _axis_overlap_ratio(
+    left: tuple[int, int, int, int],
+    right: tuple[int, int, int, int],
+    *,
+    vertical: bool,
+) -> float:
+    left_start, left_end = (left[0], left[2]) if vertical else (left[1], left[3])
+    right_start, right_end = (
+        (right[0], right[2]) if vertical else (right[1], right[3])
+    )
+    overlap = max(0, min(left_end, right_end) - max(left_start, right_start))
+    return overlap / max(1, min(left_end - left_start, right_end - right_start))
+
+
+def _axis_center_distance(
+    left: tuple[int, int, int, int],
+    right: tuple[int, int, int, int],
+    *,
+    vertical: bool,
+) -> float:
+    if vertical:
+        return abs((left[0] + left[2] - right[0] - right[2]) / 2.0)
+    return abs((left[1] + left[3] - right[1] - right[3]) / 2.0)
+
+
+def _axis_size(
+    bbox: tuple[int, int, int, int],
+    *,
+    vertical: bool,
+) -> int:
+    return max(1, bbox[2] - bbox[0] if vertical else bbox[3] - bbox[1])
+
+
+def _decoration_like_span_text(value: str) -> bool:
+    """Conservatively reject prose/ruby from geometry-only decoration rules."""
+
+    text = canonicalize_decorative_symbols(value).strip()
+    if not text:
+        return True
+    if len(text) > 2:
+        return False
+    return all(
+        char in {"\u2606", "\u2661"}
+        or unicodedata.category(char).startswith(("P", "S"))
+        for char in text
+    )
+
+
+def _span_decoration_candidates(
+    region: Region,
+    source_lang: str,
+) -> tuple[list[TextSpan], list[dict[str, object]]]:
+    """Split only detector-owned child spans with strong decoration geometry.
+
+    The OCR adapter has no character-level geometry inside one coarse span, so
+    this function never invents substring boxes.  A candidate must be a
+    compact symbol/punctuation span, unusually small versus the main text,
+    and outside every main row/vertical lane.
+    """
+
+    spans = list(region.spans or ())
+    if len(spans) < 2:
+        return spans, []
+    areas = [_bbox_area(span.bbox) for span in spans]
+    largest_area = max(areas, default=0)
+    if largest_area <= 0:
+        return spans, []
+    largest_index = max(range(len(spans)), key=areas.__getitem__)
+    largest_box = spans[largest_index].bbox
+    largest_width = max(1, largest_box[2] - largest_box[0])
+    largest_height = max(1, largest_box[3] - largest_box[1])
+    if largest_height >= largest_width * 1.35:
+        vertical = True
+    elif largest_width >= largest_height * 1.35:
+        vertical = False
+    else:
+        vertical = source_lang.strip().lower() in {"ja", "jpn", "japanese"}
+
+    main_indices = [
+        index for index, area in enumerate(areas) if area >= largest_area * 0.35
+    ]
+    excluded: set[int] = set()
+    decorations: list[dict[str, object]] = []
+    for index, span in enumerate(spans):
+        if index in main_indices:
+            continue
+        width = max(1, span.bbox[2] - span.bbox[0])
+        height = max(1, span.bbox[3] - span.bbox[1])
+        compactness = max(width, height) / max(1, min(width, height))
+        if (
+            areas[index] > largest_area * 0.24
+            or compactness > 2.20
+            or not _decoration_like_span_text(span.text)
+        ):
+            continue
+
+        lane_aligned = False
+        for main_index in main_indices:
+            main_box = spans[main_index].bbox
+            overlap = _axis_overlap_ratio(
+                span.bbox,
+                main_box,
+                vertical=vertical,
+            )
+            center_distance = _axis_center_distance(
+                span.bbox,
+                main_box,
+                vertical=vertical,
+            )
+            lane_scale = max(
+                _axis_size(span.bbox, vertical=vertical),
+                _axis_size(main_box, vertical=vertical),
+            )
+            if overlap >= 0.30 or center_distance <= lane_scale * 0.55:
+                lane_aligned = True
+                break
+        if lane_aligned:
+            # Terminal ☆/♡ punctuation in the same row/vertical column is part
+            # of the dialogue, even when its detector box is much smaller.
+            continue
+
+        excluded.add(index)
+        decorations.append(
+            {
+                "id": f"{region.id}:decoration:{len(decorations) + 1:03d}",
+                "source_span_id": span.id,
+                "bbox": list(span.bbox),
+                "source_text": span.text,
+                "classification": "ambient_decoration",
+                "reason": "isolated_small_off_lane_span",
+                "origin": "detector_span",
+                "preserve_source_pixels": True,
+                "excluded_from_ocr": True,
+                "excluded_from_inpaint": True,
+            }
+        )
+    return [span for index, span in enumerate(spans) if index not in excluded], decorations
+
+
+def _rectangle_gap(
+    left: tuple[int, int, int, int],
+    right: tuple[int, int, int, int],
+) -> float:
+    horizontal = max(left[0] - right[2], right[0] - left[2], 0)
+    vertical = max(left[1] - right[3], right[1] - left[3], 0)
+    return float(np.hypot(horizontal, vertical))
+
+
+def _component_decoration_candidates(
+    image: np.ndarray,
+    region: Region,
+) -> list[dict[str, object]]:
+    """Find only tiny detached corner components in a coarse OCR box.
+
+    This narrow fallback protects structural/art fragments accidentally
+    included by a coarse detector without pretending to know which OCR
+    substring they produced.  It is intentionally limited to high-key manga
+    text boxes and components touching two orthogonal detector boundaries.
+    """
+
+    if image.ndim < 2:
+        return []
+    page_height, page_width = image.shape[:2]
+    decorations: list[dict[str, object]] = []
+    for text_box_index, text_box in enumerate(region.text_boxes or (), start=1):
+        x1 = max(0, min(int(text_box[0]), page_width))
+        y1 = max(0, min(int(text_box[1]), page_height))
+        x2 = max(0, min(int(text_box[2]), page_width))
+        y2 = max(0, min(int(text_box[3]), page_height))
+        if x2 - x1 < 12 or y2 - y1 < 12:
+            continue
+        crop = image[y1:y2, x1:x2]
+        gray = (
+            cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            if crop.ndim == 3
+            else np.asarray(crop)
+        )
+        # Restrict this fallback to dark ink on a substantially white manga
+        # background.  Display lettering on artwork needs polarity-aware
+        # segmentation and must not be classified from this coarse geometry.
+        if not gray.size or float(np.median(gray)) < 220.0:
+            continue
+        ink = np.where(gray < 180, 255, 0).astype(np.uint8)
+        count, _labels, stats, _centroids = cv2.connectedComponentsWithStats(
+            ink,
+            connectivity=8,
+        )
+        components: list[tuple[int, int, int, int, int]] = []
+        for label in range(1, count):
+            left = int(stats[label, cv2.CC_STAT_LEFT])
+            top = int(stats[label, cv2.CC_STAT_TOP])
+            width = int(stats[label, cv2.CC_STAT_WIDTH])
+            height = int(stats[label, cv2.CC_STAT_HEIGHT])
+            area = int(stats[label, cv2.CC_STAT_AREA])
+            if area >= 3:
+                components.append((left, top, width, height, area))
+        if len(components) < 3:
+            continue
+        ranked = sorted(components, key=lambda item: item[4], reverse=True)
+        reference = ranked[: max(2, (len(ranked) + 1) // 2)]
+        reference_area = float(np.median([item[4] for item in reference]))
+        reference_short_side = float(
+            np.median([min(item[2], item[3]) for item in reference])
+        )
+        if reference_area <= 0 or reference_short_side <= 0:
+            continue
+        reference_boxes = [
+            (item[0], item[1], item[0] + item[2], item[1] + item[3])
+            for item in reference
+        ]
+        crop_height, crop_width = gray.shape[:2]
+        for left, top, width, height, area in components:
+            touches_horizontal_edge = left <= 1 or left + width >= crop_width - 1
+            touches_vertical_edge = top <= 1 or top + height >= crop_height - 1
+            short_side = min(width, height)
+            aspect = max(width, height) / max(1, short_side)
+            local_box = (left, top, left + width, top + height)
+            detached = min(
+                (
+                    _rectangle_gap(local_box, reference_box)
+                    for reference_box in reference_boxes
+                    if reference_box != local_box
+                ),
+                default=0.0,
+            )
+            if not (
+                touches_horizontal_edge
+                and touches_vertical_edge
+                and area <= reference_area * 0.30
+                and short_side <= reference_short_side * 0.45
+                and aspect >= 2.25
+                and detached >= max(3.0, reference_short_side * 0.35)
+            ):
+                continue
+            bbox = (x1 + left, y1 + top, x1 + left + width, y1 + top + height)
+            decorations.append(
+                {
+                    "id": f"{region.id}:decoration:component:{len(decorations) + 1:03d}",
+                    "source_span_id": None,
+                    "bbox": list(bbox),
+                    "source_text": "",
+                    "classification": "ambient_decoration",
+                    "reason": "isolated_small_corner_component_off_lane",
+                    "origin": "connected_component",
+                    "text_box_index": text_box_index,
+                    "preserve_source_pixels": True,
+                    # Coarse OCR provides no character-to-component mapping.
+                    "excluded_from_ocr": False,
+                    "ocr_exclusion": "not_feasible_for_coarse_span",
+                    "excluded_from_inpaint": True,
+                }
+            )
+    return decorations
+
+
+def _classify_preserved_decorations(
+    image: np.ndarray,
+    region: Region,
+    source_lang: str,
+) -> Region:
+    retained_spans, span_decorations = _span_decoration_candidates(
+        region,
+        source_lang,
+    )
+    component_decorations = _component_decoration_candidates(image, region)
+    decorations = [*span_decorations, *component_decorations]
+    if not decorations:
+        return region
+
+    render = dict(region.render)
+    existing = [
+        dict(item)
+        for item in (render.get("preserved_decorations") or ())
+        if isinstance(item, dict)
+    ]
+    seen = {
+        (
+            tuple(item.get("bbox") or ()),
+            str(item.get("source_span_id") or ""),
+            str(item.get("origin") or ""),
+        )
+        for item in existing
+    }
+    for item in decorations:
+        key = (
+            tuple(item.get("bbox") or ()),
+            str(item.get("source_span_id") or ""),
+            str(item.get("origin") or ""),
+        )
+        if key not in seen:
+            existing.append(item)
+            seen.add(key)
+    render["preserved_decorations"] = existing
+
+    exclusion_boxes = [
+        list(box)
+        for box in (render.get("decoration_exclusion_boxes") or ())
+        if isinstance(box, (list, tuple)) and len(box) == 4
+    ]
+    exclusion_keys = {tuple(box) for box in exclusion_boxes}
+    for item in existing:
+        bbox = item.get("bbox")
+        if (
+            item.get("excluded_from_inpaint") is True
+            and isinstance(bbox, (list, tuple))
+            and len(bbox) == 4
+            and tuple(bbox) not in exclusion_keys
+        ):
+            exclusion_boxes.append(list(bbox))
+            exclusion_keys.add(tuple(bbox))
+    render["decoration_exclusion_boxes"] = exclusion_boxes
+    obstacle_boxes = [
+        list(box)
+        for box in (render.get("obstacle_boxes") or ())
+        if isinstance(box, (list, tuple)) and len(box) == 4
+    ]
+    obstacle_keys = {tuple(box) for box in obstacle_boxes}
+    for box in exclusion_boxes:
+        if tuple(box) not in obstacle_keys:
+            obstacle_boxes.append(list(box))
+            obstacle_keys.add(tuple(box))
+    # ``obstacle_boxes`` is the renderer's existing protected-art contract.
+    # The dedicated exclusion list independently tells destructive mask
+    # builders that these pixels must never be inpainted.
+    render["obstacle_boxes"] = obstacle_boxes
+    render["post_ocr_decoration_classification"] = {
+        "policy": "isolated_small_off_lane_v1",
+        "preserved_count": len(existing),
+        "ocr_excluded_span_count": sum(
+            item.get("excluded_from_ocr") is True for item in existing
+        ),
+        "inpaint_exclusion_count": len(exclusion_boxes),
+    }
+
+    retained_ids = {span.id for span in retained_spans}
+    spans_changed = len(retained_spans) != len(region.spans or ())
+    if not spans_changed:
+        return replace(region, render=render)
+    joiner = (
+        ""
+        if source_lang.strip().lower() in {"ja", "jpn", "japanese"}
+        else " "
+    )
+    source_text = joiner.join(
+        span.text.strip()
+        for span in retained_spans
+        if span.id in retained_ids and span.text.strip()
+    )
+    return replace(
+        region,
+        spans=tuple(retained_spans),
+        text_boxes=tuple(span.bbox for span in retained_spans),
+        source_text=source_text,
+        render=render,
+    )
+
+
 def classify_recognized_regions(
     image: np.ndarray,
     regions: list[Region],
@@ -200,6 +563,10 @@ def classify_recognized_regions(
     rather than being automatically inpainted.
     """
 
+    regions = [
+        _classify_preserved_decorations(image, region, source_lang)
+        for region in regions
+    ]
     if source_lang.strip().lower() not in {"en", "eng", "english"}:
         return regions
     english_profile = str(
@@ -817,14 +1184,25 @@ def recognize_regions(
             parts = []
             spans = []
             recognitions: list[OcrRecognition] = []
+            symbol_normalizations: list[dict[str, str]] = []
             for span_index, (x1, y1, x2, y2) in enumerate(boxes, start=1):
                 crop = pil_img.crop((x1, y1, x2, y2))
                 recognition = _normalise_recognition(ocr(crop))
                 recognitions.append(recognition)
-                part = recognition.text.strip()
+                raw_part = recognition.text.strip()
+                part = canonicalize_decorative_symbols(raw_part)
+                span_id = f"{region.id}:span:{span_index:03d}"
+                if part != raw_part:
+                    symbol_normalizations.append(
+                        {
+                            "span_id": span_id,
+                            "raw": raw_part,
+                            "canonical": part,
+                        }
+                    )
                 spans.append(
                     TextSpan(
-                        id=f"{region.id}:span:{span_index:03d}",
+                        id=span_id,
                         bbox=(x1, y1, x2, y2),
                         text=part,
                         confidence=region.confidence,
@@ -856,15 +1234,25 @@ def recognize_regions(
                 for recognition in recognitions
                 if recognition.fallback_reason
             ))
+            ocr_diagnostics = dict(render.get("ocr") or {})
             if engines or models or runtimes or fallback_reasons:
-                render["ocr"] = {
-                    "engine": engines[0] if len(engines) == 1 else "mixed",
-                    "model": models[0] if len(models) == 1 else list(models),
-                    "runtime": runtimes[0] if len(runtimes) == 1 else list(runtimes),
-                    "language": source_lang,
-                }
+                ocr_diagnostics.update(
+                    {
+                        "engine": engines[0] if len(engines) == 1 else "mixed",
+                        "model": models[0] if len(models) == 1 else list(models),
+                        "runtime": runtimes[0] if len(runtimes) == 1 else list(runtimes),
+                        "language": source_lang,
+                    }
+                )
                 if fallback_reasons:
-                    render["ocr"]["fallback_reason"] = "; ".join(fallback_reasons)
+                    ocr_diagnostics["fallback_reason"] = "; ".join(fallback_reasons)
+            if symbol_normalizations:
+                ocr_diagnostics["symbol_normalization"] = {
+                    "policy": "canonical_star_heart_v1",
+                    "changes": symbol_normalizations,
+                }
+            if ocr_diagnostics:
+                render["ocr"] = ocr_diagnostics
             result = replace(
                 region,
                 source_text=text,
