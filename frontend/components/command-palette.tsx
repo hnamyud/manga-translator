@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
 
 export type CommandItem = {
@@ -28,17 +28,6 @@ export function CommandPalette({
     return items.filter((item) => item.label.toLowerCase().includes(q));
   }, [items, query]);
 
-  useEffect(() => {
-    if (!open) {
-      setQuery("");
-      setActive(0);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    setActive(0);
-  }, [query]);
-
   if (!open) return null;
 
   function run(item: CommandItem) {
@@ -60,7 +49,10 @@ export function CommandPalette({
         <input
           autoFocus
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setActive(0);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Escape") onOpenChange(false);
             if (event.key === "ArrowDown") {

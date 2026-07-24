@@ -9,7 +9,9 @@ import {
   PageResult,
   Provider,
   Region,
+  SourceLanguage,
   Style,
+  TargetLanguage,
 } from "@/lib/api-client";
 import { StageWorkbench } from "@/components/stage-workbench";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
@@ -25,6 +27,8 @@ type InpaintWorkbenchProps = {
   onSelectPage: (index: number) => void;
   provider: Provider;
   style: Style;
+  sourceLanguage: SourceLanguage;
+  targetLanguage: TargetLanguage;
   onPageBubblesChange: (pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) => void;
 };
 
@@ -36,13 +40,16 @@ export function InpaintWorkbench({
   onSelectPage,
   provider,
   style,
+  sourceLanguage,
+  targetLanguage,
   onPageBubblesChange,
 }: InpaintWorkbenchProps) {
   return (
     <StageWorkbench
       title="Quy trình Inpaint"
-      description="Xem ảnh debug detect, mask, clean và ảnh final cho trang đang chọn. Chỉnh sửa metadata vùng, lưu và regenerate inpaint."
+      description="Xem ảnh debug detect, mask, clean và ảnh final cho trang đang chọn. Chỉnh sửa metadata vùng rồi tạo lại artifact an toàn."
       folderPath={folderPath}
+      targetLanguage={targetLanguage}
       selectedPage={selectedPage}
       pages={pages}
       selectedPageIndex={selectedPageIndex}
@@ -71,13 +78,15 @@ export function InpaintWorkbench({
 
         return (
           <InpaintWorkbenchBody
-            key={`${folderPath.trim()}|${selectedPage.page_id}`}
+            key={`${folderPath.trim()}|${selectedPage.page_id}|${targetLanguage}`}
             artifacts={artifacts}
             folderPath={folderPath.trim()}
             pageId={selectedPage.page_id}
             selectedPage={selectedPage}
             provider={provider}
             style={style}
+            sourceLanguage={sourceLanguage}
+            targetLanguage={targetLanguage}
             onPageBubblesChange={onPageBubblesChange}
           />
         );
@@ -93,6 +102,8 @@ function InpaintWorkbenchBody({
   selectedPage,
   provider,
   style,
+  sourceLanguage,
+  targetLanguage,
   onPageBubblesChange,
 }: {
   artifacts: PageArtifacts;
@@ -101,9 +112,16 @@ function InpaintWorkbenchBody({
   selectedPage: PageResult;
   provider: Provider;
   style: Style;
+  sourceLanguage: SourceLanguage;
+  targetLanguage: TargetLanguage;
   onPageBubblesChange: (pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) => void;
 }) {
-  const editor = usePageMetadataEditor({ folderPath, pageId, initialArtifacts: artifacts });
+  const editor = usePageMetadataEditor({
+    folderPath,
+    pageId,
+    initialArtifacts: artifacts,
+    sourceLanguage,
+  });
   const {
     metadata,
     artifacts: localArtifacts,
@@ -147,9 +165,19 @@ function InpaintWorkbenchBody({
   async function handleRegenerate() {
     if (!selectedPage) return;
     try {
-      const result = await regenerate({ provider, style, translateMissing: false });
+      const result = await regenerate({
+        provider,
+        style,
+        translateMissing: false,
+        targetLanguage,
+      });
       onPageBubblesChange(selectedPage.page, result.bubbles, result.artifacts.final_image_path);
-      toast.success("Đã regenerate inpaint");
+      const warnings = result.warnings ?? [];
+      if (warnings.length > 0) {
+        toast.warning(warnings.join(" "));
+      } else {
+        toast.success("Đã tạo lại từ metadata");
+      }
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
     }
@@ -174,7 +202,7 @@ function InpaintWorkbenchBody({
               {saving ? "Đang lưu" : "Save mask metadata"}
             </Button>
             <Button size="sm" onClick={() => void handleRegenerate()} disabled={busy}>
-              {regenerating ? "Đang chạy" : "Regenerate inpaint"}
+              {regenerating ? "Đang chạy" : "Tạo lại từ metadata"}
             </Button>
           </div>
         </div>
@@ -197,6 +225,7 @@ function InpaintWorkbenchBody({
                   <tr className="border-b border-border font-mono uppercase tracking-wide text-muted-foreground">
                     <th className="px-4 py-3">ID</th>
                     <th className="px-4 py-3">Loại</th>
+                    <th className="px-4 py-3">State</th>
                     <th className="px-4 py-3">Tham gia inpaint</th>
                     <th className="px-4 py-3">BBox</th>
                   </tr>
@@ -217,6 +246,7 @@ function InpaintWorkbenchBody({
                     >
                       <td className="px-4 py-3 font-mono text-[11px] text-foreground">{region.id}</td>
                       <td className="px-4 py-3 text-muted-foreground">{region.type}</td>
+                      <td className="px-4 py-3 text-muted-foreground">{region.processing_state ?? "ready"}</td>
                       <td className="px-4 py-3 text-muted-foreground">
                         {participatesInInpaint(region) ? "Có" : "Không"}
                       </td>
@@ -234,6 +264,18 @@ function InpaintWorkbenchBody({
               jsonErrors={jsonErrors}
               onTextChange={(sourceText) => updateSelectedRegion({ source_text: sourceText })}
               onTypeChange={(type) => updateSelectedRegion({ type })}
+              onProcessingStateChange={(processingState) => updateSelectedRegion({
+                processing_state: processingState,
+                review_reasons: processingState === "ready" ? [] : (selectedRegion?.review_reasons ?? []),
+              })}
+              onRenderPatch={(patch) => {
+                const current = selectedRegion?.render ?? {};
+                const next = { ...current, ...patch };
+                for (const [key, value] of Object.entries(next)) {
+                  if (value === undefined) delete next[key];
+                }
+                updateSelectedRegion({ render: next });
+              }}
               onJsonChange={(field, value) => {
                 if (!selectedRegion) return;
                 updateJsonField(selectedRegion.id, field, value);
@@ -247,5 +289,9 @@ function InpaintWorkbenchBody({
 }
 
 function participatesInInpaint(region: Region): boolean {
-  return String(region.type ?? "") !== "sfx" && String(region.source_text ?? "").trim().length > 0;
+  return (region.processing_state ?? "ready") === "ready"
+    && String(region.type ?? "") !== "sfx"
+    && Array.isArray(region.text_boxes)
+    && region.text_boxes.length > 0
+    && String(region.source_text ?? "").trim().length > 0;
 }

@@ -93,6 +93,7 @@ def test_build_region_user_message_excludes_sfx_regions_by_default():
             numeric_id=1,
             type="dialogue",
             bbox=(10, 20, 110, 120),
+            text_boxes=((20, 30, 100, 110),),
             source_text="待って",
             confidence=1.0,
             reading_order=1,
@@ -110,12 +111,29 @@ def test_build_region_user_message_excludes_sfx_regions_by_default():
 
     message = translate._build_region_user_message(regions, "vi")
 
-    assert "Dịch các vùng text manga sau sang vi." in message
+    assert "Translate these manga text regions into Vietnamese." in message
+    assert "Dịch các vùng text manga" not in message
     assert '"id": "p001_b001"' in message
     assert '"type": "dialogue"' in message
     assert '"text": "待って"' in message
     assert "p001_s001" not in message
     assert "ドカッ" not in message
+
+
+def test_translation_prompts_resolve_source_and_target_language_names():
+    bubble = BubbleBox(id=1, x=0, y=0, w=10, h=10, text_jp="Wait")
+
+    user_message = translate._build_user_message([bubble], "es")
+    system_prompt = translate.build_style_prompt(
+        "literal",
+        target_lang="en",
+        source_lang="ja",
+    )
+
+    assert "into Spanish" in user_message
+    assert "Translate from Japanese into English." in system_prompt
+    assert "Vietnamese" not in user_message
+    assert "Vietnamese" not in system_prompt
 
 
 def test_build_region_user_message_excludes_empty_source_text_regions():
@@ -125,6 +143,7 @@ def test_build_region_user_message_excludes_empty_source_text_regions():
             numeric_id=1,
             type="dialogue",
             bbox=(0, 0, 10, 10),
+            text_boxes=((1, 1, 9, 9),),
             source_text="待って",
             reading_order=1,
         ),
@@ -158,6 +177,7 @@ def test_translation_text_regions_excludes_none_source_text_without_crashing():
             numeric_id=2,
             type="dialogue",
             bbox=(10, 10, 20, 20),
+            text_boxes=((11, 11, 19, 19),),
             source_text="待って",
             reading_order=2,
         ),
@@ -182,6 +202,7 @@ def test_translation_text_regions_excludes_sfx_regions():
             numeric_id=2,
             type="dialogue",
             bbox=(10, 10, 20, 20),
+            text_boxes=((11, 11, 19, 19),),
             source_text="待って",
         ),
     ]
@@ -189,6 +210,21 @@ def test_translation_text_regions_excludes_sfx_regions():
     result = translate._translation_text_regions(regions)
 
     assert [region.id for region in result] == ["p001_b001"]
+
+
+def test_translation_text_regions_excludes_review_regions():
+    region = Region(
+        id="p001_b001",
+        numeric_id=1,
+        type="ambient",
+        bbox=(0, 0, 40, 40),
+        text_boxes=((5, 5, 35, 35),),
+        source_text="待って",
+        processing_state="review",
+        review_reasons=["ambiguous_owner"],
+    )
+
+    assert translate._translation_text_regions([region]) == []
 
 
 def test_parse_region_response_handles_string_ids_and_translations_wrapper():
@@ -210,6 +246,7 @@ def test_region_cache_key_changes_when_source_text_changes():
                 numeric_id=1,
                 type="dialogue",
                 bbox=(0, 0, 10, 10),
+                text_boxes=((1, 1, 9, 9),),
                 source_text="待って",
                 reading_order=1,
             )
@@ -225,6 +262,7 @@ def test_region_cache_key_changes_when_source_text_changes():
                 numeric_id=1,
                 type="dialogue",
                 bbox=(0, 0, 10, 10),
+                text_boxes=((1, 1, 9, 9),),
                 source_text="行け",
                 reading_order=1,
             )
@@ -249,6 +287,7 @@ def test_region_cache_key_changes_when_base_url_changes():
                 numeric_id=1,
                 type="dialogue",
                 bbox=(0, 0, 10, 10),
+                text_boxes=((1, 1, 9, 9),),
                 source_text="待って",
                 reading_order=1,
             )
@@ -276,6 +315,7 @@ def test_translate_regions_cache_hit_returns_string_keys_without_provider_call(m
                 numeric_id=1,
                 type="dialogue",
                 bbox=(0, 0, 10, 10),
+                text_boxes=((1, 1, 9, 9),),
                 source_text="待って",
                 reading_order=1,
             )
@@ -308,6 +348,7 @@ def test_translate_regions_cache_miss_dispatches_and_writes_cache(monkeypatch):
                 numeric_id=1,
                 type="dialogue",
                 bbox=(0, 0, 10, 10),
+                text_boxes=((1, 1, 9, 9),),
                 source_text="待って",
                 reading_order=1,
             )
@@ -358,6 +399,7 @@ def test_translate_regions_rejects_invalid_provider():
                 numeric_id=1,
                 type="dialogue",
                 bbox=(0, 0, 10, 10),
+                text_boxes=((1, 1, 9, 9),),
                 source_text="待って",
                 reading_order=1,
             )

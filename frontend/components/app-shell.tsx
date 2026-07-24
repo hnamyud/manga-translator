@@ -58,6 +58,7 @@ export function AppShell({
         </main>
       </div>
       <CommandPalette
+        key={paletteOpen ? "open" : "closed"}
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         items={[

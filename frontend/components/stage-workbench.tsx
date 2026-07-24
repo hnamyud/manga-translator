@@ -1,7 +1,7 @@
 "use client";
 
 import { ReactNode, useEffect, useState } from "react";
-import { getPageArtifacts, PageArtifacts, PageResult } from "@/lib/api-client";
+import { getPageArtifacts, PageArtifacts, PageResult, TargetLanguage } from "@/lib/api-client";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
 import {
   Select,
@@ -15,6 +15,7 @@ type StageWorkbenchProps = {
   title: string;
   description: string;
   folderPath: string;
+  targetLanguage: TargetLanguage;
   selectedPage: PageResult | null;
   pages?: PageResult[];
   selectedPageIndex?: number | null;
@@ -30,6 +31,7 @@ export function StageWorkbench({
   title,
   description,
   folderPath,
+  targetLanguage,
   selectedPage,
   pages,
   selectedPageIndex,
@@ -46,13 +48,24 @@ export function StageWorkbench({
 
   return (
     <div className="flex h-full flex-1 flex-col bg-background text-foreground">
-      <header className="border-b border-border bg-card px-8 py-5">
-        <h1 className="font-mono text-sm uppercase tracking-tight text-foreground">{title}</h1>
-        <p className="mt-1 max-w-3xl text-sm text-muted-foreground">{description}</p>
-        {pages && pages.length > 0 && onSelectPage ? (
-          <div className="mt-4 max-w-xs">
-            <label className="grid gap-2 text-xs text-muted-foreground">
-              <span>Trang đang sửa</span>
+      <header className="border-b border-border bg-card px-6 py-4">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="min-w-0">
+            <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+              Workbench
+            </p>
+            <h1 className="mt-0.5 text-base font-semibold tracking-tight text-foreground">
+              {title}
+            </h1>
+            <p className="mt-1 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+              {description}
+            </p>
+          </div>
+          {pages && pages.length > 0 && onSelectPage ? (
+            <label className="grid w-full max-w-xs gap-1.5">
+              <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                Trang đang sửa
+              </span>
               <Select
                 value={selectedPageIndex == null ? "" : String(selectedPageIndex)}
                 onValueChange={(value) => onSelectPage(Number(value))}
@@ -72,19 +85,20 @@ export function StageWorkbench({
                 </SelectContent>
               </Select>
             </label>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
       </header>
 
-      <div className="flex flex-1 overflow-hidden p-4">
-        <div className="flex flex-1 overflow-hidden rounded-lg border border-border bg-card/40">
+      <div className="flex min-h-0 flex-1 overflow-hidden p-3">
+        <div className="flex min-h-0 flex-1 overflow-hidden rounded-md border border-border bg-card shadow-[var(--shadow-panel)]">
           {emptyMessage ? (
             <WorkbenchMessage message={emptyMessage} />
           ) : (
             <StageWorkbenchFetcher
-              key={`${folderPath.trim()}|${selectedPage?.page_id ?? ""}`}
+              key={`${folderPath.trim()}|${selectedPage?.page_id ?? ""}|${targetLanguage}`}
               folderPath={folderPath.trim()}
               pageId={selectedPage!.page_id!}
+              targetLanguage={targetLanguage}
             >
               {children}
             </StageWorkbenchFetcher>
@@ -98,10 +112,12 @@ export function StageWorkbench({
 function StageWorkbenchFetcher({
   folderPath,
   pageId,
+  targetLanguage,
   children,
 }: {
   folderPath: string;
   pageId: string;
+  targetLanguage: TargetLanguage;
   children: (data: {
     artifacts: PageArtifacts | null;
     loading: boolean;
@@ -115,7 +131,11 @@ function StageWorkbenchFetcher({
   useEffect(() => {
     let cancelled = false;
 
-    getPageArtifacts({ folder_path: folderPath, page_id: pageId })
+    getPageArtifacts({
+      folder_path: folderPath,
+      page_id: pageId,
+      target_lang: targetLanguage,
+    })
       .then((result) => {
         if (cancelled) return;
         setArtifacts(result);
@@ -132,7 +152,7 @@ function StageWorkbenchFetcher({
     return () => {
       cancelled = true;
     };
-  }, [folderPath, pageId]);
+  }, [folderPath, pageId, targetLanguage]);
 
   return children({ artifacts, loading, error });
 }

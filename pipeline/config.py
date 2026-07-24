@@ -8,6 +8,7 @@ Environment variables still work as a fallback for headless/CI use.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -60,8 +61,78 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     "iopaint_port": 8081,
+    "ocr": {
+        "english": {
+            # PP-OCRv5 runs through ONNX Runtime; PaddlePaddle is deliberately
+            # not part of the desktop runtime.  Tauri supplies the directory
+            # containing the bundled model folders through
+            # MANGA_TRANSLATOR_MODEL_DIR.
+            "provider": "paddleocr",
+            "runtime": "onnxruntime",
+            "detector_model": "PP-OCRv5_mobile_det",
+            "recognizer_model": "en_PP-OCRv5_mobile_rec",
+            "device": "cpu",
+            "secondary_detection": True,
+            # EasyOCR is a startup/runtime-error rollback only.  Empty or
+            # low-confidence Paddle results must not silently switch engines.
+            "fallback_provider": "easyocr",
+        },
+    },
+    "text_detection": {
+        "engine": "comic_onnx",
+        # English recall improvements are additive and can be rolled back as a
+        # single profile switch without changing the legacy detector settings.
+        "english_profile": "quality",
+        "model_path": "",
+        # Candidate recall and automatic-processing confidence are separate.
+        # Low-score candidates remain visible/OCR-able but review-only.
+        "candidate_confidence_threshold": 0.30,
+        "confidence_threshold": 0.50,
+        "ready_confidence_threshold": 0.65,
+        "text_free_ready_threshold": 0.65,
+        "input_size": 640,
+        "slice_ratio_threshold": 3.5,
+        "slice_target_ratio": 3.0,
+        "slice_overlap": 0.20,
+        "nms_iou": 0.50,
+        "tile_enabled": True,
+        "tile_scales": [1.0, 0.65],
+        "tile_overlap": 0.20,
+        "tile_trigger_ratio": 1.0,
+        # Total ONNX inference views, including the mandatory full-page view.
+        "max_tile_views": 8,
+        "easyocr_secondary": True,
+        "easyocr_secondary_languages": ["en"],
+        "easyocr_candidate_threshold": 0.35,
+        "easyocr_undetailed_score": 0.55,
+        "text_fusion_iou": 0.60,
+        "text_fusion_containment": 0.80,
+        "strong_bubble_owner_threshold": 0.65,
+        "bubble_duplicate_iou": 0.50,
+        "bubble_duplicate_containment": 0.85,
+        "text_containment_threshold": 0.60,
+        "ownership_ambiguity_margin": 0.10,
+        "same_bubble_overlap_threshold": 0.15,
+        "same_bubble_separator_ink_threshold": 0.02,
+        "ctd_repo_path": "",
+        "ctd_model_path": "",
+        "ctd_input_size": 1024,
+    },
+    "rendering": {
+        "dialogue_font_id": "",
+        "narration_font_id": "",
+        "case_mode": "preserve",
+        # V2 can be exercised explicitly while the external artist-group
+        # benchmark is assembled.  The release default flips only after the
+        # hard containment and readability gates pass.
+        "layout_engine_v2": False,
+        "min_font_ratio": 0.0125,
+        "max_font_ratio": 0.035,
+        "target_height_occupancy": 0.65,
+    },
     "default_provider": "anthropic",
     "default_style": "scanlation",
+    "default_target_language": "vi",
 }
 
 
@@ -71,7 +142,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 def _deep_merge(base: dict, override: dict) -> dict:
     """Recursively merge *override* into *base*, preserving unknown keys."""
-    result = base.copy()
+    result = copy.deepcopy(base)
     for k, v in override.items():
         if k in result and isinstance(result[k], dict) and isinstance(v, dict):
             result[k] = _deep_merge(result[k], v)
@@ -87,13 +158,13 @@ def load() -> dict[str, Any]:
     """
     config_path = get_config_path()
     if not config_path.exists():
-        return DEFAULT_CONFIG.copy()
+        return copy.deepcopy(DEFAULT_CONFIG)
     try:
         raw = json.loads(config_path.read_text(encoding="utf-8"))
         return _deep_merge(DEFAULT_CONFIG, raw)
     except Exception as exc:
         logger.warning("Could not read config.json (%s) — using defaults.", exc)
-        return DEFAULT_CONFIG.copy()
+        return copy.deepcopy(DEFAULT_CONFIG)
 
 
 def save(cfg: dict[str, Any]) -> None:

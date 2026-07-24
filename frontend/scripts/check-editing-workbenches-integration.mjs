@@ -6,6 +6,7 @@ const jobHook = readFileSync(new URL("../hooks/use-translation-job.ts", import.m
 const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const stageWorkbench = readFileSync(new URL("../components/stage-workbench.tsx", import.meta.url), "utf8");
 const inpaint = readFileSync(new URL("../components/inpaint-workbench.tsx", import.meta.url), "utf8");
+const ocr = readFileSync(new URL("../components/ocr-workbench.tsx", import.meta.url), "utf8");
 const translate = readFileSync(new URL("../components/translate-workbench.tsx", import.meta.url), "utf8");
 const regionEditor = readFileSync(new URL("../components/region-fields-editor.tsx", import.meta.url), "utf8");
 
@@ -37,12 +38,28 @@ if (!page.includes("onPageBubblesChange: job.updatePageBubbles")) {
   throw new Error("App page must wire bubble update callback.");
 }
 
+if (!/<OcrWorkbench[\s\S]*?onPageBubblesChange=\{workspaceProps\.onPageBubblesChange\}[\s\S]*?\/>/.test(page)) {
+  throw new Error("App page must wire OCR re-detect results into shared page state.");
+}
+
 if (!inpaint.includes("usePageMetadataEditor") || !inpaint.includes("RegionFieldsEditor")) {
   throw new Error("Inpaint workbench must use metadata-backed region editor.");
 }
 
-if (!inpaint.includes("Regenerate inpaint") || !inpaint.includes("mask_debug_path")) {
+if (!inpaint.includes("Tạo lại từ metadata") || !inpaint.includes("mask_debug_path")) {
   throw new Error("Inpaint workbench must regenerate and preview mask artifacts.");
+}
+
+if (!apiClient.includes("redetectPage") || !ocr.includes("Chạy lại Detect + OCR") || !ocr.includes("window.confirm")) {
+  throw new Error("OCR workbench must expose a confirmed per-page re-detect action.");
+}
+
+if (!ocr.includes("onPageBubblesChange(") || !ocr.includes("result.bubbles")) {
+  throw new Error("OCR re-detect must replace the parent PageResult bubble list.");
+}
+
+if (!jobHook.includes("delete nextTargetEdits[pageNumber]")) {
+  throw new Error("Replacing a page bubble list must clear edits keyed by stale numeric IDs.");
 }
 
 if (!translate.includes("usePageMetadataEditor") || !translate.includes("updateRegionTranslation")) {
@@ -57,8 +74,8 @@ if (translate.includes("Chỉnh sửa chỉ lưu local")) {
   throw new Error("Translate workbench must not claim edits are local-only.");
 }
 
-if (!regionEditor.includes("Inpaint chỉ xử lý vùng không phải sfx")) {
-  throw new Error("Region editor must explain inpaint participation rule.");
+if (!regionEditor.includes("Review:") || !regionEditor.includes("processing_state")) {
+  throw new Error("Region editor must expose safe processing state and review reasons.");
 }
 
 console.log("editing workbenches integration: ok");

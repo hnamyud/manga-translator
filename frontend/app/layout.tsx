@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import { Geist_Mono, Inter } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { themeInitScript } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
-const inter = Inter({ subsets: ["latin"], variable: "--font-sans" });
+const geistSans = Geist({ subsets: ["latin"], variable: "--font-sans" });
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
@@ -28,13 +28,13 @@ export default function RootLayout({
       className={cn(
         "h-full antialiased",
         geistMono.variable,
-        inter.variable,
+        geistSans.variable,
       )}
     >
       <head>
         <script id="theme-init" dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
-      <body className="h-full flex flex-col font-sans">
+      <body className="flex h-full flex-col font-sans">
         {children}
       </body>
     </html>

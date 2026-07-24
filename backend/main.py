@@ -1,37 +1,72 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import hashlib
+import inspect
+import io
 import logging
+import os
 import re
+import shutil
+import tempfile
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread
 
 import cv2
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, Response
+from PIL import Image, ImageDraw, ImageFont
+from pydantic import BaseModel, Field
 
-from backend.jobs import JobManager, export_archive
+from backend.jobs import (
+    JobManager,
+    _export_root_name,
+    _manifest_export_entries,
+    _manifest_page_entry,
+    _natural_name_key,
+    export_archive_with_summary,
+)
 from backend.jobs import get_output_dir
 from backend.jobs import run_translation_job as run_job
 from backend.schemas import (
     ExportRequest,
     ExportResponse,
     RegeneratePageRequest,
+    RedetectPageRequest,
     SavePageMetadataRequest,
+    SaveChapterContextRequest,
     SaveSettingsRequest,
     SettingsResponse,
     BubbleTranslation,
+    PageDiagnostics,
     TranslateJobRequest,
     TranslateJobResponse,
 )
 from pipeline import config
+from pipeline.bubble_segmentation import make_bubble_mask
 from pipeline.inpaint import make_region_mask, remove_text_regions
+from pipeline.font_registry import discover_fonts, resolve_font_profile
+from pipeline.languages import (
+    SUPPORTED_TARGET_LANGUAGE_CODES,
+    canonical_source_language,
+    canonical_target_language,
+    chapter_context_relative_path,
+    target_language_payloads,
+    validate_language_pair,
+)
 from pipeline.models import PageMetadata
+from pipeline.chapter_context import ChapterContext
 from pipeline.render import render_regions
-from pipeline.translate import STYLE_PROMPTS
+from pipeline.translate import (
+    STYLE_PROMPTS,
+    automatic_processing_enabled_for_target,
+    effective_review_reasons_for_target,
+    render_processing_enabled_for_target,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +77,11 @@ _SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 class PageArtifactsResponse(BaseModel):
     page_id: str
+    target_language: str = "vi"
     source_image_path: str | None = None
     metadata_path: str | None = None
     detect_debug_path: str | None = None
+    bubble_mask_debug_path: str | None = None
     mask_debug_path: str | None = None
     clean_image_path: str | None = None
     final_image_path: str | None = None
@@ -53,6 +90,38 @@ class PageArtifactsResponse(BaseModel):
 class RegeneratePageResponse(BaseModel):
     artifacts: PageArtifactsResponse
     bubbles: list[BubbleTranslation]
+    rendered_count: int = 0
+    preserved_count: int = 0
+    review_count: int = 0
+    warnings: list[str] = Field(default_factory=list)
+    diagnostics: PageDiagnostics | None = None
+
+
+class TargetLanguagePreferenceRequest(BaseModel):
+    target_lang: str
+
+
+class RedetectPageResponse(BaseModel):
+    artifacts: PageArtifactsResponse
+    metadata: dict
+    bubbles: list[BubbleTranslation]
+    backup_path: str | None = None
+    ready_count: int = 0
+    review_count: int = 0
+    preserved_count: int = 0
+    warnings: list[str] = Field(default_factory=list)
+
+
+def _diagnostics_payload(value: object | None):
+    if value is None:
+        return None
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        return to_dict()
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        return model_dump()
+    return value
 
 
 def _safe_path(path_str: str) -> Path:
@@ -87,6 +156,16 @@ def _find_source_image_path(chapter_dir: Path, page_id: str) -> str | None:
     if not original_dir.is_dir():
         return None
 
+    manifest_entry = _manifest_page_entry(chapter_dir, page_id)
+    if manifest_entry is not None:
+        source_filename = str(manifest_entry.get("source_filename") or "")
+        if source_filename:
+            manifest_source = _ensure_within(
+                original_dir, original_dir / source_filename
+            )
+            if manifest_source.is_file() and manifest_source.suffix.lower() in _IMAGE_EXTS:
+                return str(manifest_source)
+
     match = re.match(r"^(\d+)", page_id)
     if match is None:
         return None
@@ -97,7 +176,7 @@ def _find_source_image_path(chapter_dir: Path, page_id: str) -> str | None:
 
     originals = sorted(
         [path for path in original_dir.iterdir() if path.is_file() and path.suffix.lower() in _IMAGE_EXTS],
-        key=lambda path: path.name,
+        key=lambda path: (_natural_name_key(path), path.name.casefold()),
     )
     if page_number > len(originals):
         return None
@@ -109,9 +188,103 @@ def _chapter_dir_for(folder_path: str) -> Path:
     return get_output_dir() / Path(folder_path).name
 
 
+def _language_pair_or_422(source_lang: object, target_lang: object) -> tuple[str, str]:
+    try:
+        return validate_language_pair(source_lang, target_lang)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _target_language_or_422(target_lang: object) -> str:
+    try:
+        return canonical_target_language(target_lang)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _chapter_context_path(
+    chapter_dir: Path, source_lang: str, target_lang: str
+) -> Path:
+    relative = chapter_context_relative_path(source_lang, target_lang)
+    return _ensure_within(chapter_dir, chapter_dir / relative)
+
+
+def _load_chapter_context_for_pair(
+    chapter_dir: Path, source_lang: str, target_lang: str
+) -> tuple[ChapterContext, Path]:
+    """Load a pair context, falling back to an exactly matching legacy file."""
+
+    source_lang, target_lang = _language_pair_or_422(source_lang, target_lang)
+    context_path = _chapter_context_path(chapter_dir, source_lang, target_lang)
+    if context_path.is_file():
+        context = ChapterContext.read_json(context_path)
+        if (
+            context.source_language != source_lang
+            or context.target_language != target_lang
+        ):
+            raise ValueError(
+                "chapter context language pair does not match its pair-specific path"
+            )
+        return context, context_path
+
+    legacy_path = _ensure_within(chapter_dir, chapter_dir / "chapter_context.json")
+    if legacy_path.is_file():
+        legacy = ChapterContext.read_json(legacy_path)
+        if (
+            legacy.source_language == source_lang
+            and legacy.target_language == target_lang
+        ):
+            return legacy, context_path
+
+    return (
+        ChapterContext(
+            source_language=source_lang,
+            target_language=target_lang,
+        ),
+        context_path,
+    )
+
+
 def _metadata_path(chapter_dir: Path, page_id: str) -> Path:
     safe_page_id = _safe_segment(page_id, "page_id")
     return _ensure_within(chapter_dir / "metadata", chapter_dir / "metadata" / f"{safe_page_id}.json")
+
+
+def _adjacent_metadata(
+    chapter_dir: Path, page_id: str
+) -> tuple[PageMetadata | None, PageMetadata | None]:
+    metadata_dir = chapter_dir / "metadata"
+    pages: list[PageMetadata] = []
+    if metadata_dir.is_dir():
+        try:
+            manifest_entries = _manifest_export_entries(chapter_dir)
+        except ValueError:
+            # Never let a malformed manifest reintroduce stale metadata into
+            # a translation context window.
+            manifest_entries = []
+        metadata_paths = (
+            [
+                metadata_dir / f"{entry['page_id']}.json"
+                for entry in manifest_entries
+            ]
+            if manifest_entries is not None
+            else sorted(
+                metadata_dir.glob("*.json"),
+                key=lambda item: (_natural_name_key(item), item.name.casefold()),
+            )
+        )
+        for path in metadata_paths:
+            try:
+                pages.append(PageMetadata.read_json(path))
+            except (OSError, TypeError, ValueError):
+                continue
+    index = next((i for i, page in enumerate(pages) if page.page_id == page_id), None)
+    if index is None:
+        return None, None
+    return (
+        pages[index - 1] if index > 0 else None,
+        pages[index + 1] if index + 1 < len(pages) else None,
+    )
 
 
 def _read_page_metadata(chapter_dir: Path, page_id: str) -> PageMetadata:
@@ -121,23 +294,228 @@ def _read_page_metadata(chapter_dir: Path, page_id: str) -> PageMetadata:
     return PageMetadata.read_json(metadata_path)
 
 
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _require_current_metadata(metadata: PageMetadata, source_path: Path) -> None:
+    """Reject unsafe regeneration before any output file can be changed."""
+    if metadata.schema_version != 2:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "redetect_required",
+                "reason": "metadata_v1",
+                "message": "Metadata v1 cannot be regenerated safely; run detection again.",
+            },
+        )
+    if not source_path.is_file():
+        raise HTTPException(status_code=404, detail="Source work image not found")
+    source = cv2.imread(str(source_path), cv2.IMREAD_UNCHANGED)
+    expected_size = (metadata.image_width, metadata.image_height)
+    actual_size = None if source is None else (int(source.shape[1]), int(source.shape[0]))
+    digest_matches = bool(metadata.source_sha256) and _file_sha256(source_path) == metadata.source_sha256
+    if source is None or actual_size != expected_size or not digest_matches:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "redetect_required",
+                "reason": "source_changed",
+                "message": "Source identity no longer matches metadata; run detection again.",
+            },
+        )
+
+
 def _translatable_regions(metadata: PageMetadata):
     return [
         region
         for region in metadata.regions
-        if region.type != "sfx" and (region.source_text or "").strip()
+        if region.automatic_processing_enabled and (region.source_text or "").strip()
     ]
 
 
-def _bubble_payload(metadata: PageMetadata, target_lang: str) -> list[BubbleTranslation]:
+def _bubble_payload(
+    metadata: PageMetadata,
+    target_lang: str,
+    source_lang: str = "ja",
+) -> list[BubbleTranslation]:
     return [
         BubbleTranslation(
             id=region.numeric_id,
-            text_jp=region.source_text or "",
-            text_vi=region.translations.get(target_lang, ""),
+            source_text=region.source_text or "",
+            translated_text=region.translations.get(target_lang, ""),
+            source_language=source_lang,
+            target_language=target_lang,
         )
         for region in metadata.regions
     ]
+
+
+def _renderable_regions(metadata: PageMetadata, target_lang: str):
+    return [
+        region
+        for region in metadata.regions
+        if render_processing_enabled_for_target(region, target_lang)
+        and (region.source_text or "").strip()
+        and (region.translations.get(target_lang) or "").strip()
+    ]
+
+
+def _processing_summary(metadata: PageMetadata, target_lang: str) -> tuple[int, int, int, list[str]]:
+    renderable = _renderable_regions(metadata, target_lang)
+    statuses = [str((region.render or {}).get("status") or "") for region in renderable]
+    diagnosed = any(
+        status in {"rendered", "layout_unfit", "font_unavailable"}
+        for status in statuses
+    )
+    rendered_count = (
+        sum(status == "rendered" for status in statuses)
+        if diagnosed
+        else len(renderable)
+    )
+    review_count = sum(
+        bool(effective_review_reasons_for_target(region, target_lang))
+        or (
+            region.processing_state == "review"
+            and not region.review_reasons
+        )
+        for region in metadata.regions
+    )
+    preserved_count = max(0, len(metadata.regions) - rendered_count)
+    untranslated_count = sum(
+        1
+        for region in metadata.regions
+        if automatic_processing_enabled_for_target(region, target_lang)
+        and region.type != "sfx"
+        and bool((region.source_text or "").strip())
+        and not bool((region.translations.get(target_lang) or "").strip())
+    )
+    warnings: list[str] = []
+    if review_count:
+        warnings.append(
+            f"{review_count} vùng đang chờ review; nội dung gốc được giữ nguyên tại các vùng này."
+        )
+    if untranslated_count:
+        warnings.append(
+            f"{untranslated_count} vùng chưa có bản dịch; nội dung gốc được giữ nguyên tại các vùng này."
+        )
+    return rendered_count, preserved_count, review_count, warnings
+
+
+def _inpaint_image(result):
+    """Accept the historical ndarray and the transactional InpaintResult API."""
+
+    image = getattr(result, "image", result)
+    if not hasattr(image, "shape"):
+        raise ValueError("Inpaint did not return an image")
+    return image
+
+
+def _remove_prefiltered_text_regions(source_path: Path, regions):
+    """Use the target-aware prefiltered path while retaining adapter support."""
+
+    try:
+        supports_inactive = (
+            "include_inactive" in inspect.signature(remove_text_regions).parameters
+        )
+    except (TypeError, ValueError):
+        supports_inactive = False
+    if supports_inactive:
+        return remove_text_regions(
+            source_path,
+            regions,
+            include_inactive=True,
+        )
+    return remove_text_regions(source_path, regions)
+
+
+def _safe_render_base(
+    source_image,
+    clean_image,
+    metadata: PageMetadata,
+    target_lang: str,
+):
+    renderable = _renderable_regions(metadata, target_lang)
+    if not renderable:
+        return source_image.copy(), renderable, None
+    renderable_ids = {region.id for region in renderable}
+    preserved = [region for region in metadata.regions if region.id not in renderable_ids]
+    committed_mask = make_region_mask(
+        source_image,
+        renderable,
+        pad=6,
+        include_inactive=True,
+    )
+    preserved_mask = None
+    if preserved:
+        protective_regions = copy.deepcopy(preserved)
+        for region in protective_regions:
+            region.processing_state = "ready"
+            region.type = "dialogue"
+            region.source_text = region.source_text or "__preserve__"
+        preserved_mask = make_region_mask(source_image.shape, protective_regions, pad=6)
+        committed_mask[preserved_mask > 0] = 0
+    base = source_image.copy()
+    base[committed_mask > 0] = clean_image[committed_mask > 0]
+    return base, renderable, preserved_mask
+
+
+def _render_with_obstacles(image, regions, target_lang: str, all_regions):
+    try:
+        supports_obstacles = "obstacle_regions" in inspect.signature(render_regions).parameters
+    except (TypeError, ValueError):
+        supports_obstacles = False
+    if supports_obstacles:
+        return render_regions(
+            image,
+            regions,
+            target_lang,
+            obstacle_regions=all_regions,
+        )
+    return render_regions(image, regions, target_lang)
+
+
+def _successful_render_regions(regions):
+    statuses = [str((region.render or {}).get("status") or "") for region in regions]
+    diagnosed = any(
+        status in {"rendered", "layout_unfit", "font_unavailable"}
+        for status in statuses
+    )
+    if not diagnosed:
+        return list(regions), False
+    return [region for region, status in zip(regions, statuses) if status == "rendered"], True
+
+
+def _commit_staged_files(replacements: list[tuple[Path, Path]], rollback_dir: Path) -> None:
+    """Replace a set of files with rollback if a later replacement fails."""
+
+    rollback_dir.mkdir(parents=True, exist_ok=True)
+    committed: list[tuple[Path, Path | None]] = []
+    try:
+        for index, (staged, target) in enumerate(replacements):
+            if not staged.is_file():
+                raise FileNotFoundError(f"Missing staged artifact: {staged}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            rollback_path: Path | None = None
+            if target.is_file():
+                rollback_path = rollback_dir / f"{index:03d}-{target.name}"
+                shutil.copy2(target, rollback_path)
+            os.replace(staged, target)
+            committed.append((target, rollback_path))
+    except Exception:
+        for target, rollback_path in reversed(committed):
+            try:
+                if rollback_path is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    os.replace(rollback_path, target)
+            except OSError:
+                logger.exception("Could not roll back redetect artifact %s", target)
+        raise
 
 
 def _page_artifacts(
@@ -150,9 +528,11 @@ def _page_artifacts(
     safe_target_lang = _safe_segment(target_lang, "target_lang")
     return PageArtifactsResponse(
         page_id=safe_page_id,
+        target_language=safe_target_lang,
         source_image_path=_find_source_image_path(chapter_dir, safe_page_id),
         metadata_path=_existing_path(chapter_dir / "metadata" / f"{safe_page_id}.json"),
         detect_debug_path=_existing_path(chapter_dir / "debug" / f"{safe_page_id}_detect.png"),
+        bubble_mask_debug_path=_existing_path(chapter_dir / "debug" / f"{safe_page_id}_bubble_mask.png"),
         mask_debug_path=_existing_path(chapter_dir / "debug" / f"{safe_page_id}_mask.png"),
         clean_image_path=_existing_path(chapter_dir / "clean_pages" / f"{safe_page_id}.png"),
         final_image_path=_existing_path(chapter_dir / safe_target_lang / f"{safe_page_id}.png"),
@@ -199,22 +579,238 @@ def meta() -> dict[str, list[str]]:
 
 @app.get("/api/settings", response_model=SettingsResponse)
 def get_settings() -> dict:
-    return config.load()
+    cfg = config.load()
+    try:
+        cfg["default_target_language"] = canonical_target_language(
+            cfg.get("default_target_language", "vi")
+        )
+    except ValueError:
+        cfg["default_target_language"] = "vi"
+    rendering = cfg.setdefault("rendering", {})
+    dialogue = resolve_font_profile(str(rendering.get("dialogue_font_id") or ""), role="dialogue")
+    narration = resolve_font_profile(str(rendering.get("narration_font_id") or ""), role="narration")
+    if not rendering.get("dialogue_font_id") and dialogue is not None:
+        rendering["dialogue_font_id"] = dialogue.id
+    if not rendering.get("narration_font_id") and narration is not None:
+        rendering["narration_font_id"] = narration.id
+    return cfg
 
 
 @app.put("/api/settings", response_model=SettingsResponse)
 def save_settings(request: SaveSettingsRequest) -> dict:
     cfg = request.model_dump()
+    rendering = cfg.setdefault("rendering", {})
+    available_ids = {font.id for font in discover_fonts()}
+    for field_name in ("dialogue_font_id", "narration_font_id"):
+        font_id = str(rendering.get(field_name) or "")
+        if font_id and font_id not in available_ids:
+            raise HTTPException(status_code=422, detail=f"Unknown or unavailable font_id: {font_id}")
+    if rendering.get("case_mode", "preserve") not in {"preserve", "uppercase", "lowercase"}:
+        raise HTTPException(status_code=422, detail="case_mode must be preserve, uppercase or lowercase")
     config.save(cfg)
     return cfg
 
 
+@app.patch(
+    "/api/settings/default-target-language",
+    response_model=SettingsResponse,
+)
+def save_default_target_language(
+    request: TargetLanguagePreferenceRequest,
+) -> dict:
+    """Persist only the target preference without overwriting newer settings."""
+
+    target_lang = _target_language_or_422(request.target_lang)
+    cfg = config.load()
+    cfg["default_target_language"] = target_lang
+    config.save(cfg)
+    return get_settings()
+
+
+@app.get("/api/fonts")
+def get_fonts() -> dict:
+    fonts = list(discover_fonts())
+    dialogue = resolve_font_profile(role="dialogue")
+    narration = resolve_font_profile(role="narration")
+    return {
+        "fonts": [font.public_dict() for font in fonts],
+        "recommended_dialogue_font_id": None if dialogue is None else dialogue.id,
+        "recommended_narration_font_id": None if narration is None else narration.id,
+        "accepted_extensions": [".ttf", ".otf"],
+        "user_font_directory": str(config.get_data_dir() / "fonts"),
+    }
+
+
+def _active_font_support(target_lang: str, cfg: dict | None = None) -> dict[str, object]:
+    cfg = cfg or config.load()
+    rendering = cfg.get("rendering", {})
+    if not isinstance(rendering, dict):
+        rendering = {}
+    dialogue = resolve_font_profile(
+        str(rendering.get("dialogue_font_id") or ""), role="dialogue"
+    )
+    narration = resolve_font_profile(
+        str(rendering.get("narration_font_id") or ""), role="narration"
+    )
+    dialogue_supported = bool(
+        dialogue is not None and dialogue.supports_target_language(target_lang)
+    )
+    narration_supported = bool(
+        narration is not None and narration.supports_target_language(target_lang)
+    )
+    return {
+        "dialogue": dialogue_supported,
+        "narration": narration_supported,
+        "ready": dialogue_supported and narration_supported,
+        "dialogue_font_id": None if dialogue is None else dialogue.id,
+        "narration_font_id": None if narration is None else narration.id,
+    }
+
+
+@app.get("/api/languages")
+def get_languages() -> dict:
+    cfg = config.load()
+    try:
+        default_target = canonical_target_language(
+            cfg.get("default_target_language", "vi")
+        )
+    except ValueError:
+        default_target = "vi"
+
+    entries: list[dict] = []
+    for payload in target_language_payloads():
+        code = str(payload["code"])
+        entries.append(
+            {
+                **payload,
+                "font_support": _active_font_support(code, cfg),
+            }
+        )
+    return {
+        "target_languages": entries,
+        "default_target_language": default_target,
+    }
+
+
+@app.get("/api/fonts/{font_id}/preview")
+def preview_font(font_id: str) -> Response:
+    profile = next((font for font in discover_fonts() if font.id == font_id), None)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Font not found")
+    canvas = Image.new("RGB", (960, 180), "white")
+    draw = ImageDraw.Draw(canvas)
+    try:
+        font = ImageFont.truetype(str(profile.path), 42)
+        small = ImageFont.truetype(str(profile.path), 24)
+    except OSError as exc:
+        raise HTTPException(status_code=422, detail="Font cannot be rendered") from exc
+    draw.text((28, 25), "Tâu Bệ Hạ — Người bảo vệ của trẫm đâu?!", font=font, fill="black")
+    draw.text((28, 108), f"{profile.family} · {profile.style} · Ắ Ề Ỗ Ự Ỵ", font=small, fill=(75, 75, 75))
+    output = io.BytesIO()
+    canvas.save(output, format="PNG", optimize=True)
+    return Response(
+        content=output.getvalue(),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@app.get("/api/chapters/context")
+def get_chapter_context(
+    folder_path: str,
+    source_lang: str = "ja",
+    target_lang: str = "vi",
+) -> dict:
+    chapter_dir = _chapter_dir_for(folder_path)
+    source_lang, target_lang = _language_pair_or_422(source_lang, target_lang)
+    try:
+        context, _context_path = _load_chapter_context_for_pair(
+            chapter_dir, source_lang, target_lang
+        )
+    except (OSError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid chapter context: {exc}") from exc
+    return {**context.to_dict(), "context_hash": context.context_hash}
+
+
+@app.put("/api/chapters/context")
+def save_chapter_context(request: SaveChapterContextRequest) -> dict:
+    chapter_dir = _chapter_dir_for(request.folder_path)
+    try:
+        payload = dict(request.context)
+        source_lang = request.source_lang or canonical_source_language(
+            payload.get("source_language", "ja")
+        )
+        target_lang = request.target_lang or canonical_target_language(
+            payload.get("target_language", "vi")
+        )
+        source_lang, target_lang = validate_language_pair(source_lang, target_lang)
+
+        payload_source = canonical_source_language(
+            payload.get("source_language", source_lang)
+        )
+        payload_target = canonical_target_language(
+            payload.get("target_language", target_lang)
+        )
+        if (payload_source, payload_target) != (source_lang, target_lang):
+            raise ValueError("context language pair does not match request language pair")
+        payload["source_language"] = source_lang
+        payload["target_language"] = target_lang
+        context = ChapterContext.from_dict(payload)
+
+        existing, context_path = _load_chapter_context_for_pair(
+            chapter_dir, source_lang, target_lang
+        )
+        legacy_path = _ensure_within(
+            chapter_dir, chapter_dir / "chapter_context.json"
+        )
+        legacy_matches = False
+        if legacy_path.is_file():
+            legacy = ChapterContext.read_json(legacy_path)
+            legacy_matches = (
+                legacy.source_language == source_lang
+                and legacy.target_language == target_lang
+            )
+        has_existing = context_path.is_file() or legacy_matches
+        if has_existing:
+            before = existing.to_dict()
+            after = context.to_dict()
+            before.pop("glossary_version", None)
+            after.pop("glossary_version", None)
+            if before != after:
+                context.glossary_version = max(
+                    context.glossary_version,
+                    existing.glossary_version + 1,
+                )
+        context.write_json(context_path)
+    except (OSError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid chapter context: {exc}") from exc
+    return {**context.to_dict(), "context_hash": context.context_hash}
+
+
 @app.post("/api/jobs/translate", response_model=TranslateJobResponse)
 def start_translation_job(request: TranslateJobRequest) -> TranslateJobResponse:
+    font_support = _active_font_support(request.target_lang)
+    if not font_support["ready"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "font_unavailable",
+                "target_language": request.target_lang,
+                "font_support": font_support,
+            },
+        )
     job = job_manager.create_job()
     thread = Thread(
         target=run_job,
-        args=(job, request.folder_path, request.style, request.provider),
+        args=(
+            job,
+            request.folder_path,
+            request.style,
+            request.provider,
+            request.source_lang,
+            request.reading_direction,
+            request.target_lang,
+        ),
         daemon=True,
     )
     thread.start()
@@ -256,10 +852,18 @@ async def progress_ws(websocket: WebSocket, job_id: str) -> None:
 @app.post("/api/export", response_model=ExportResponse)
 def export_result(request: ExportRequest) -> ExportResponse:
     try:
-        archive_path = export_archive(request.folder_path, request.format)
+        result = export_archive_with_summary(
+            request.folder_path, request.format, request.target_lang
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return ExportResponse(archive_path=str(archive_path))
+    return ExportResponse(
+        archive_path=str(result.archive_path),
+        rendered_count=result.rendered_count,
+        preserved_count=result.preserved_count,
+        review_count=result.review_count,
+        warnings=list(result.warnings),
+    )
 
 
 @app.get("/api/files/image")
@@ -269,9 +873,12 @@ def image_file(path: str) -> FileResponse:
 
 
 @app.get("/api/pages/artifacts", response_model=PageArtifactsResponse)
-def get_page_artifacts(folder_path: str, page_id: str) -> PageArtifactsResponse:
+def get_page_artifacts(
+    folder_path: str, page_id: str, target_lang: str = "vi"
+) -> PageArtifactsResponse:
     chapter_dir = _chapter_dir_for(folder_path)
-    return _page_artifacts(chapter_dir, page_id, folder_path)
+    target_lang = _target_language_or_422(target_lang)
+    return _page_artifacts(chapter_dir, page_id, folder_path, target_lang)
 
 
 @app.get("/api/pages/metadata")
@@ -284,14 +891,213 @@ def get_page_metadata(folder_path: str, page_id: str) -> dict:
 def save_page_metadata(request: SavePageMetadataRequest) -> dict:
     chapter_dir = _chapter_dir_for(request.folder_path)
     existing = _read_page_metadata(chapter_dir, request.page_id)
-    metadata = PageMetadata.from_dict(request.metadata)
+    payload = copy.deepcopy(request.metadata)
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Metadata must be an object")
+    existing_regions = {region.id: region for region in existing.regions}
+    raw_regions = payload.get("regions", ())
+    if not isinstance(raw_regions, list):
+        raise HTTPException(status_code=400, detail="Metadata regions must be an array")
+    for raw_region in raw_regions:
+        if not isinstance(raw_region, dict):
+            raise HTTPException(status_code=400, detail="Region must be an object")
+        region_id = str(raw_region.get("id", ""))
+        prior = existing_regions.get(region_id)
+        if prior is None:
+            if raw_region.get("geometry_mask") is not None or raw_region.get("render_mask") is not None:
+                raise HTTPException(status_code=400, detail="New regions cannot define server-owned masks")
+            reasons = list(raw_region.get("review_reasons") or ())
+            if "mask_incomplete" not in reasons:
+                reasons.append("mask_incomplete")
+            raw_region["review_reasons"] = reasons
+            raw_region["processing_state"] = "review"
+            continue
+        prior_dict = prior.to_dict()
+        for mask_field in ("geometry_mask", "render_mask"):
+            if mask_field not in raw_region:
+                raw_region[mask_field] = prior_dict[mask_field]
+            elif raw_region[mask_field] != prior_dict[mask_field]:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"{mask_field} is server-owned and cannot be modified",
+                )
+
+    # Source identity, dimensions and paths are server-owned as well.
+    payload["schema_version"] = existing.schema_version
+    payload["image_width"] = existing.image_width
+    payload["image_height"] = existing.image_height
+    payload["source_sha256"] = existing.source_sha256
+    payload["image_path"] = existing.image_path
+    payload["clean_image_path"] = existing.clean_image_path
+    metadata = PageMetadata.from_dict(payload)
     if metadata.page_id != request.page_id:
         raise HTTPException(status_code=400, detail="Metadata page_id mismatch")
-    metadata.image_path = existing.image_path
-    metadata.clean_image_path = existing.clean_image_path
     metadata_path = _metadata_path(chapter_dir, request.page_id)
     metadata.write_json(metadata_path)
     return metadata.to_dict()
+
+
+def _run_redetect_phase_a(
+    source_path: Path,
+    staging_chapter: Path,
+    page_index: int,
+    source_lang: str,
+    reading_direction: str,
+) -> list[PageMetadata]:
+    from pipeline.phase_a import run_phase_a_for_image
+
+    return run_phase_a_for_image(
+        source_path,
+        staging_chapter,
+        page_index,
+        source_lang=source_lang,
+        reading_direction=reading_direction,
+    )
+
+
+@app.post("/api/pages/redetect", response_model=RedetectPageResponse)
+def redetect_page(request: RedetectPageRequest) -> RedetectPageResponse:
+    chapter_dir = _chapter_dir_for(request.folder_path)
+    page_id = _safe_segment(request.page_id, "page_id")
+    source_lang = _safe_segment(request.source_lang, "source_lang")
+    target_lang = _safe_segment(request.target_lang, "target_lang")
+    if request.reading_direction not in {"rtl", "ltr"}:
+        raise HTTPException(status_code=400, detail="reading_direction must be rtl or ltr")
+
+    metadata_path = _metadata_path(chapter_dir, page_id)
+    existing = _read_page_metadata(chapter_dir, page_id)
+    if existing.page_id != page_id:
+        raise HTTPException(status_code=400, detail="Metadata page_id mismatch")
+
+    page_number_match = re.match(r"^(\d+)", page_id)
+    if page_number_match is None or int(page_number_match.group(1)) <= 0:
+        raise HTTPException(status_code=400, detail="page_id must start with a positive page number")
+    page_index = int(page_number_match.group(1))
+
+    work_dir = chapter_dir / "work"
+    source_path = _ensure_within(work_dir, Path(existing.image_path))
+    if not source_path.is_file():
+        raise HTTPException(status_code=404, detail="Source work image not found")
+
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    history_path = _ensure_within(
+        chapter_dir / "metadata" / "history" / page_id,
+        chapter_dir / "metadata" / "history" / page_id / f"{timestamp}.json",
+    )
+
+    try:
+        with tempfile.TemporaryDirectory(prefix=".redetect-", dir=chapter_dir) as temp_name:
+            temp_root = Path(temp_name)
+            phase_dir = temp_root / "phase-a"
+            generated_pages = _run_redetect_phase_a(
+                source_path,
+                phase_dir,
+                page_index,
+                source_lang,
+                request.reading_direction,
+            )
+            if len(generated_pages) != 1:
+                raise ValueError(
+                    f"Expected one page from the existing work image, got {len(generated_pages)}"
+                )
+
+            generated = generated_pages[0]
+            generated_id = generated.page_id
+            clean_target = _ensure_within(
+                chapter_dir / "clean_pages", chapter_dir / "clean_pages" / f"{page_id}.png"
+            )
+            generated.page_id = page_id
+            generated.image_path = str(source_path)
+            generated.clean_image_path = str(clean_target)
+            for region in generated.regions:
+                generated_prefix = f"p{generated_id}_"
+                if region.id.startswith(generated_prefix):
+                    region.id = f"p{page_id}_{region.id[len(generated_prefix):]}"
+                region.translations.clear()
+
+            staged_metadata = temp_root / "commit" / "metadata.json"
+            generated.write_json(staged_metadata)
+            staged_history = temp_root / "commit" / "history.json"
+            staged_history.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(metadata_path, staged_history)
+
+            replacements: list[tuple[Path, Path]] = [
+                (phase_dir / "clean_pages" / f"{generated_id}.png", clean_target),
+                (
+                    phase_dir / "debug" / f"{generated_id}_detect.png",
+                    _ensure_within(
+                        chapter_dir / "debug", chapter_dir / "debug" / f"{page_id}_detect.png"
+                    ),
+                ),
+                (
+                    phase_dir / "debug" / f"{generated_id}_bubble_mask.png",
+                    _ensure_within(
+                        chapter_dir / "debug",
+                        chapter_dir / "debug" / f"{page_id}_bubble_mask.png",
+                    ),
+                ),
+                (
+                    phase_dir / "debug" / f"{generated_id}_mask.png",
+                    _ensure_within(
+                        chapter_dir / "debug", chapter_dir / "debug" / f"{page_id}_mask.png"
+                    ),
+                ),
+                (staged_metadata, metadata_path),
+                (staged_history, history_path),
+            ]
+
+            generated_clean_debug = phase_dir / "debug" / f"{generated_id}_clean.png"
+            if generated_clean_debug.is_file():
+                replacements.append(
+                    (
+                        generated_clean_debug,
+                        _ensure_within(
+                            chapter_dir / "debug",
+                            chapter_dir / "debug" / f"{page_id}_clean.png",
+                        ),
+                    )
+                )
+
+            stale_targets: list[Path] = []
+            for language_code in SUPPORTED_TARGET_LANGUAGE_CODES:
+                language_dir = chapter_dir / language_code
+                language_result = _ensure_within(
+                    language_dir,
+                    language_dir / f"{page_id}.png",
+                )
+                if language_result.is_file():
+                    stale_targets.append(language_result)
+
+            root_name = _export_root_name(chapter_dir, page_id)
+            root_result = _ensure_within(chapter_dir, chapter_dir / root_name)
+            if root_result.is_file():
+                stale_targets.append(root_result)
+
+            for index, stale_target in enumerate(stale_targets):
+                staged_source = temp_root / "commit" / f"source-{index}.png"
+                shutil.copy2(source_path, staged_source)
+                replacements.append((staged_source, stale_target))
+
+            _commit_staged_files(replacements, temp_root / "rollback")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Re-detect failed for page %s", page_id)
+        raise HTTPException(status_code=500, detail=f"Re-detect failed: {exc}") from exc
+
+    ready_count = sum(region.processing_state == "ready" for region in generated.regions)
+    review_count = sum(region.processing_state == "review" for region in generated.regions)
+    _rendered, preserved_count, _review, warnings = _processing_summary(generated, target_lang)
+    return RedetectPageResponse(
+        artifacts=_page_artifacts(chapter_dir, page_id, request.folder_path, target_lang),
+        metadata=generated.to_dict(),
+        bubbles=_bubble_payload(generated, target_lang, request.source_lang),
+        backup_path=str(history_path),
+        ready_count=ready_count,
+        review_count=review_count,
+        preserved_count=preserved_count,
+        warnings=warnings,
+    )
 
 
 @app.post("/api/pages/regenerate", response_model=RegeneratePageResponse)
@@ -306,30 +1112,63 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
     clean_dir = chapter_dir / "clean_pages"
     source_path = _ensure_within(work_dir, Path(metadata.image_path))
     current_clean_path = _ensure_within(clean_dir, Path(metadata.clean_image_path))
+    _require_current_metadata(metadata, source_path)
 
     if request.translate_missing:
         from pipeline.phase_b import run_phase_b_for_page
 
         metadata.image_path = str(source_path)
         metadata.clean_image_path = str(current_clean_path)
+        try:
+            chapter_context, _context_path = _load_chapter_context_for_pair(
+                chapter_dir, request.source_lang, target_lang
+            )
+        except (OSError, TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail=f"Invalid chapter context: {exc}"
+            ) from exc
+        previous_page, next_page = _adjacent_metadata(chapter_dir, page_id)
         result = run_phase_b_for_page(
             metadata,
             chapter_dir,
             target_lang,
             request.style,
             request.provider,
+            chapter_context=chapter_context,
+            previous_page=previous_page,
+            next_page=next_page,
+            source_lang=request.source_lang,
+        )
+        rendered_count, preserved_count, review_count, warnings = _processing_summary(
+            metadata, target_lang
         )
         return RegeneratePageResponse(
             artifacts=_page_artifacts(chapter_dir, page_id, request.folder_path, target_lang),
-            bubbles=result.bubbles,
+            bubbles=_bubble_payload(
+                metadata, target_lang, request.source_lang
+            ),
+            rendered_count=rendered_count,
+            preserved_count=preserved_count,
+            review_count=review_count,
+            warnings=warnings,
+            diagnostics=_diagnostics_payload(getattr(result, "diagnostics", None)),
         )
 
-    regions = _translatable_regions(metadata)
+    # Only remove source glyphs when a translation can actually be rendered.
+    # Review and untranslated regions must remain pixel-identical to the source.
+    regions = _renderable_regions(metadata, target_lang)
     source_image = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
     if source_image is None:
         raise HTTPException(status_code=500, detail="Could not read source image")
 
-    clean_image = remove_text_regions(source_path, regions)
+    mask = make_region_mask(
+        source_image,
+        regions,
+        include_inactive=True,
+    )
+    clean_image = _inpaint_image(
+        _remove_prefiltered_text_regions(source_path, regions)
+    )
 
     clean_path = clean_dir / f"{page_id}.png"
     _ensure_within(clean_dir, clean_path)
@@ -339,12 +1178,61 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
 
     debug_dir = chapter_dir / "debug"
     debug_dir.mkdir(parents=True, exist_ok=True)
-    mask = make_region_mask(source_image, regions)
     if not cv2.imwrite(str(debug_dir / f"{page_id}_mask.png"), mask):
         raise HTTPException(status_code=500, detail="Could not write mask debug image")
+    bubble_mask = make_bubble_mask(source_image, metadata.regions)
+    if not cv2.imwrite(str(debug_dir / f"{page_id}_bubble_mask.png"), bubble_mask):
+        raise HTTPException(status_code=500, detail="Could not write bubble mask debug image")
 
     metadata.clean_image_path = str(clean_path)
-    rendered = render_regions(clean_image, metadata.regions, target_lang)
+    safe_base, final_regions, preserved_mask = _safe_render_base(
+        source_image, clean_image, metadata, target_lang
+    )
+    rendered = (
+        _render_with_obstacles(
+            safe_base,
+            final_regions,
+            target_lang,
+            metadata.regions,
+        )
+        if final_regions
+        else source_image.copy()
+    )
+    successful_regions, diagnosed = _successful_render_regions(final_regions)
+    if diagnosed and len(successful_regions) != len(final_regions):
+        successful_ids = {region.id for region in successful_regions}
+        preserved_after_layout = [
+            region for region in metadata.regions if region.id not in successful_ids
+        ]
+        rebuilt_base, _rebuilt_regions, rebuilt_preserved_mask = _safe_render_base(
+            source_image,
+            clean_image,
+            PageMetadata(
+                page_id=metadata.page_id,
+                image_path=metadata.image_path,
+                clean_image_path=metadata.clean_image_path,
+                regions=successful_regions + preserved_after_layout,
+                schema_version=metadata.schema_version,
+                image_width=metadata.image_width,
+                image_height=metadata.image_height,
+                source_sha256=metadata.source_sha256,
+            ),
+            target_lang,
+        )
+        rendered = (
+            _render_with_obstacles(
+                rebuilt_base,
+                successful_regions,
+                target_lang,
+                metadata.regions,
+            )
+            if successful_regions
+            else source_image.copy()
+        )
+        if rebuilt_preserved_mask is not None:
+            rendered[rebuilt_preserved_mask > 0] = source_image[rebuilt_preserved_mask > 0]
+    if preserved_mask is not None:
+        rendered[preserved_mask > 0] = source_image[preserved_mask > 0]
     final_dir = chapter_dir / target_lang
     final_path = final_dir / f"{page_id}.png"
     _ensure_within(final_dir, final_path)
@@ -353,9 +1241,24 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
         raise HTTPException(status_code=500, detail="Could not write final image")
 
     metadata.write_json(_metadata_path(chapter_dir, page_id))
+    rendered_count, preserved_count, review_count, warnings = _processing_summary(
+        metadata, target_lang
+    )
+    from pipeline.diagnostics import build_page_diagnostics
+
+    diagnostics = build_page_diagnostics(
+        metadata,
+        target_lang,
+        rendered_count=rendered_count,
+    )
     return RegeneratePageResponse(
         artifacts=_page_artifacts(chapter_dir, page_id, request.folder_path, target_lang),
-        bubbles=_bubble_payload(metadata, target_lang),
+        bubbles=_bubble_payload(metadata, target_lang, request.source_lang),
+        rendered_count=rendered_count,
+        preserved_count=preserved_count,
+        review_count=review_count,
+        warnings=warnings,
+        diagnostics=diagnostics.to_dict(),
     )
 
 

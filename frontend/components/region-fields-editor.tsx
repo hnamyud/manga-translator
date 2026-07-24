@@ -1,11 +1,12 @@
 "use client";
 
-import { Region } from "@/lib/api-client";
+import { useEffect, useState } from "react";
+import { FontProfile, getFonts, Region } from "@/lib/api-client";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
-type JsonFieldName = "bbox" | "bubble_bbox" | "text_boxes";
+type JsonFieldName = "bbox" | "bubble_bbox" | "render_polygon" | "text_boxes" | "render" | "translation_segments";
 
 export function RegionFieldsEditor({
   region,
@@ -13,6 +14,8 @@ export function RegionFieldsEditor({
   jsonErrors,
   onTextChange,
   onTypeChange,
+  onProcessingStateChange,
+  onRenderPatch,
   onJsonChange,
 }: {
   region: Region | null;
@@ -20,9 +23,19 @@ export function RegionFieldsEditor({
   jsonErrors: Record<string, string>;
   onTextChange: (sourceText: string) => void;
   onTypeChange: (type: string) => void;
+  onProcessingStateChange: (state: "ready" | "review") => void;
+  onRenderPatch: (patch: Record<string, unknown>) => void;
   onJsonChange: (field: JsonFieldName, value: string) => void;
 }) {
+  const [fonts, setFonts] = useState<FontProfile[]>([]);
+
+  useEffect(() => {
+    getFonts().then((result) => setFonts(result.fonts)).catch(() => setFonts([]));
+  }, []);
+
   if (!region) return null;
+
+  const render = region.render ?? {};
 
   return (
     <section className="border-t border-border bg-background/80 p-4">
@@ -32,22 +45,32 @@ export function RegionFieldsEditor({
             Vùng {region.id}
           </h3>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            Sửa text, loại vùng, bbox và vùng mask.
+            Sửa text, loại vùng, bbox, mask và vùng đặt bản dịch.
           </p>
         </div>
-        <label className="grid gap-1 text-xs text-muted-foreground">
-          <span>type</span>
-          <Select value={String(region.type ?? "dialogue")} onValueChange={onTypeChange}>
-            <SelectTrigger size="sm" className="w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="dialogue">dialogue</SelectItem>
-              <SelectItem value="ambient">ambient</SelectItem>
-              <SelectItem value="sfx">sfx</SelectItem>
-            </SelectContent>
-          </Select>
-        </label>
+        <div className="flex gap-2">
+          <label className="grid gap-1 text-xs text-muted-foreground">
+            <span>type</span>
+            <Select value={String(region.type ?? "dialogue")} onValueChange={onTypeChange}>
+              <SelectTrigger size="sm" className="w-32"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="dialogue">dialogue</SelectItem>
+                <SelectItem value="ambient">ambient</SelectItem>
+                <SelectItem value="sfx">sfx</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
+          <label className="grid gap-1 text-xs text-muted-foreground">
+            <span>state</span>
+            <Select value={region.processing_state ?? "ready"} onValueChange={(value) => onProcessingStateChange(value as "ready" | "review")}>
+              <SelectTrigger size="sm" className="w-28"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ready">ready</SelectItem>
+                <SelectItem value="review">review</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
+        </div>
       </div>
 
       <div className="grid gap-3">
@@ -59,11 +82,52 @@ export function RegionFieldsEditor({
             className="min-h-20 resize-y font-mono text-xs"
           />
           <span className="text-[11px]">
-            Inpaint chỉ xử lý vùng không phải sfx và có source_text.
+            Review: {(region.review_reasons ?? []).join(", ") || "không"}.
           </span>
         </label>
 
         <div className="grid gap-3 md:grid-cols-3">
+          <label className="grid gap-1 text-xs text-muted-foreground">
+            <span>font override</span>
+            <select
+              value={String(render.font_id ?? "default")}
+              onChange={(event) => onRenderPatch({ font_id: event.target.value === "default" ? undefined : event.target.value })}
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <option value="default">Theo Settings</option>
+              {fonts.map((font) => (
+                <option key={font.id} value={font.id}>{font.family} · {font.style}</option>
+              ))}
+            </select>
+          </label>
+          <label className="grid gap-1 text-xs text-muted-foreground">
+            <span>layout mode</span>
+            <select
+              value={String(render.mode ?? "auto")}
+              onChange={(event) => onRenderPatch({ mode: event.target.value === "auto" ? undefined : event.target.value, layout_engine: "v2" })}
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <option value="auto">Tự động</option>
+              <option value="horizontal_wide">horizontal_wide</option>
+              <option value="horizontal_columnar">horizontal_columnar</option>
+            </select>
+          </label>
+          <label className="grid gap-1 text-xs text-muted-foreground">
+            <span>case override</span>
+            <select
+              value={String(render.case_mode ?? "default")}
+              onChange={(event) => onRenderPatch({ case_mode: event.target.value === "default" ? undefined : event.target.value })}
+              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+            >
+              <option value="default">Theo Settings</option>
+              <option value="preserve">Giữ nguyên</option>
+              <option value="uppercase">IN HOA</option>
+              <option value="lowercase">chữ thường</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-4">
           <JsonField
             field="bbox"
             value={region.bbox}
@@ -79,13 +143,38 @@ export function RegionFieldsEditor({
             onChange={onJsonChange}
           />
           <JsonField
+            field="render_polygon"
+            value={region.render_polygon}
+            draft={jsonDrafts[`${region.id}:render_polygon`]}
+            error={jsonErrors[`${region.id}:render_polygon`]}
+            onChange={onJsonChange}
+          />
+          <JsonField
             field="text_boxes"
             value={region.text_boxes}
             draft={jsonDrafts[`${region.id}:text_boxes`]}
             error={jsonErrors[`${region.id}:text_boxes`]}
             onChange={onJsonChange}
           />
+          <JsonField
+            field="render"
+            value={region.render}
+            draft={jsonDrafts[`${region.id}:render`]}
+            error={jsonErrors[`${region.id}:render`]}
+            onChange={onJsonChange}
+          />
+          <JsonField
+            field="translation_segments"
+            value={region.translation_segments}
+            draft={jsonDrafts[`${region.id}:translation_segments`]}
+            error={jsonErrors[`${region.id}:translation_segments`]}
+            onChange={onJsonChange}
+          />
         </div>
+        <p className="text-[11px] text-muted-foreground">
+          Đặt <code>render.blocks[].locked=true</code> để khóa anchor/box, segmentation và
+          <code> lines</code> để giữ xuống dòng tường minh khi regenerate.
+        </p>
       </div>
     </section>
   );

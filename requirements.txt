@@ -1,16 +1,36 @@
-manga-ocr
-easyocr
-iopaint
-anthropic
-google-generativeai
-openai
-Pillow
-opencv-python-headless
-imagehash
-python-dotenv
-requests
-fastapi
-httpx<0.28
-uvicorn[standard]
-pydantic>=2.0
-pytest
+# Python 3.11 resolver-compatible runtime lock. The older Pillow/NumPy/OpenCV
+# generation is intentional: IOPaint 1.6.0 and its Gradio UI publish strict
+# upper bounds, while the pinned OCR/model stack remains API-compatible.
+manga-ocr==0.1.10
+easyocr==1.7.2
+paddleocr==3.7.0
+paddlex[ocr-core]==3.7.2
+IOPaint==1.6.0
+# Keep the OCR/inpaint ML stack on one resolver-compatible generation.
+torch==2.2.2
+torchvision==0.17.2
+transformers==4.45.2
+accelerate==0.34.2
+huggingface-hub==0.25.2
+diffusers==0.27.2
+peft==0.7.1
+anthropic==0.111.0
+google-generativeai==0.8.6
+openai==2.45.0
+Pillow==9.5.0
+numpy==1.26.4
+# IOPaint declares the separate opencv-python distribution and pip may install
+# it transitively.  Do not add a second direct pin here; PaddleX and EasyOCR use
+# the aligned contrib/headless wheels below as approved by the desktop lock.
+opencv-contrib-python==4.10.0.84
+opencv-python-headless==4.10.0.84
+onnxruntime==1.27.0
+ImageHash==4.3.2
+python-dotenv==1.2.2
+requests==2.34.2
+fastapi==0.108.0
+httpx==0.27.2
+uvicorn[standard]==0.49.0
+pydantic==2.13.4
+pytest==9.1.1
+PyInstaller==6.21.0

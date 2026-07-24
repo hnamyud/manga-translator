@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mangatranslator.local/spec/benchmark-manifest-v1.schema.json",
+  "title": "MangaTranslator external benchmark manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "dataset_id", "cases"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "dataset_id": {"type": "string", "minLength": 1},
+    "gate_splits": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"enum": ["test", "regression"]}
+    },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "detection_iou": {"type": "number", "minimum": 0.5, "maximum": 1},
+        "micro_precision": {"type": "number", "minimum": 0.95, "maximum": 1},
+        "micro_recall": {"type": "number", "minimum": 0.95, "maximum": 1},
+        "macro_artist_f1": {"type": "number", "minimum": 0.9, "maximum": 1},
+        "grouping_f1": {"type": "number", "minimum": 0.95, "maximum": 1},
+        "max_changed_outside_allowed": {"const": 0},
+        "max_protected_changed": {"const": 0},
+        "max_residual_ratio": {"type": "number", "minimum": 0, "maximum": 0.01},
+        "require_empty_page_unchanged": {"const": true}
+      }
+    },
+    "ocr_run": {"$ref": "#/$defs/ocrRun"},
+    "ocr_comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline"],
+      "properties": {
+        "baseline": {"$ref": "#/$defs/ocrBaseline"},
+        "limits": {"$ref": "#/$defs/ocrComparisonLimits"}
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/case"}
+    }
+  },
+  "dependentRequired": {
+    "ocr_comparison": ["ocr_run"]
+  },
+  "$defs": {
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*//)(?!.*(?:^|/)\\.\\.?(?:/|$))(?!.*[<>:\"\\\\|?*]).+$"
+    },
+    "ocrRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["engine", "median_runtime_ms", "peak_rss_mb"],
+      "properties": {
+        "engine": {"type": "string", "minLength": 1},
+        "median_runtime_ms": {"type": "number", "exclusiveMinimum": 0},
+        "peak_rss_mb": {"type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "ocrBaseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "line_true_positive",
+        "line_false_positive",
+        "line_false_negative",
+        "char_distance",
+        "char_reference",
+        "word_distance",
+        "word_reference",
+        "expected_bubbles",
+        "covered_bubbles",
+        "median_runtime_ms",
+        "peak_rss_mb"
+      ],
+      "properties": {
+        "engine": {"type": "string", "minLength": 1},
+        "line_true_positive": {"type": "integer", "minimum": 0},
+        "line_false_positive": {"type": "integer", "minimum": 0},
+        "line_false_negative": {"type": "integer", "minimum": 0},
+        "char_distance": {"type": "integer", "minimum": 0},
+        "char_reference": {"type": "integer", "minimum": 1},
+        "word_distance": {"type": "integer", "minimum": 0},
+        "word_reference": {"type": "integer", "minimum": 1},
+        "expected_bubbles": {"type": "integer", "minimum": 1},
+        "covered_bubbles": {"type": "integer", "minimum": 0},
+        "median_runtime_ms": {"type": "number", "exclusiveMinimum": 0},
+        "peak_rss_mb": {"type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "ocrComparisonLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_missed_line_reduction": {"type": "number", "minimum": 0.1, "maximum": 1},
+        "max_cer_ratio": {"type": "number", "minimum": 0, "maximum": 1},
+        "max_wer_ratio": {"type": "number", "minimum": 0, "maximum": 1},
+        "min_cer_or_wer_reduction": {"type": "number", "minimum": 0.1, "maximum": 1},
+        "min_bubble_coverage_ratio": {"const": 1},
+        "max_median_runtime_ratio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1.5},
+        "max_peak_rss_increase_mb": {"type": "number", "minimum": 0, "maximum": 250}
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "case_id",
+        "artist_ids",
+        "series_id",
+        "chapter_id",
+        "content_id",
+        "split",
+        "source",
+        "source_sha256",
+        "expected",
+        "expected_sha256",
+        "prediction",
+        "contracts"
+      ],
+      "properties": {
+        "case_id": {
+          "type": "string",
+          "pattern": "^(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9][A-Za-z0-9._/-]*$"
+        },
+        "artist_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "series_id": {"type": "string", "minLength": 1},
+        "chapter_id": {"type": "string", "minLength": 1},
+        "content_id": {"type": "string", "minLength": 1},
+        "split": {
+          "enum": ["train", "validation", "test", "regression"]
+        },
+        "source": {"$ref": "#/$defs/relativePath"},
+        "source_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
+        "expected": {"$ref": "#/$defs/relativePath"},
+        "expected_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
+        "prediction": {"$ref": "#/$defs/relativePath"},
+        "contracts": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "contains": {"const": "detection"},
+          "items": {
+            "enum": [
+              "detection",
+              "empty_page_unchanged",
+              "outside_mask_unchanged",
+              "protected_pixels_unchanged",
+              "residual_glyph_ratio",
+              "ocr"
+            ]
+          }
+        },
+        "rendered": {"$ref": "#/$defs/relativePath"},
+        "allowed_change_mask": {"$ref": "#/$defs/relativePath"},
+        "allowed_change_mask_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
+        "protected_mask": {"$ref": "#/$defs/relativePath"},
+        "protected_mask_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
+        "residual_glyph_mask": {"$ref": "#/$defs/relativePath"},
+        "residual_glyph_mask_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
+      },
+      "dependentRequired": {
+        "allowed_change_mask": ["allowed_change_mask_sha256", "rendered"],
+        "allowed_change_mask_sha256": ["allowed_change_mask", "rendered"],
+        "protected_mask": ["protected_mask_sha256", "rendered"],
+        "protected_mask_sha256": ["protected_mask", "rendered"],
+        "residual_glyph_mask": ["residual_glyph_mask_sha256", "rendered"],
+        "residual_glyph_mask_sha256": ["residual_glyph_mask", "rendered"]
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"contracts": {"contains": {"const": "empty_page_unchanged"}}}},
+          "then": {"required": ["rendered"]}
+        },
+        {
+          "if": {"properties": {"contracts": {"contains": {"const": "outside_mask_unchanged"}}}},
+          "then": {"required": ["rendered", "allowed_change_mask", "allowed_change_mask_sha256"]}
+        },
+        {
+          "if": {"properties": {"contracts": {"contains": {"const": "protected_pixels_unchanged"}}}},
+          "then": {"required": ["rendered", "protected_mask", "protected_mask_sha256"]}
+        },
+        {
+          "if": {"properties": {"contracts": {"contains": {"const": "residual_glyph_ratio"}}}},
+          "then": {"required": ["rendered", "residual_glyph_mask", "residual_glyph_mask_sha256"]}
+        }
+      ]
+    }
+  }
+}

@@ -34,16 +34,19 @@ function NavButton({
       type="button"
       onClick={() => onChange(item.view)}
       title={item.label}
+      aria-current={isActive ? "page" : undefined}
       className={cn(
-        "relative flex w-full items-center gap-2.5 px-3 py-2 transition-colors",
+        "relative mx-2 flex w-[calc(100%-1rem)] items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-all duration-150",
         isActive
-          ? "bg-muted text-foreground before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:bg-chart-3 before:content-['']"
-          : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+          ? "bg-muted text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--border)_70%,transparent)] before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-chart-3 before:content-['']"
+          : "text-muted-foreground hover:bg-muted/55 hover:text-foreground",
       )}
     >
-      <Icon className="size-[18px]" strokeWidth={1.75} aria-hidden="true" />
-      <span className="flex-1 truncate text-sm">{item.label}</span>
-      <kbd className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+      <Icon className="size-[17px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
+      <span className="flex-1 truncate text-[13px] font-medium tracking-tight">
+        {item.label}
+      </span>
+      <kbd className="rounded border border-border/80 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
         {VIEW_SHORTCUTS[item.view]}
       </kbd>
     </button>
@@ -59,19 +62,19 @@ export function NavRail({
 }) {
   return (
     <nav
-      className="flex w-56 shrink-0 flex-col border-r border-border bg-card py-4"
+      className="flex w-52 shrink-0 flex-col border-r border-border bg-card py-3"
       aria-label="Điều hướng chính"
     >
-      <div className="flex flex-col gap-1">
-        <h3 className="mb-2 px-3 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+      <div className="flex flex-col gap-0.5">
+        <h3 className="mb-1.5 px-4 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
           Quy trình
         </h3>
         {PIPELINE_ITEMS.map((item) => (
           <NavButton key={item.view} item={item} active={active} onChange={onChange} />
         ))}
       </div>
-      <div className="mt-auto flex flex-col gap-1 border-t border-border pt-4">
-        <h3 className="mb-2 px-3 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+      <div className="mt-auto flex flex-col gap-0.5 border-t border-border pt-3">
+        <h3 className="mb-1.5 px-4 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
           Hệ thống
         </h3>
         {SYSTEM_ITEMS.map((item) => (

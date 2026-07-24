@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mangatranslator.local/spec/benchmark-metrics-v1.schema.json",
+  "title": "MangaTranslator benchmark metrics v1",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "dataset_id",
+    "manifest_sha256",
+    "passed",
+    "failures",
+    "thresholds",
+    "gate_splits",
+    "holdout_eligible",
+    "release_readiness",
+    "group_validation",
+    "summary",
+    "cases"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "dataset_id": {"type": "string", "minLength": 1},
+    "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "passed": {"type": "boolean"},
+    "failures": {"type": "array", "items": {"type": "string"}},
+    "thresholds": {"type": "object"},
+    "gate_splits": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"enum": ["test", "regression"]}
+    },
+    "holdout_eligible": {"type": "boolean"},
+    "release_readiness": {
+      "type": "object",
+      "required": [
+        "layout_v2_default_eligible",
+        "cross_artist_generalization_eligible",
+        "minimum_layout_corpus",
+        "minimum_generalization_corpus",
+        "human_ab_required"
+      ]
+    },
+    "group_validation": {"type": "object"},
+    "ocr_comparison": {
+      "type": ["object", "null"],
+      "required": [
+        "baseline_engine",
+        "candidate_engine",
+        "limits",
+        "baseline",
+        "candidate",
+        "deltas",
+        "reference_checks",
+        "checks",
+        "failures",
+        "passed"
+      ],
+      "properties": {
+        "baseline_engine": {"type": "string", "minLength": 1},
+        "candidate_engine": {"type": "string", "minLength": 1},
+        "limits": {"type": "object"},
+        "baseline": {"type": "object"},
+        "candidate": {"type": "object"},
+        "deltas": {"type": "object"},
+        "reference_checks": {
+          "type": "object",
+          "additionalProperties": {"type": "boolean"}
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": {"type": "boolean"}
+        },
+        "failures": {"type": "array", "items": {"type": "string"}},
+        "passed": {"type": "boolean"}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["case_count", "artist_count", "detection", "grouping", "ocr", "safety", "gate"],
+      "properties": {
+        "case_count": {"type": "integer", "minimum": 1},
+        "artist_count": {"type": "integer", "minimum": 1},
+        "detection": {"type": "object"},
+        "grouping": {"type": "object"},
+        "ocr": {"type": "object"},
+        "safety": {"type": "object"},
+        "gate": {
+          "type": "object",
+          "required": ["splits", "case_count", "artist_count", "detection", "grouping", "ocr", "safety"]
+        }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["detection", "grouping", "ocr"],
+        "properties": {"ocr": {"type": ["object", "null"]}}
+      }
+    }
+  }
+}

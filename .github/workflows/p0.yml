@@ -1,0 +1,65 @@
+name: P0 Foundation
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p0-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Pipeline + benchmark contracts / Python 3.11 / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      HF_HUB_OFFLINE: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_INPUT: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONHASHSEED: "0"
+      TRANSFORMERS_OFFLINE: "1"
+      MANGA_TRANSLATOR_DATA_DIR: ${{ runner.temp }}/manga-translator
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+
+      - name: Install P0 dependencies
+        run: python -m pip install --requirement requirements-ci.txt
+
+      - name: Run synthetic pipeline and P0-P4 contract tests without network access
+        run: >-
+          python -m pytest
+          tests/p0
+          pipeline/test_mask_codec.py
+          tests/test_backend_metadata_v2.py
+          tests/test_font_registry_v2.py
+          tests/test_layout_engine_v2.py
+          tests/test_models_p3.py
+          tests/test_inpaint.py
+          tests/test_chapter_context.py
+          tests/test_translate_structured.py
+          --disable-socket
+          --allow-hosts=127.0.0.1,localhost
+          --maxfail=1
+          --quiet

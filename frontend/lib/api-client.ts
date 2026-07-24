@@ -5,6 +5,20 @@ export type SourceLanguage = "ja" | "en" | "ko" | "zh";
 export type TargetLanguage = "vi" | "en" | "es" | "fr" | "de" | "pt" | "id" | "it";
 export type ReadingDirection = "rtl" | "ltr";
 
+export type EnglishOcrSettings = {
+  provider: "paddleocr" | "easyocr";
+  runtime: "onnxruntime";
+  detector_model: string;
+  recognizer_model: string;
+  device: "cpu";
+  secondary_detection: boolean;
+  fallback_provider: "easyocr";
+};
+
+export type OcrSettings = {
+  english: EnglishOcrSettings;
+};
+
 export type TargetLanguageOption = {
   code: TargetLanguage;
   label: string;
@@ -55,6 +69,7 @@ export type Settings = {
     max_font_ratio?: number;
     target_height_occupancy?: number;
   };
+  ocr?: OcrSettings;
   text_detection?: Record<string, unknown>;
   default_provider: Provider;
   default_style: Style;

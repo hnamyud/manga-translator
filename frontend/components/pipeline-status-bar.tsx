@@ -27,48 +27,49 @@ export function PipelineStatusBar({ stage, message }: Props) {
 
   return (
     <div
-      className="pointer-events-none flex h-20 shrink-0 flex-col justify-center gap-2 border-t border-border bg-card px-10"
+      className="pointer-events-none flex h-[4.5rem] shrink-0 flex-col justify-center gap-1.5 border-t border-border bg-card px-8"
       aria-label="Trạng thái pipeline"
     >
-      <div className="flex items-center justify-between px-2">
-        <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+      <div className="flex items-center justify-between px-1">
+        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
           Trạng thái quy trình
         </span>
-        <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
           {stage === "idle"
-            ? "SẴN SÀNG"
-            : `BƯỚC ${activeIndex + 1}/4: ${STAGES[activeIndex].label.toUpperCase()}`}
+            ? "Sẵn sàng"
+            : `Bước ${activeIndex + 1}/4 · ${STAGES[activeIndex].label}`}
         </span>
       </div>
-      <div className="flex items-center gap-2">
-        <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-          {STAGES.map((s, idx) => {
-            const completed = activeIndex > idx;
-            const active = activeIndex === idx;
-            return (
-              <div
-                key={s.key}
-                className={cn(
-                  "h-full border-r border-background last:border-r-0",
-                  completed && "bg-foreground",
-                  active && "bg-foreground animate-pulse",
-                  !completed && !active && "bg-muted",
-                )}
-                style={{ width: `${100 / STAGES.length}%` }}
-              />
-            );
-          })}
-        </div>
+      <div className="flex h-1 flex-1 overflow-hidden rounded-full bg-muted">
+        {STAGES.map((s, idx) => {
+          const completed = activeIndex > idx;
+          const active = activeIndex === idx;
+          return (
+            <div
+              key={s.key}
+              className={cn(
+                "h-full border-r border-background last:border-r-0 transition-colors duration-300",
+                completed && "bg-chart-3",
+                active && "animate-pulse bg-chart-3",
+                !completed && !active && "bg-transparent",
+              )}
+              style={{ width: `${100 / STAGES.length}%` }}
+            />
+          );
+        })}
       </div>
-      <div className="flex justify-between px-1 font-mono text-[9px] uppercase tracking-tighter text-muted-foreground">
+      <div className="flex justify-between px-0.5 font-mono text-[9px] uppercase tracking-[0.08em] text-muted-foreground">
         {STAGES.map((s) => (
-          <span key={s.key} className={cn(activeIndex >= ORDER[s.key] && "text-foreground")}>
+          <span
+            key={s.key}
+            className={cn(activeIndex >= ORDER[s.key] && "font-medium text-foreground")}
+          >
             {s.label}
           </span>
         ))}
       </div>
       {message && (
-        <p className="truncate px-2 font-mono text-[10px] text-muted-foreground" title={message}>
+        <p className="truncate px-1 font-mono text-[10px] text-muted-foreground" title={message}>
           {message}
         </p>
       )}

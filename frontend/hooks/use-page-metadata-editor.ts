@@ -9,19 +9,23 @@ import {
   savePageMetadata,
   regeneratePage,
   Provider,
+  SourceLanguage,
   Style,
+  TargetLanguage,
 } from "@/lib/api-client";
 
-type JsonField = "bbox" | "bubble_bbox" | "text_boxes";
+type JsonField = "bbox" | "bubble_bbox" | "render_polygon" | "text_boxes" | "render" | "translation_segments";
 
 export function usePageMetadataEditor({
   folderPath,
   pageId,
   initialArtifacts,
+  sourceLanguage,
 }: {
   folderPath: string;
   pageId: string;
   initialArtifacts: PageArtifacts;
+  sourceLanguage: SourceLanguage;
 }) {
   const [metadata, setMetadata] = useState<PageMetadata | null>(null);
   const [artifacts, setArtifacts] = useState<PageArtifacts>(initialArtifacts);
@@ -151,10 +155,12 @@ export function usePageMetadataEditor({
     provider,
     style,
     translateMissing,
+    targetLanguage,
   }: {
     provider: Provider;
     style: Style;
     translateMissing: boolean;
+    targetLanguage: TargetLanguage;
   }) {
     if (hasJsonErrors) {
       const message = "Sửa JSON không hợp lệ trước khi regenerate.";
@@ -173,7 +179,8 @@ export function usePageMetadataEditor({
       const result = await regeneratePage({
         folder_path: folderPath,
         page_id: pageId,
-        target_lang: "vi",
+        source_lang: sourceLanguage,
+        target_lang: targetLanguage,
         provider,
         style,
         translate_missing: translateMissing,
@@ -192,9 +199,10 @@ export function usePageMetadataEditor({
       }
       setJsonDrafts({});
       setJsonErrors({});
-      setStatus("Đã regenerate trang.");
+      const warnings = result.warnings ?? [];
+      setStatus(warnings.length > 0 ? warnings.join(" ") : "Đã tạo lại trang từ metadata.");
 
-      return { artifacts: result.artifacts, bubbles: result.bubbles, metadata: refreshed };
+      return { ...result, metadata: refreshed };
     } finally {
       setRegenerating(false);
     }
