@@ -26,6 +26,7 @@ VALID_REVIEW_REASONS = (
     "font_unavailable",
     "layout_unfit",
     "translation_invalid",
+    "translation_unverified",
     "class_conflict",
     "ambient_sfx_ambiguous",
     "fallback_detection",

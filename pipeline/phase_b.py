@@ -13,7 +13,7 @@ from backend.schemas import BubbleTranslation
 from pipeline.diagnostics import PageDiagnostics, build_page_diagnostics
 from pipeline.inpaint import make_region_mask
 from pipeline.models import PageMetadata, Region
-from pipeline.render import render_regions
+from pipeline.render import DUPLICATE_INK_REJECT_REASON, render_regions
 from pipeline.translate import (
     apply_structured_outcome,
     compact_rewrite_regions,
@@ -475,12 +475,16 @@ def run_phase_b_for_page(
 
     # A layout failure gets at most one batch compact-rewrite call.  The
     # original accepted translation remains authoritative if any compact entry
-    # is malformed or semantically invalid.
+    # is malformed or semantically invalid.  A region blocked only by another
+    # region's glyphs is a duplicate detection, not an overlong translation, so
+    # shortening it would spend page budget and degrade the text for nothing.
     if structured_outcome is not None and structured_outcome.structured:
         failed_layout = [
             region
             for region in renderable_regions
             if (region.render or {}).get("status") == "layout_unfit"
+            and (region.render or {}).get("reject_reason")
+            != DUPLICATE_INK_REJECT_REASON
             and region.id in structured_outcome.structured
         ]
         remaining_provider_calls = max(0, 2 - int(structured_outcome.attempts or 0))

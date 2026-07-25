@@ -544,7 +544,14 @@ def test_joint_cross_class_text_duplicate_becomes_one_free_text_region(tmp_path)
     assert "class_conflict" not in regions[0].review_reasons
 
 
-def test_non_english_joint_detection_keeps_cross_class_candidates_separate(tmp_path):
+def test_non_english_duplicate_of_owned_text_box_yields_one_region(tmp_path):
+    """A text_free twin of an already-owned text box is not a second Region.
+
+    Cross-class fusion stays disabled outside the English quality profile, so
+    the detector still reports the same physical text box as both
+    ``text_bubble`` and ``text_free``.  Keeping both produced two Regions that
+    rendered the same sentence twice into one bubble (observed on JA page 007).
+    """
     import cv2
 
     image_path = tmp_path / "cross-class-ja.png"
@@ -563,14 +570,48 @@ def test_non_english_joint_detection_keeps_cross_class_candidates_separate(tmp_p
         image_path, "001", detector=detector, source_lang="ja"
     )
 
+    assert len(regions) == 1
+    assert regions[0].type == "dialogue"
+    assert regions[0].bubble_bbox == (70, 40, 190, 100)
+
+
+def test_non_english_free_text_outside_a_bubble_stays_its_own_region(tmp_path):
+    """The duplicate guard may only drop text a bubble Region already owns."""
+    import cv2
+
+    image_path = tmp_path / "cross-class-ja-separate.png"
+    image = np.full((200, 220, 3), 255, dtype=np.uint8)
+    cv2.imwrite(str(image_path), image)
+    owned_bbox = (80, 30, 180, 70)
+    free_bbox = (20, 120, 120, 170)
+    detector = JointDetector(
+        PageDetections(
+            bubbles=(DetectionBox("bubble", (70, 20, 190, 80), 0.59),),
+            text_bubbles=(DetectionBox("text_bubble", owned_bbox, 0.58),),
+            text_free=(DetectionBox("text_free", free_bbox, 0.72),),
+        )
+    )
+
+    regions = detect.detect_regions(
+        image_path, "001", detector=detector, source_lang="ja"
+    )
+
     assert len(regions) == 2
     assert {region.type for region in regions} == {"ambient", "dialogue"}
 
 
-def test_english_legacy_profile_keeps_cross_class_candidates_separate(
+def test_english_legacy_profile_resolves_cross_class_duplicate_without_fusion(
     tmp_path,
     monkeypatch,
 ):
+    """The legacy profile still skips fusion, so the bubble keeps the text.
+
+    Under the quality profile fusion collapses the pair at detection level and
+    the surviving candidate is the ``text_free`` one, producing an ambient
+    ``p001_t001``.  With fusion off the bubble owns its ``text_bubble`` and the
+    duplicate is dropped later, producing a dialogue ``p001_b001`` instead.
+    Either way one physical text box may only become one Region.
+    """
     import cv2
 
     image_path = tmp_path / "cross-class-en-legacy.png"
@@ -593,8 +634,10 @@ def test_english_legacy_profile_keeps_cross_class_candidates_separate(
         image_path, "001", detector=detector, source_lang="en"
     )
 
-    assert len(regions) == 2
-    assert {region.type for region in regions} == {"ambient", "dialogue"}
+    assert len(regions) == 1
+    assert regions[0].id == "p001_b001"
+    assert regions[0].type == "dialogue"
+    assert regions[0].bubble_bbox == (70, 40, 190, 100)
 
 
 def test_english_owned_dense_text_defers_sfx_decision_until_ocr(tmp_path):

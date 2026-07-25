@@ -1272,3 +1272,171 @@ def test_compact_rewrite_never_repairs_semantically_invalid_result():
     assert outcome.region_results[region.id].status == "translation_invalid"
     assert region.translations["vi"] == "stale translation"
     assert region.review_reasons == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "ま志願者にヒーローの何たるかを伝えるにはいい機会かもしれないしね",
+        "目一杯伝えなくちゃ",
+        "急いで帰らないと．．",
+        "やるしかない",
+        "帰らなければ",
+        "何となく分かる",
+    ],
+)
+def test_modal_and_obligation_forms_are_not_source_negations(source):
+    assert not translate._has_source_negation(source, "ja")
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["ミカは来ない", "行きません", "分からなかった", "человекではない", "遠慮なく"],
+)
+def test_real_japanese_negations_still_detected(source):
+    assert translate._has_source_negation(source, "ja")
+
+
+def _soft_page(source: str, *, confidence: float = 0.9) -> PageMetadata:
+    page = _page(text=source)
+    region = page.regions[0]
+    region.confidence = confidence
+    region.spans = (
+        TextSpan(
+            id=f"{region.id}:span:001",
+            bbox=(10, 10, 90, 70),
+            text=source,
+            confidence=confidence,
+        ),
+    )
+    return page
+
+
+def test_negation_heuristic_miss_keeps_translation_and_flags_unverified():
+    # かもしれない is modal, so a faithful VI rendering has no negator.  Force the
+    # regex to fire by using a real negation the response deliberately drops.
+    page = _soft_page("ミカは来ない")
+    region = page.regions[0]
+    responses = iter([_payload_for((region, "Mika sẽ đến")) for _ in range(2)])
+    calls = {"count": 0}
+
+    def requester(_prompt: str) -> str:
+        calls["count"] += 1
+        return next(responses)
+
+    outcome = translate.translate_regions_structured(
+        page,
+        ChapterContext(source_language="ja", target_language="vi"),
+        requester=requester,
+        use_cache=False,
+    )
+
+    assert calls["count"] == 2
+    assert outcome.status == "ok"
+    assert outcome.translations == {region.id: "Mika sẽ đến"}
+    assert f"negation_missing:{region.id}" in outcome.errors
+    assert outcome.region_results[region.id].status == "translated"
+    assert "translation_unverified" in region.review_reasons
+    assert "translation_invalid" not in region.review_reasons
+
+    assert translate.apply_structured_outcome(page, outcome) == 1
+    assert region.translations["vi"] == "Mika sẽ đến"
+    diagnostics = region.translation_diagnostics["vi"]
+    assert diagnostics["status"] == "translated"
+    assert diagnostics["errors"] == [f"negation_missing:{region.id}"]
+    assert region.render.get("status") != "preserved"
+
+
+def test_low_confidence_source_skips_number_and_negation_checks():
+    # OCR garbage from a footer ad: the digits were never on the page.
+    page = _soft_page("＞＞１の人気連載作を１話！１月５０日", confidence=0.658)
+    region = page.regions[0]
+    calls = {"count": 0}
+
+    def requester(_prompt: str) -> str:
+        calls["count"] += 1
+        return _payload_for((region, "Quảng cáo"))
+
+    outcome = translate.translate_regions_structured(
+        page,
+        ChapterContext(source_language="ja", target_language="vi"),
+        requester=requester,
+        use_cache=False,
+    )
+
+    assert calls["count"] == 1
+    assert outcome.status == "ok"
+    assert outcome.errors == ()
+    assert "translation_unverified" not in region.review_reasons
+
+
+def test_structural_failure_still_preserves_source_after_repair():
+    page = _soft_page("ミカは来ない")
+    region = page.regions[0]
+
+    def requester(_prompt: str) -> str:
+        return _payload_for((region, ""))
+
+    outcome = translate.translate_regions_structured(
+        page,
+        ChapterContext(source_language="ja", target_language="vi"),
+        requester=requester,
+        use_cache=False,
+    )
+
+    assert outcome.status == "translation_invalid"
+    assert outcome.translations == {}
+    assert f"empty_translation:{region.id}" in outcome.errors
+    assert outcome.preserve_source[region.id] == "ミカは来ない"
+    assert "vi" not in region.translations
+    assert "translation_invalid" in region.review_reasons
+    assert "translation_unverified" not in region.review_reasons
+
+
+def test_soft_failure_is_not_cached_as_a_clean_hit():
+    page = _soft_page("ミカは来ない")
+    region = page.regions[0]
+    translations = [
+        translate.StructuredRegionTranslation.from_dict(
+            _translation_entry(region, "Mika sẽ đến")
+        )
+    ]
+
+    validation = translate.validate_structured_translations(
+        [region],
+        translations,
+        ChapterContext(source_language="ja", target_language="vi"),
+        target_lang="vi",
+    )
+
+    assert not validation.valid
+    assert validation.accepted == {}
+    assert set(validation.soft_accepted) == {region.id}
+
+
+def test_mixed_hard_and_soft_errors_stay_hard():
+    page = _soft_page("ミカは来ない")
+    region = page.regions[0]
+    translations = translate._parse_structured_region_response(
+        {
+            "translations": [
+                {
+                    "id": region.id,
+                    "full_translation": "Mika sẽ đến",
+                    "segments": [
+                        {"text": "Mika sẽ đến", "source_span_ids": []},
+                    ],
+                }
+            ]
+        }
+    )
+
+    validation = translate.validate_structured_translations(
+        [region],
+        translations,
+        ChapterContext(source_language="ja", target_language="vi"),
+        target_lang="vi",
+    )
+
+    assert validation.accepted == {}
+    assert validation.soft_accepted == {}

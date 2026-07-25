@@ -47,6 +47,18 @@ def _find_font() -> Path | None:
 _SIZE_REDUCTION_LIMIT = 0.25
 _WORD_INTEGRITY_REDUCTION_LIMIT = 0.35
 
+# A layout can fail because the text is genuinely too large for its bubble, or
+# only because another region already committed glyphs to those pixels.  Both
+# fail closed as ``layout_unfit``, but the second is a duplicate detection
+# rather than an overlong translation, so shortening the text cannot help.
+DUPLICATE_INK_REJECT_REASON = "duplicate_ink"
+
+# Marks a region routed to V2 only because its translation has several segments.
+# Unlike a configured ``layout_engine: v2``, this opt-in must not cost the region
+# its render: if the planner cannot seat every segment separately, the legacy
+# path draws the joined text as before.
+MULTI_SEGMENT_OPT_IN_KEY = "multi_segment_opt_in"
+
 
 @dataclass(frozen=True, slots=True)
 class _WrapResult:
@@ -1326,14 +1338,29 @@ def _draw_multiline_centered(
     )
 
 
-def _composite_region_text(base: Image.Image, layer: Image.Image, region) -> None:
-    """Composite a text layer, constrained to the region's safe render area."""
+def _composite_region_text(
+    base: Image.Image,
+    layer: Image.Image,
+    region,
+    page_ink: np.ndarray | None = None,
+) -> np.ndarray:
+    """Composite a text layer, constrained to the region's safe render area.
+
+    Returns the clipped glyph coverage so the caller can accumulate a
+    page-level ink map.  When *page_ink* is supplied the glyphs are also
+    recorded in it, which is what lets a later region detect that another
+    region already occupies those pixels.
+    """
     width, height = base.size
     clip_array = _region_render_mask(region, (height, width))
     clip = Image.fromarray(clip_array, mode="L")
     alpha = ImageChops.multiply(layer.getchannel("A"), clip)
     layer.putalpha(alpha)
     base.alpha_composite(layer)
+    coverage = np.asarray(alpha, dtype=np.uint8)
+    if page_ink is not None:
+        np.maximum(page_ink, coverage, out=page_ink)
+    return coverage
 
 
 def _apply_case_mode(text: str, mode: str) -> str:
@@ -1576,6 +1603,40 @@ def _validate_fit(
     return layer, outside, collisions, stroke_width
 
 
+def _blocked_only_by_page_ink(
+    fit: LayoutFit,
+    profile: FontProfile,
+    region,
+    canvas_size: tuple[int, int],
+    image_shape: tuple[int, ...],
+    page_ink: np.ndarray | None,
+    collisions: int,
+    *,
+    role: str = "dialogue",
+    fallback_by_glyph: dict[str, FontProfile] | None = None,
+) -> bool:
+    """True when *fit* validates once already-drawn glyphs stop counting.
+
+    A layout rejected only by another region's committed ink is a duplicate
+    detection, not an overlong translation, so the caller must not ask the
+    provider to shorten it.  Re-validating costs a second raster, so skip that
+    work whenever the page carries no ink or the fit failed for other reasons.
+    """
+    if not collisions or page_ink is None or not np.any(page_ink):
+        return False
+    _layer, outside, remaining, _stroke = _validate_fit(
+        fit,
+        profile,
+        region,
+        canvas_size,
+        image_shape,
+        None,
+        role=role,
+        fallback_by_glyph=fallback_by_glyph,
+    )
+    return not outside and not remaining
+
+
 def _plan_region_v2(
     region,
     text: str,
@@ -1586,6 +1647,7 @@ def _plan_region_v2(
     *,
     role: str = "dialogue",
     fallback_by_glyph: dict[str, FontProfile] | None = None,
+    page_ink: np.ndarray | None = None,
 ) -> tuple[LayoutFit, Image.Image, int] | None:
     """Generate at most eight slots and return the best hard-valid layout."""
     boxes = _candidate_region_boxes(region, image_shape, limit=8)
@@ -1614,6 +1676,7 @@ def _plan_region_v2(
             region,
             canvas_size,
             image_shape,
+            page_ink,
             role=role,
             fallback_by_glyph=fallback_by_glyph,
         )
@@ -1925,7 +1988,23 @@ def _candidate_boxes_with_obstacles(
         return []
     x1, y1 = int(xs.min()), int(ys.min())
     x2, y2 = int(xs.max()) + 1, int(ys.max()) + 1
-    slots = _top_rectangles_in_mask(available[y1:y2, x1:x2], limit=limit)
+    local = available[y1:y2, x1:x2]
+    slots = _top_rectangles_in_mask(local, limit=limit)
+    # ``_top_rectangles_in_mask`` returns each component's bounding box, so a
+    # divider wall inside the bubble stays inside every slot even though its
+    # pixels were just cleared.  Greedy maximal rectangles are the only slots
+    # guaranteed to hold no obstacle ink at all, which is what hard validation
+    # demands.  Three passes keep the Python scan bounded to the region crop.
+    work = local.copy()
+    for _ in range(3):
+        rectangle = _largest_rectangle_in_mask(work)
+        if rectangle is None:
+            break
+        rx, ry, rwidth, rheight = rectangle
+        if rwidth < 8 or rheight < 8:
+            break
+        slots.append(rectangle)
+        work[ry : ry + rheight, rx : rx + rwidth] = 0
     return [(x1 + x, y1 + y, width, height) for x, y, width, height in slots]
 
 
@@ -2064,6 +2143,7 @@ def _render_v2_groups(
     all_regions: list,
     target_lang: str,
     settings: dict,
+    page_ink: np.ndarray | None = None,
 ) -> set[int]:
     """Plan layout groups jointly and persist deterministic render blocks."""
     handled: set[int] = set()
@@ -2135,8 +2215,16 @@ def _render_v2_groups(
 
     if not eligible:
         return handled
-    static_obstacle = _static_obstacle_mask(
+    page_obstacle = _static_obstacle_mask(
         image_bgr, [region for region, _profile in eligible], all_regions
+    )
+    # Keep the ink-free obstacle so a failed group can be replanned without the
+    # committed glyphs, which is what separates a duplicate detection from a
+    # translation that is genuinely too long for its bubble.
+    static_obstacle = (
+        page_obstacle
+        if page_ink is None
+        else np.maximum(page_obstacle, page_ink)
     )
     distance_maps = {
         id(region): cv2.distanceTransform(
@@ -2231,8 +2319,44 @@ def _render_v2_groups(
         )
         planner_ms = (time.perf_counter() - planner_started) * 1000.0
         if selected is None:
+            # Replanning without the committed glyphs costs a second pass over
+            # the group, so only pay it when there is ink that could be the
+            # cause.
+            ink_free_fits = bool(page_ink is not None and np.any(page_ink)) and (
+                _solve_block_beam(
+                    [
+                        _block_candidates(
+                            request,
+                            image_bgr.shape,
+                            pil_img.size,
+                            page_obstacle,
+                            distance_maps[id(request.region)],
+                            settings,
+                        )
+                        for request in requests
+                    ],
+                    beam_width=32,
+                    target_occupancy=float(
+                        settings.get("target_height_occupancy", 0.65)
+                    ),
+                )
+                is not None
+            )
+            reject_reason = (
+                DUPLICATE_INK_REJECT_REASON if ink_free_fits else "layout_unfit"
+            )
             for region, profile in members:
                 render_meta = dict(getattr(region, "render", {}) or {})
+                if render_meta.pop(MULTI_SEGMENT_OPT_IN_KEY, False):
+                    # This region only came here to try separate blocks per
+                    # segment.  Seating them needs separate slots, and a bubble
+                    # narrow enough to hold one column still reads fine with the
+                    # joined text, so let the legacy path draw it as before
+                    # rather than sending a renderable bubble to review.
+                    render_meta.pop("layout_engine", None)
+                    region.render = render_meta
+                    handled.discard(id(region))
+                    continue
                 render_meta.update(
                     {
                         "status": "layout_unfit",
@@ -2241,7 +2365,10 @@ def _render_v2_groups(
                         "layout_group_id": group_id,
                         "beam_width": 32,
                         "planner_ms": round(planner_ms, 3),
-                        "reject_reason": "layout_unfit",
+                        "reject_reason": reject_reason,
+                        # Nothing was drawn, so blocks from an earlier engine or
+                        # run must not survive as evidence that it was.
+                        "blocks": [],
                     }
                 )
                 region.render = render_meta
@@ -2261,7 +2388,12 @@ def _render_v2_groups(
                 fallback_by_glyph=candidate.request.fallback_by_glyph,
             )
             paint_by_candidate[id(candidate)] = paint
-            _composite_region_text(pil_img, layer, candidate.request.region)
+            _composite_region_text(
+                pil_img,
+                layer,
+                candidate.request.region,
+                page_ink,
+            )
 
         for region, profile in members:
             chosen = by_region.get(id(region), [])
@@ -2360,6 +2492,9 @@ def _render_v2_groups(
                     "missing_glyphs": [],
                 }
             )
+            # The opt-in marker is routing state for this call only; persisting
+            # it would put an internal flag into the page metadata on disk.
+            render_meta.pop(MULTI_SEGMENT_OPT_IN_KEY, None)
             region.render = render_meta
             _clear_render_review(region)
     return handled
@@ -2463,6 +2598,29 @@ def render_regions(
     settings = _config.load().get("rendering", {})
     case_mode = str(settings.get("case_mode") or "preserve")
     image_shape = inpainted_bgr.shape
+    # Duplicate detections of one physical text box can survive as two Regions
+    # (a bubble-owned dialogue and a free-text ambient); each validates only
+    # against its own safe mask, so nothing stopped them drawing the same
+    # sentence twice in one bubble.  Glyphs already committed to the page are
+    # an obstacle for every later region.
+    page_ink = np.zeros(image_shape[:2], dtype=np.uint8)
+    # Detection can merge two adjacent bubbles into one Region, so a single
+    # Region may hold two speakers' lines.  The legacy path draws the joined
+    # ``translations`` string as one block, which reads as two bubbles running
+    # together.  Only the V2 planner places one block per translated segment,
+    # so opt those regions in even while V2 stays off by default.  The opt-in is
+    # a best effort: separate blocks need separate slots, and a bubble that only
+    # fits one column of text still renders better joined than not at all, so
+    # ``_render_v2_groups`` hands these back to the legacy path on failure.
+    for region in regions:
+        if len(_translation_segment_values(region, target_lang)) < 2:
+            continue
+        render_meta = dict(getattr(region, "render", {}) or {})
+        if render_meta.get("layout_engine"):
+            continue
+        render_meta["layout_engine"] = "v2"
+        render_meta[MULTI_SEGMENT_OPT_IN_KEY] = True
+        region.render = render_meta
     v2_handled = _render_v2_groups(
         pil_img,
         inpainted_bgr,
@@ -2470,9 +2628,20 @@ def render_regions(
         obstacle_regions if obstacle_regions is not None else regions,
         target_lang,
         settings,
+        page_ink=page_ink,
     )
 
-    for region in regions:
+    # A region carrying an exact RLE mask owns real bubble geometry, so it must
+    # claim its pixels before a bbox-derived duplicate can.
+    ordered_regions = sorted(
+        regions,
+        key=lambda item: (
+            0 if getattr(item, "render_mask", None) is not None else 1,
+            getattr(item, "reading_order", 0),
+            str(getattr(item, "id", "")),
+        ),
+    )
+    for region in ordered_regions:
         if id(region) in v2_handled:
             continue
         if not _region_processable(region, target_lang):
@@ -2550,9 +2719,27 @@ def render_regions(
                 settings,
                 role=role,
                 fallback_by_glyph=fallback_by_glyph,
+                page_ink=page_ink,
             )
             planner_ms = (time.perf_counter() - planner_started) * 1000.0
             if planned is None:
+                # The planner already rejected every slot.  Re-planning without
+                # the page ink tells us whether another region's glyphs were the
+                # only obstacle, which phase B needs to skip a pointless rewrite.
+                blocked_by_ink = bool(
+                    page_ink is not None
+                    and np.any(page_ink)
+                    and _plan_region_v2(
+                        region,
+                        text_vi,
+                        profile,
+                        image_shape,
+                        pil_img.size,
+                        settings,
+                        role=role,
+                        fallback_by_glyph=fallback_by_glyph,
+                    )
+                )
                 render_meta.update(
                     {
                         "status": "layout_unfit",
@@ -2561,7 +2748,14 @@ def render_regions(
                         "mask_provenance": "rle" if getattr(region, "render_mask", None) else "preview",
                         "candidate_slots": len(_candidate_region_boxes(region, image_shape, limit=8)),
                         "planner_ms": round(planner_ms, 3),
-                        "reject_reason": "layout_unfit",
+                        "reject_reason": (
+                            DUPLICATE_INK_REJECT_REASON
+                            if blocked_by_ink
+                            else "layout_unfit"
+                        ),
+                        # Nothing was drawn, so a previous run's blocks would
+                        # report glyphs this page does not contain.
+                        "blocks": [],
                     }
                 )
                 region.render = render_meta
@@ -2577,7 +2771,7 @@ def render_regions(
                 role=role,
                 fallback_by_glyph=fallback_by_glyph,
             )
-            _composite_region_text(pil_img, text_layer, region)
+            _composite_region_text(pil_img, text_layer, region, page_ink)
             clearance = max(1, int(np.ceil(fit.font.size * 0.15)))
             block = {
                 "id": f"{getattr(region, 'id', 'region')}:block:0",
@@ -2665,6 +2859,7 @@ def render_regions(
                         region,
                         pil_img.size,
                         image_shape,
+                        page_ink,
                         role=role,
                         fallback_by_glyph=fallback_by_glyph,
                     )
@@ -2736,6 +2931,21 @@ def render_regions(
                 search,
                 box_source,
             ) = failed
+            reject_reason = (
+                DUPLICATE_INK_REJECT_REASON
+                if _blocked_only_by_page_ink(
+                    fit,
+                    profile,
+                    region,
+                    pil_img.size,
+                    image_shape,
+                    page_ink,
+                    collisions,
+                    role=role,
+                    fallback_by_glyph=fallback_by_glyph,
+                )
+                else "layout_unfit"
+            )
             render_meta.update(
                 {
                     "status": "layout_unfit",
@@ -2761,7 +2971,7 @@ def render_regions(
                     "validated_candidate_count": len(validated_candidates),
                     "planner_ms": round(planner_ms, 3),
                     "blocks": [],
-                    "reject_reason": "layout_unfit",
+                    "reject_reason": reject_reason,
                 }
             )
             region.render = render_meta
@@ -2786,7 +2996,7 @@ def render_regions(
             role=role,
             fallback_by_glyph=fallback_by_glyph,
         )
-        _composite_region_text(pil_img, text_layer, region)
+        _composite_region_text(pil_img, text_layer, region, page_ink)
         block = {
             "id": f"{getattr(region, 'id', 'region')}:block:0",
             "text": text_vi,

@@ -70,6 +70,7 @@ const REGION_TYPE_LABELS: Record<string, string> = {
 
 const REVIEW_REASON_LABELS: Record<string, string> = {
   translation_invalid: "Bản dịch không vượt qua kiểm tra",
+  translation_unverified: "Bản dịch chưa được kiểm tra hết, cần đối chiếu",
   low_confidence: "Độ tin cậy nhận diện vùng thấp",
   missing_text_boxes: "Không tìm thấy hộp chữ",
   bubble_unverified: "Biên bóng thoại chưa được xác minh",
@@ -103,6 +104,7 @@ const QUALITY_LABELS: Record<string, string> = {
 
 const TRANSLATION_ONLY_REASONS = new Set([
   "translation_invalid",
+  "translation_unverified",
   "low_confidence",
   "fallback_detection",
   "bubble_unverified",

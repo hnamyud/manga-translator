@@ -223,7 +223,7 @@ def test_rendered_glyphs_need_no_polygon_clipping(monkeypatch):
     image = np.full((121, 121, 3), 255, dtype=np.uint8)
     observed = {"ink": 0, "outside": 0}
 
-    def capture_unclipped_layer(base, layer, active_region):
+    def capture_unclipped_layer(base, layer, active_region, page_ink=None):
         alpha = np.asarray(layer.getchannel("A")) > 0
         mask = np.zeros(alpha.shape, dtype=np.uint8)
         cv2.fillPoly(
@@ -659,6 +659,73 @@ def test_render_regions_skips_empty_source_text_even_with_stale_translation(monk
 
     assert np.array_equal(out, image)
     assert called["fit"] is False
+
+
+def test_duplicate_detections_of_one_text_box_render_once(monkeypatch):
+    """A bubble Region and a free-text Region over the same source text may not
+    both draw glyphs: detection can emit both for one physical text box, and
+    each validates only against its own mask."""
+    profile = next(font for font in discover_fonts() if font.origin == "bundled")
+    settings = {
+        "dialogue_font_id": profile.id,
+        "narration_font_id": profile.id,
+        "case_mode": "preserve",
+        "layout_engine_v2": False,
+        "min_font_ratio": 0.03,
+        "max_font_ratio": 0.05,
+        "target_height_occupancy": 0.65,
+    }
+    monkeypatch.setattr(render._config, "load", lambda: {"rendering": settings})
+    image = np.full((400, 400, 3), 255, dtype=np.uint8)
+    bubble_mask = np.zeros(image.shape[:2], dtype=np.uint8)
+    bubble_mask[40:360, 60:340] = 255
+    text_box = (150, 120, 250, 280)
+    dialogue = Region(
+        id="p001_b001",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(50, 30, 350, 370),
+        bubble_bbox=(50, 30, 350, 370),
+        render_polygon=((60, 40), (340, 40), (340, 360), (60, 360)),
+        render_mask=encode_mask(bubble_mask),
+        text_boxes=(text_box,),
+        source_text="ならどっか行け",
+        translations={"vi": "Vậy thì biến đi chỗ khác"},
+    )
+    ambient = Region(
+        id="p001_t001",
+        numeric_id=2,
+        type="ambient",
+        bbox=text_box,
+        render_polygon=(
+            (text_box[0] - 6, text_box[1] - 6),
+            (text_box[2] + 6, text_box[1] - 6),
+            (text_box[2] + 6, text_box[3] + 6),
+            (text_box[0] - 6, text_box[3] + 6),
+        ),
+        text_boxes=(text_box,),
+        source_text="ならどっか行け",
+        translations={"vi": "Vậy thì biến đi chỗ khác"},
+    )
+
+    result = render.render_regions(image, [dialogue, ambient], "vi")
+
+    drawn = [
+        region
+        for region in (dialogue, ambient)
+        if region.render.get("status") == "rendered"
+    ]
+    assert len(drawn) == 1, [region.id for region in drawn]
+    assert drawn[0].id == "p001_b001"
+    skipped = ambient
+    assert skipped.render["status"] == "layout_unfit"
+    # The text fits its own mask; only another region's committed glyphs
+    # blocked it.  Diagnostics must say so, and phase B must not spend a
+    # provider call shortening a translation that was never too long.
+    assert skipped.render["reject_reason"] == render.DUPLICATE_INK_REJECT_REASON
+    assert "layout_unfit" in skipped.review_reasons
+    assert skipped.processing_state == "review"
+    assert np.any(np.any(result != image, axis=2))
 
 
 def test_render_regions_skips_sfx_by_default(monkeypatch):

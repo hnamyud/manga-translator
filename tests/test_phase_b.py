@@ -988,6 +988,72 @@ def test_phase_b_uses_only_remaining_page_call_budget_for_compact_rewrites(
     assert result.diagnostics.validation["attempts"] == 2
 
 
+def test_duplicate_ink_layout_failure_skips_compact_rewrite(
+    tmp_path: Path, monkeypatch
+):
+    """A region blocked by another region's glyphs is not too long to fit.
+
+    Shortening its translation cannot help — the pixels are taken — so the
+    provider call would spend page budget and degrade the text for nothing.
+    """
+    from pipeline.chapter_context import ChapterContext
+    from pipeline.phase_b import run_phase_b_for_page
+    from pipeline.render import DUPLICATE_INK_REJECT_REASON
+
+    chapter_dir = tmp_path / "output" / "chapter"
+    clean_path = chapter_dir / "clean_pages" / "duplicate-ink.png"
+    clean_path.parent.mkdir(parents=True)
+    source_path = _write_source(tmp_path, "duplicate-ink.png", (80, 80, 3))
+    _write_test_image(clean_path, (80, 80, 3))
+    regions = [
+        Region(
+            id=f"ink-{index}",
+            numeric_id=index,
+            type="ambient",
+            bbox=(5 + index * 30, 5, 30 + index * 30, 50),
+            text_boxes=((10 + index * 30, 10, 25 + index * 30, 40),),
+            source_text=f"source text number {index}",
+        )
+        for index in (0, 1)
+    ]
+    metadata = PageMetadata("duplicate-ink", str(source_path), str(clean_path), regions)
+    outcome = _structured_outcome_for(regions, attempts=1)
+    compact_batches: list[list[str]] = []
+
+    monkeypatch.setattr(
+        "pipeline.phase_b.translate_regions_structured",
+        lambda *args, **kwargs: outcome,
+    )
+
+    def duplicate_ink_blocks_second(image, rendered_regions, target_lang):
+        for index, region in enumerate(rendered_regions):
+            region.render["status"] = "layout_unfit"
+            region.render["reject_reason"] = (
+                DUPLICATE_INK_REJECT_REASON if index else "layout_unfit"
+            )
+            region.add_review_reason("layout_unfit")
+        return image
+
+    def compact(rewrite_regions, originals, *args, **kwargs):
+        compact_batches.append([region.id for region in rewrite_regions])
+        raise AssertionError("stop after recording the batch")
+
+    monkeypatch.setattr(
+        "pipeline.phase_b.render_regions", duplicate_ink_blocks_second
+    )
+    monkeypatch.setattr("pipeline.phase_b.compact_rewrite_regions", compact)
+
+    with pytest.raises(AssertionError, match="stop after recording"):
+        run_phase_b_for_page(
+            metadata,
+            chapter_dir,
+            chapter_context=ChapterContext(),
+        )
+
+    # Only the genuinely-oversized region is worth a rewrite call.
+    assert compact_batches == [["ink-0"]]
+
+
 def test_invalid_compact_rewrite_updates_page_validation_diagnostics(
     tmp_path: Path, monkeypatch
 ):

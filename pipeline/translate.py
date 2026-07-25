@@ -4,7 +4,7 @@ translate.py — Batch-translate bubble text via multiple LLM providers.
 Supported providers
 -------------------
 - anthropic  : Claude
-- google     : Gemini via google-generativeai SDK
+- google     : Gemini via google-genai SDK
 - openai     : OpenAI or any OpenAI-compatible endpoint (custom base_url)
 
 API keys are read from config.json (saved via the Settings UI).
@@ -56,6 +56,7 @@ TRANSLATION_PROMPT_VERSION = 3
 # dialogue/prose unsafe to send to the translation provider.
 _TRANSLATION_ONLY_REVIEW_REASONS = {
     "translation_invalid",
+    "translation_unverified",
     "low_confidence",
     "ocr_fallback",
     "fallback_detection",
@@ -85,8 +86,12 @@ IGNORABLE_VISUAL_REVIEW_REASONS = frozenset(
 )
 FORCED_REVIEW_OVERRIDE_KEY = "forced_review_override"
 _RETRYABLE_RENDER_REVIEW_REASONS = frozenset(
-    {"layout_unfit", "font_unavailable"}
+    {"layout_unfit", "font_unavailable", "translation_unverified"}
 )
+# Heuristic comparisons against the source can misfire on grammar the regexes do
+# not model.  Failing only these keeps the translation and flags it for review
+# instead of discarding it; every structural check stays hard.
+_SOFT_VALIDATION_ERROR_PREFIXES = ("negation_missing:", "number_missing:")
 _AMBIENT_CAPTION_WORDS = {
     "chapter",
     "episode",
@@ -795,6 +800,9 @@ class StructuredValidationResult:
     region_errors: dict[str, tuple[str, ...]] = field(default_factory=dict)
     global_errors: tuple[str, ...] = ()
     fatal_errors: tuple[str, ...] = ()
+    soft_accepted: dict[str, StructuredRegionTranslation] = field(
+        default_factory=dict
+    )
 
     @property
     def failed_region_ids(self) -> tuple[str, ...]:
@@ -1005,11 +1013,34 @@ def _decorative_symbol_tokens(value: str) -> Counter[str]:
     return Counter(char for char in normalized if char in {"☆", "♡"})
 
 
+# ``ない``/``なく`` also end modal, obligation and lexical-adjective forms that
+# carry no negation for the reader.  Those spans are removed before the negation
+# test so a faithful translation is not rejected for missing a negator.
+# ponytail: substring subtraction, not morphology.  Swap in a JA tokenizer if
+# false positives keep showing up in review queues.
+_JA_NON_NEGATION = re.compile(
+    r"かもしれ(?:ない|ません)"
+    r"|に違いない|間違いない"
+    r"|しか(?:ない|ありません)"
+    r"|なくちゃ|なくては|なきゃ|なければ|ないと"
+    r"|仕方(?:ない|なく)|とんでもない|もったいない|だらしない|つまらない"
+    r"|情けなく?|少なく?|危ない|切なく?|さりげなく|何となく|なんとなく"
+)
+_JA_NEGATION = re.compile(
+    r"ではない|じゃない|なかった|なく|ない|ませんでした|ません"
+)
+
+# Detection marks a Region ``low_confidence`` below 0.65; that band still holds
+# usable prose.  Number/negation multiset checks need a stricter bar because a
+# single hallucinated digit rejects an otherwise correct translation.
+SEMANTIC_CHECK_MIN_CONFIDENCE = 0.75
+
+
 def _has_source_negation(value: str, language: str) -> bool:
     lang = language.casefold().replace("_", "-").split("-", 1)[0]
     normalized = unicodedata.normalize("NFKC", value).casefold()
     if lang in {"ja", "jp"}:
-        return bool(re.search(r"(?:ではない|じゃない|なかった|なく|ない|ませんでした|ません)", normalized))
+        return bool(_JA_NEGATION.search(_JA_NON_NEGATION.sub("", normalized)))
     if lang == "ko":
         return bool(re.search(r"(?:\b안\b|않|못|없|아니|\b말(?:다|고|라|아|자)?\b)", normalized))
     if lang == "zh":
@@ -1162,7 +1193,17 @@ def validate_structured_translations(
                     f"locked_term_missing:{item.region_id}:{required}",
                 )
 
-        source_numbers = _number_tokens(source_text)
+        # Garbled OCR yields numbers and negators that were never on the page,
+        # so comparing a faithful translation against it only produces noise.
+        # A missing or zero score means "not measured", not "bad": only a
+        # positive score below the bar downgrades these checks.
+        source_confidence = float(getattr(region, "confidence", 0.0) or 0.0)
+        semantic_source_trusted = (
+            source_confidence <= 0.0
+            or source_confidence >= SEMANTIC_CHECK_MIN_CONFIDENCE
+        )
+
+        source_numbers = _number_tokens(source_text) if semantic_source_trusted else {}
         translated_numbers = _number_tokens(item.full_translation)
         for number, count in source_numbers.items():
             if translated_numbers[number] < count:
@@ -1186,7 +1227,8 @@ def validate_structured_translations(
                 )
 
         if (
-            _has_source_negation(source_text, chapter_context.source_language)
+            semantic_source_trusted
+            and _has_source_negation(source_text, chapter_context.source_language)
             and not _has_target_negation(item.full_translation, language)
         ):
             add_region_error(item.region_id, f"negation_missing:{item.region_id}")
@@ -1214,11 +1256,22 @@ def validate_structured_translations(
         and region_id not in normalized_region_errors
         and not fatal_errors
     }
+    soft_accepted = {
+        region_id: response_by_id[region_id]
+        for region_id, region_error_list in normalized_region_errors.items()
+        if region_id in response_by_id
+        and not fatal_errors
+        and all(
+            error.startswith(_SOFT_VALIDATION_ERROR_PREFIXES)
+            for error in region_error_list
+        )
+    }
     normalized_errors = tuple(dict.fromkeys(errors))
     return StructuredValidationResult(
         valid=not normalized_errors,
         errors=normalized_errors,
         accepted=accepted,
+        soft_accepted=soft_accepted,
         region_errors=normalized_region_errors,
         global_errors=tuple(dict.fromkeys(global_errors)),
         fatal_errors=tuple(dict.fromkeys(fatal_errors)),
@@ -1369,22 +1422,45 @@ def _call_anthropic(bubbles: list[BubbleBox], style: str,
     return _parse_response(response.content[0].text)
 
 
+def _google_text(prompt: str, system_instruction: str, api_key: str, model: str) -> str:
+    """Return one Gemini completion constrained to JSON.
+
+    ``response_mime_type`` is what keeps unescaped quotes out of the payload;
+    without it the model is free to emit prose that breaks ``json.loads``.
+    """
+
+    try:
+        from google import genai
+        from google.genai import types
+    except ImportError as exc:
+        raise ImportError(
+            "google-genai chưa được cài. Chạy: pip install google-genai"
+        ) from exc
+    # Keep a local ref: GC on a temporary Client closes its httpx transport
+    # mid-request ("Cannot send a request, as the client has been closed.")
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+        ),
+    )
+    return str(response.text)
+
+
 def _call_google(bubbles: list[BubbleBox], style: str,
                  api_key: str, model: str, *, target_lang: str = "vi",
                  source_lang: str = "") -> dict[int, str]:
-    try:
-        import google.generativeai as genai
-    except ImportError:
-        raise ImportError(
-            "google-generativeai chưa được cài. Chạy: pip install google-generativeai"
+    return _parse_response(
+        _google_text(
+            _build_user_message(bubbles, target_lang),
+            build_style_prompt(style, target_lang, source_lang),
+            api_key,
+            model,
         )
-    genai.configure(api_key=api_key)
-    gemini = genai.GenerativeModel(
-        model_name=model,
-        system_instruction=build_style_prompt(style, target_lang, source_lang),
     )
-    resp = gemini.generate_content(_build_user_message(bubbles, target_lang))
-    return _parse_response(resp.text)
 
 
 def _call_openai_compat(bubbles: list[BubbleBox], style: str,
@@ -1438,19 +1514,14 @@ def _call_google_regions(
     *,
     source_lang: str = "",
 ) -> dict[str, str]:
-    try:
-        import google.generativeai as genai
-    except ImportError:
-        raise ImportError(
-            "google-generativeai chưa được cài. Chạy: pip install google-generativeai"
+    return _parse_region_response(
+        _google_text(
+            _build_region_user_message(regions, target_lang),
+            build_style_prompt(style, target_lang, source_lang),
+            api_key,
+            model,
         )
-    genai.configure(api_key=api_key)
-    gemini = genai.GenerativeModel(
-        model_name=model,
-        system_instruction=build_style_prompt(style, target_lang, source_lang),
     )
-    resp = gemini.generate_content(_build_region_user_message(regions, target_lang))
-    return _parse_region_response(resp.text)
 
 
 def _call_openai_compat_regions(
@@ -1514,19 +1585,12 @@ def _call_google_structured_raw(
     source_lang: str = "",
     target_lang: str = "vi",
 ) -> str:
-    try:
-        import google.generativeai as genai
-    except ImportError as exc:
-        raise ImportError(
-            "google-generativeai chưa được cài. Chạy: pip install google-generativeai"
-        ) from exc
-    genai.configure(api_key=api_key)
-    gemini = genai.GenerativeModel(
-        model_name=model,
-        system_instruction=build_style_prompt(style, target_lang, source_lang),
+    return _google_text(
+        prompt,
+        build_style_prompt(style, target_lang, source_lang),
+        api_key,
+        model,
     )
-    response = gemini.generate_content(prompt)
-    return str(response.text)
 
 
 def _call_openai_structured_raw(
@@ -2029,16 +2093,25 @@ def apply_structured_outcome(
                 attempts=outcome.attempts,
             ),
         )
+        soft_errors = [
+            str(error)
+            for error in result.errors
+            if str(error).startswith(_SOFT_VALIDATION_ERROR_PREFIXES)
+        ]
         if hasattr(region, "translation_diagnostics"):
             region.translation_diagnostics[target_lang] = {
                 "status": "translated",
                 "stage": result.stage,
                 "cache_hit": result.cache_hit,
                 "attempts": result.attempts,
-                "errors": [],
+                "errors": soft_errors,
                 "provider": outcome.provider,
                 "model": outcome.model,
             }
+        if soft_errors:
+            region.add_review_reason("translation_unverified")
+        elif hasattr(region, "remove_review_reason"):
+            region.remove_review_reason("translation_unverified")
         _sync_translation_invalid_review_reason(region)
 
     for region_id, result in outcome.region_results.items():
@@ -2108,6 +2181,7 @@ def _parse_and_validate_structured_tolerant(
     global_errors = list(validation.global_errors)
     all_errors = list(validation.errors)
     accepted = dict(validation.accepted)
+    soft_accepted = dict(validation.soft_accepted)
 
     for region_id, errors in parse_region_errors.items():
         all_errors.extend(errors)
@@ -2116,6 +2190,7 @@ def _parse_and_validate_structured_tolerant(
             continue
         region_errors.setdefault(region_id, []).extend(errors)
         accepted.pop(region_id, None)
+        soft_accepted.pop(region_id, None)
 
     top_level_failure = bool(parse_global_errors) and not parsed and any(
         not error.startswith("schema_error:entry:")
@@ -2127,6 +2202,7 @@ def _parse_and_validate_structured_tolerant(
         for region_id in expected_ids:
             region_errors.setdefault(region_id, []).extend(parse_global_errors)
             accepted.pop(region_id, None)
+            soft_accepted.pop(region_id, None)
 
     normalized_errors = tuple(dict.fromkeys(all_errors))
     return parsed, StructuredValidationResult(
@@ -2140,6 +2216,7 @@ def _parse_and_validate_structured_tolerant(
         },
         global_errors=tuple(dict.fromkeys(global_errors)),
         fatal_errors=validation.fatal_errors,
+        soft_accepted={} if validation.fatal_errors else soft_accepted,
     )
 
 
@@ -2155,6 +2232,7 @@ def _salvaged_structured_outcome(
     provider: str = "",
     model: str = "",
     mutate_failed_regions: bool = True,
+    soft_accepted: Mapping[str, StructuredRegionTranslation] | None = None,
 ) -> StructuredTranslationOutcome:
     expected_by_id = {region.id: region for region in regions}
     structured = {
@@ -2162,6 +2240,16 @@ def _salvaged_structured_outcome(
         for region_id, item in accepted.items()
         if region_id in expected_by_id
     }
+    # Semantic heuristics can only flag a translation as suspicious, never prove
+    # it wrong.  Keeping the text and flagging it for review loses less than
+    # falling back to untranslated source pixels.
+    soft_ids = {
+        region_id
+        for region_id in (soft_accepted or {})
+        if region_id in expected_by_id and region_id not in structured
+    }
+    for region_id in soft_ids:
+        structured[region_id] = (soft_accepted or {})[region_id]
     failed_ids = [
         region_id for region_id in expected_by_id if region_id not in structured
     ]
@@ -2177,9 +2265,21 @@ def _salvaged_structured_outcome(
     flattened_errors: list[str] = []
     for region_id in structured:
         stage = str(stages.get(region_id, "initial"))
+        soft_errors = (
+            tuple(
+                dict.fromkeys(
+                    str(error)
+                    for error in region_errors.get(region_id, ())
+                    if str(error).startswith(_SOFT_VALIDATION_ERROR_PREFIXES)
+                )
+            )
+            if region_id in soft_ids
+            else ()
+        )
         results[region_id] = StructuredRegionResult(
             region_id=region_id,
             status="translated",
+            errors=soft_errors,
             stage=stage,  # type: ignore[arg-type]
             cache_hit=stage == "cache",
             attempts=(
@@ -2190,6 +2290,12 @@ def _salvaged_structured_outcome(
                 else attempts
             ),
         )
+        if soft_errors:
+            flattened_errors.extend(soft_errors)
+            if mutate_failed_regions:
+                expected_by_id[region_id].add_review_reason(
+                    "translation_unverified"
+                )
 
     for region_id in failed_ids:
         region = expected_by_id[region_id]
@@ -2413,6 +2519,10 @@ def translate_regions_structured(
     warnings.extend(validation.global_errors)
     accepted.update(validation.accepted)
     stages.update({region_id: "initial" for region_id in validation.accepted})
+    # Soft (heuristic-only) results stay out of ``accepted`` so repair still gets
+    # its shot at a clean translation, but are kept as a fallback so an exhausted
+    # repair does not throw the text away.
+    soft_pool = dict(validation.soft_accepted)
 
     if validation.fatal_errors:
         accepted.clear()
@@ -2499,11 +2609,13 @@ def translate_regions_structured(
 
     if repaired_validation.fatal_errors:
         accepted.clear()
+        soft_pool.clear()
         final_errors = {
             region.id: repaired_validation.fatal_errors for region in regions
         }
         stages = {region.id: "repair" for region in regions}
     else:
+        soft_pool.update(repaired_validation.soft_accepted)
         cache_accepted.update(repaired_validation.accepted)
         final_errors = {
             region.id: repaired_validation.region_errors.get(
@@ -2524,6 +2636,7 @@ def translate_regions_structured(
         warnings=warnings,
         provider=resolved_provider,
         model=resolved_model,
+        soft_accepted=soft_pool,
     )
     if use_cache:
         payload = _structured_cache_payload(cache_accepted, source_region_ids)

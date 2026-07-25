@@ -491,6 +491,35 @@ def _center_distance(left: BBox, right: BBox) -> float:
     return float(np.hypot(left_x - right_x, left_y - right_y))
 
 
+def _text_already_owned_by_bubble(
+    text_boxes: tuple[BBox, ...],
+    bubble_regions: list[Region],
+    containment_threshold: float,
+) -> bool:
+    """True when one bubble Region already owns every one of *text_boxes*.
+
+    The detector can report a single physical text box as both ``text_bubble``
+    and ``text_free``.  Cross-class fusion collapses that pair, but it only
+    runs for the English quality profile, so elsewhere the ``text_free`` twin
+    survived into a second Region that drew the same sentence into the same
+    bubble.  The same containment gate used to assign text to a bubble decides
+    ownership here, so a box that was assigned is also the box that is dropped.
+    """
+    if not text_boxes:
+        return False
+    for region in bubble_regions:
+        owner = region.bubble_bbox
+        if region.type != "dialogue" or owner is None:
+            continue
+        if all(
+            _containment_ratio(owner, box) >= containment_threshold
+            and _center_inside(owner, box)
+            for box in text_boxes
+        ):
+            return True
+    return False
+
+
 def _is_page_number_candidate(image: np.ndarray, bubble_bbox: BBox) -> bool:
     """Reject tiny corner/footline boxes commonly produced by page numbers."""
 
@@ -1196,6 +1225,12 @@ def _joint_regions(
         child_boxes = _text_boxes_in_reading_order(
             _detection_text_boxes(text, width, height)
         )
+        if _text_already_owned_by_bubble(
+            child_boxes or (bbox,),
+            regions,
+            containment_threshold,
+        ):
+            continue
         region_type = "sfx" if _looks_like_sfx(image, bbox, child_boxes) else "ambient"
         reasons = _detection_review_reasons([text])
         if text.score < free_ready_threshold:
