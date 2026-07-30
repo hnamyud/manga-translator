@@ -3,6 +3,7 @@
 import { ReactNode, useEffect, useState } from "react";
 import { getPageArtifacts, PageArtifacts, PageResult, TargetLanguage } from "@/lib/api-client";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
+import type { PreviewOption } from "@/components/ui/preview-tabs";
 import {
   Select,
   SelectContent,
@@ -10,6 +11,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+
+export type PreviewKey = "source" | "detect" | "bubble-mask" | "mask" | "clean" | "final";
+
+export function buildPreviewOptions(
+  artifacts: PageArtifacts,
+  keys: PreviewKey[],
+): PreviewOption[] {
+  const all: Record<PreviewKey, PreviewOption> = {
+    source: { key: "source", label: "Source", path: artifacts.source_image_path, category: "input" },
+    detect: { key: "detect", label: "Detect", path: artifacts.detect_debug_path, category: "intermediate" },
+    "bubble-mask": { key: "bubble-mask", label: "Bubble mask", path: artifacts.bubble_mask_debug_path, category: "intermediate" },
+    mask: { key: "mask", label: "Mask", path: artifacts.mask_debug_path, category: "intermediate" },
+    clean: { key: "clean", label: "Clean", path: artifacts.clean_image_path, category: "output" },
+    final: { key: "final", label: "Final", path: artifacts.final_image_path, category: "output" },
+  };
+  return keys.map((key) => all[key]).filter((option) => Boolean(option.path));
+}
 
 type StageWorkbenchProps = {
   title: string;
@@ -20,11 +38,12 @@ type StageWorkbenchProps = {
   pages?: PageResult[];
   selectedPageIndex?: number | null;
   onSelectPage?: (index: number) => void;
-  children: (data: {
-    artifacts: PageArtifacts | null;
-    loading: boolean;
-    error: string | null;
-  }) => ReactNode;
+  headerActions?: ReactNode;
+  refreshKey?: string | number;
+  loadingMessage?: string;
+  emptyArtifactMessage?: string;
+  emptyArtifactNode?: ReactNode;
+  children: (data: { artifacts: PageArtifacts }) => ReactNode;
 };
 
 export function StageWorkbench({
@@ -36,6 +55,11 @@ export function StageWorkbench({
   pages,
   selectedPageIndex,
   onSelectPage,
+  headerActions,
+  refreshKey,
+  loadingMessage = "Đang tải dữ liệu trang.",
+  emptyArtifactMessage,
+  emptyArtifactNode,
   children,
 }: StageWorkbenchProps) {
   const emptyMessage = !folderPath.trim()
@@ -61,31 +85,34 @@ export function StageWorkbench({
               {description}
             </p>
           </div>
-          {pages && pages.length > 0 && onSelectPage ? (
-            <label className="grid w-full max-w-xs gap-1.5">
-              <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
-                Trang đang sửa
-              </span>
-              <Select
-                value={selectedPageIndex == null ? "" : String(selectedPageIndex)}
-                onValueChange={(value) => onSelectPage(Number(value))}
-              >
-                <SelectTrigger size="sm" className="w-full">
-                  <SelectValue placeholder="Chọn trang" />
-                </SelectTrigger>
-                <SelectContent>
-                  {pages.map((page, index) => (
-                    <SelectItem
-                      key={`${page.page}-${page.page_id ?? page.name}`}
-                      value={String(index)}
-                    >
-                      {page.name || `Trang ${page.page}`}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </label>
-          ) : null}
+          <div className="flex w-full flex-wrap items-end justify-end gap-3 xl:w-auto">
+            {headerActions}
+            {pages && pages.length > 0 && onSelectPage ? (
+              <label className="grid w-full min-w-48 max-w-xs gap-1.5">
+                <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                  Trang đang sửa
+                </span>
+                <Select
+                  value={selectedPageIndex == null ? "" : String(selectedPageIndex)}
+                  onValueChange={(value) => onSelectPage(Number(value))}
+                >
+                  <SelectTrigger size="sm" className="w-full">
+                    <SelectValue placeholder="Chọn trang" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {pages.map((page, index) => (
+                      <SelectItem
+                        key={`${page.page}-${page.page_id ?? page.name}`}
+                        value={String(index)}
+                      >
+                        {page.name || `Trang ${page.page}`}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </label>
+            ) : null}
+          </div>
         </div>
       </header>
 
@@ -95,12 +122,25 @@ export function StageWorkbench({
             <WorkbenchMessage message={emptyMessage} />
           ) : (
             <StageWorkbenchFetcher
-              key={`${folderPath.trim()}|${selectedPage?.page_id ?? ""}|${targetLanguage}`}
+              key={`${folderPath.trim()}|${selectedPage?.page_id ?? ""}|${targetLanguage}|${refreshKey ?? ""}`}
               folderPath={folderPath.trim()}
               pageId={selectedPage!.page_id!}
               targetLanguage={targetLanguage}
             >
-              {children}
+              {({ artifacts, loading, error }) => {
+                if (loading) return <WorkbenchMessage message={loadingMessage} />;
+                if (error) return <WorkbenchMessage message={error} tone="error" />;
+                if (!artifacts) {
+                  return (
+                    emptyArtifactNode ?? (
+                      <WorkbenchMessage
+                        message={emptyArtifactMessage ?? "Không có dữ liệu artifact cho trang này."}
+                      />
+                    )
+                  );
+                }
+                return children({ artifacts });
+              }}
             </StageWorkbenchFetcher>
           )}
         </div>

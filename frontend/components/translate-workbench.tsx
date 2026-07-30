@@ -255,35 +255,17 @@ export function TranslateWorkbench({
       pages={pages}
       selectedPageIndex={selectedPageIndex}
       onSelectPage={onSelectPage}
+      loadingMessage="Đang tải dữ liệu dịch."
+      emptyArtifactMessage="Không tìm thấy artifact dịch."
     >
-      {({ artifacts, loading, error }) => {
-        if (loading) {
-          return <WorkbenchMessage message="Đang tải dữ liệu dịch." />;
-        }
-
-        if (error) {
-          return <WorkbenchMessage message={error} tone="error" />;
-        }
-
-        if (!selectedPage) {
-          return <WorkbenchMessage message="Chọn trang trong tab Tệp tin." />;
-        }
-
-        if (!artifacts) {
-          return <WorkbenchMessage message="Không tìm thấy artifact dịch." />;
-        }
-
-        if (!selectedPage.page_id) {
-          return <WorkbenchMessage message="Trang chưa có dữ liệu Phase A." />;
-        }
-
+      {({ artifacts }) => {
         return (
           <TranslateWorkbenchBody
-            key={`${folderPath.trim()}|${selectedPage.page_id}|${targetLanguage}`}
-            selectedPage={selectedPage}
+            key={`${folderPath.trim()}|${selectedPage!.page_id}|${targetLanguage}`}
+            selectedPage={selectedPage!}
             artifacts={artifacts}
             folderPath={folderPath.trim()}
-            pageId={selectedPage.page_id}
+            pageId={selectedPage!.page_id!}
             provider={provider}
             style={style}
             sourceLanguage={sourceLanguage}

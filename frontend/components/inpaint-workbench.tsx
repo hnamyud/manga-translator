@@ -13,9 +13,9 @@ import {
   Style,
   TargetLanguage,
 } from "@/lib/api-client";
-import { StageWorkbench } from "@/components/stage-workbench";
+import { StageWorkbench, buildPreviewOptions } from "@/components/stage-workbench";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
-import { PreviewTabs, type PreviewOption } from "@/components/ui/preview-tabs";
+import { PreviewTabs } from "@/components/ui/preview-tabs";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -29,6 +29,7 @@ type InpaintWorkbenchProps = {
   style: Style;
   sourceLanguage: SourceLanguage;
   targetLanguage: TargetLanguage;
+  running: boolean;
   onPageBubblesChange: (pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) => void;
 };
 
@@ -42,6 +43,7 @@ export function InpaintWorkbench({
   style,
   sourceLanguage,
   targetLanguage,
+  running,
   onPageBubblesChange,
 }: InpaintWorkbenchProps) {
   return (
@@ -54,39 +56,22 @@ export function InpaintWorkbench({
       pages={pages}
       selectedPageIndex={selectedPageIndex}
       onSelectPage={onSelectPage}
+      loadingMessage="Đang tải dữ liệu inpaint."
+      emptyArtifactMessage="Không có ảnh debug inpaint cho trang này."
     >
-      {({ artifacts, loading, error }) => {
-        if (loading) {
-          return <WorkbenchMessage message="Đang tải dữ liệu inpaint." />;
-        }
-
-        if (error) {
-          return <WorkbenchMessage message={error} tone="error" />;
-        }
-
-        if (!selectedPage) {
-          return <WorkbenchMessage message="Chọn trang trong tab Tệp tin." />;
-        }
-
-        if (!artifacts) {
-          return <WorkbenchMessage message="Không có ảnh debug inpaint cho trang này." />;
-        }
-
-        if (!selectedPage.page_id) {
-          return <WorkbenchMessage message="Trang chưa có dữ liệu Phase A." />;
-        }
-
+      {({ artifacts }) => {
         return (
           <InpaintWorkbenchBody
-            key={`${folderPath.trim()}|${selectedPage.page_id}|${targetLanguage}`}
+            key={`${folderPath.trim()}|${selectedPage!.page_id}|${targetLanguage}`}
             artifacts={artifacts}
             folderPath={folderPath.trim()}
-            pageId={selectedPage.page_id}
-            selectedPage={selectedPage}
+            pageId={selectedPage!.page_id!}
+            selectedPage={selectedPage!}
             provider={provider}
             style={style}
             sourceLanguage={sourceLanguage}
             targetLanguage={targetLanguage}
+            running={running}
             onPageBubblesChange={onPageBubblesChange}
           />
         );
@@ -104,6 +89,7 @@ function InpaintWorkbenchBody({
   style,
   sourceLanguage,
   targetLanguage,
+  running,
   onPageBubblesChange,
 }: {
   artifacts: PageArtifacts;
@@ -114,6 +100,7 @@ function InpaintWorkbenchBody({
   style: Style;
   sourceLanguage: SourceLanguage;
   targetLanguage: TargetLanguage;
+  running: boolean;
   onPageBubblesChange: (pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) => void;
 }) {
   const editor = usePageMetadataEditor({
@@ -143,16 +130,14 @@ function InpaintWorkbenchBody({
     regenerate,
   } = editor;
 
-  const previewOptions = (
-    [
-      { key: "source", label: "Source", path: localArtifacts.source_image_path, category: "input" },
-      { key: "detect", label: "Detect", path: localArtifacts.detect_debug_path, category: "intermediate" },
-      { key: "bubble-mask", label: "Bubble mask", path: localArtifacts.bubble_mask_debug_path, category: "intermediate" },
-      { key: "mask", label: "Mask", path: localArtifacts.mask_debug_path, category: "intermediate" },
-      { key: "clean", label: "Clean", path: localArtifacts.clean_image_path, category: "output" },
-      { key: "final", label: "Final", path: localArtifacts.final_image_path, category: "output" },
-    ] satisfies PreviewOption[]
-  ).filter((item) => Boolean(item.path));
+  const previewOptions = buildPreviewOptions(localArtifacts, [
+    "source",
+    "detect",
+    "bubble-mask",
+    "mask",
+    "clean",
+    "final",
+  ]);
 
   async function handleSave() {
     try {
@@ -184,11 +169,12 @@ function InpaintWorkbenchBody({
     }
   }
 
-  const busy = saving || regenerating || !metadata || hasJsonErrors;
+  const busy = running || saving || regenerating || !metadata || hasJsonErrors;
 
   return (
-    <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
-      <div className="min-h-0 overflow-hidden border-b border-border lg:border-b-0 lg:border-r">
+    <div className="workbench-container min-h-0 flex-1 overflow-auto">
+      <div className="workbench-layout min-h-full">
+      <div className="workbench-preview flex min-h-0 flex-col overflow-hidden border-b border-border">
         <PreviewTabs
           options={previewOptions}
           imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
@@ -196,7 +182,7 @@ function InpaintWorkbenchBody({
         />
       </div>
 
-      <div className="flex min-h-0 flex-col">
+      <div className="workbench-inspector flex min-h-0 flex-col overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div>
             <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Vùng inpaint</h2>
@@ -204,10 +190,10 @@ function InpaintWorkbenchBody({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => void handleSave()} disabled={busy}>
-              {saving ? "Đang lưu" : "Save mask metadata"}
+              {running ? "Batch đang chạy" : saving ? "Đang lưu" : "Save mask metadata"}
             </Button>
             <Button size="sm" onClick={() => void handleRegenerate()} disabled={busy}>
-              {regenerating ? "Đang chạy" : "Tạo lại từ metadata"}
+              {running ? "Batch đang chạy" : regenerating ? "Đang chạy" : "Tạo lại từ metadata"}
             </Button>
           </div>
         </div>
@@ -223,16 +209,15 @@ function InpaintWorkbenchBody({
         ) : regions.length === 0 ? (
           <WorkbenchMessage message="Metadata chưa có vùng nào." />
         ) : (
-          <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_auto]">
+          <div className="grid min-h-0 flex-1 grid-rows-[minmax(9rem,2fr)_minmax(12rem,3fr)]">
             <div className="min-h-0 overflow-auto">
-              <table className="w-full border-collapse text-left text-xs">
+              <table className="w-full table-fixed border-collapse text-left text-xs">
                 <thead className="sticky top-0 bg-card">
                   <tr className="border-b border-border font-mono uppercase tracking-wide text-muted-foreground">
                     <th className="px-4 py-3">ID</th>
                     <th className="px-4 py-3">Loại</th>
                     <th className="px-4 py-3">State</th>
                     <th className="px-4 py-3">Tham gia inpaint</th>
-                    <th className="px-4 py-3">BBox</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -254,9 +239,6 @@ function InpaintWorkbenchBody({
                       <td className="px-4 py-3 text-muted-foreground">{region.processing_state ?? "ready"}</td>
                       <td className="px-4 py-3 text-muted-foreground">
                         {participatesInInpaint(region) ? "Có" : "Không"}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-[11px] text-muted-foreground">
-                        {region.bbox != null ? JSON.stringify(region.bbox) : "-"}
                       </td>
                     </tr>
                   ))}
@@ -288,6 +270,7 @@ function InpaintWorkbenchBody({
             />
           </div>
         )}
+      </div>
       </div>
     </div>
   );

@@ -46,16 +46,28 @@ if (!inpaint.includes("usePageMetadataEditor") || !inpaint.includes("RegionField
   throw new Error("Inpaint workbench must use metadata-backed region editor.");
 }
 
-if (!inpaint.includes("Tạo lại từ metadata") || !inpaint.includes("mask_debug_path")) {
+if (!inpaint.includes("Tạo lại từ metadata") || !(inpaint.includes("mask_debug_path") || (inpaint.includes("buildPreviewOptions") && stageWorkbench.includes("mask_debug_path")))) {
   throw new Error("Inpaint workbench must regenerate and preview mask artifacts.");
 }
 
-if (!apiClient.includes("redetectPage") || !ocr.includes("Chạy lại Detect + OCR") || !ocr.includes("window.confirm")) {
-  throw new Error("OCR workbench must expose a confirmed per-page re-detect action.");
+if (!apiClient.includes("startOcrJob") || !apiClient.includes("getPhaseAChapter")) {
+  throw new Error("API client must expose Phase A job and hydration endpoints.");
+}
+
+if (!apiClient.includes("ApiError")) {
+  throw new Error("API client must expose structured API failures for rerun confirmation.");
+}
+
+if (!ocr.includes("Chạy lại Phase A") || !ocr.includes("window.confirm")) {
+  throw new Error("OCR workbench must expose a confirmed per-page Phase A re-run action.");
 }
 
 if (!ocr.includes("onPageBubblesChange(") || !ocr.includes("result.bubbles")) {
   throw new Error("OCR re-detect must replace the parent PageResult bubble list.");
+}
+
+if (!ocr.includes("Bản dịch tay") || !ocr.includes("updateRegionTranslation")) {
+  throw new Error("OCR workbench must save manual translations through metadata.");
 }
 
 if (!jobHook.includes("delete nextTargetEdits[pageNumber]")) {
@@ -76,6 +88,14 @@ if (translate.includes("Chỉnh sửa chỉ lưu local")) {
 
 if (!regionEditor.includes("Review:") || !regionEditor.includes("processing_state")) {
   throw new Error("Region editor must expose safe processing state and review reasons.");
+}
+
+if (inpaint.includes("max-h-[45%]") || inpaint.includes("minmax(0,auto)")) {
+  throw new Error("Inpaint must use bounded list/editor tracks rather than an auto-height editor.");
+}
+
+if (!inpaint.includes("grid-rows-[minmax(9rem,2fr)_minmax(12rem,3fr)]")) {
+  throw new Error("Inpaint must keep independently scrollable list and editor regions.");
 }
 
 console.log("editing workbenches integration: ok");

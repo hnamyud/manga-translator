@@ -72,48 +72,40 @@ if (!/export function OcrWorkbench/.test(ocrWorkbench)) {
   throw new Error("ocr-workbench component must export OcrWorkbench.");
 }
 
-if (!ocrWorkbench.includes("metadata_path")) {
-  throw new Error("ocr-workbench must reference metadata_path.");
+if (!ocrWorkbench.includes("usePageMetadataEditor")) {
+  throw new Error("ocr-workbench must use the metadata-backed editor.");
 }
 
-if (!/getPageMetadata\(/.test(ocrWorkbench)) {
-  throw new Error("ocr-workbench must load OCR metadata via getPageMetadata.");
+if (!ocrWorkbench.includes("onStartOcr") || !ocrWorkbench.includes("Chạy Phase A")) {
+  throw new Error("ocr-workbench must expose the chapter Phase A action.");
 }
 
-if (/downloadUrl\(artifacts\.metadata_path/.test(ocrWorkbench)) {
-  throw new Error("ocr-workbench must not fetch OCR metadata through downloadUrl(metadata_path).");
+if (ocrWorkbench.includes("regeneratePage")) {
+  throw new Error("ocr-workbench must not call Phase B regenerate.");
 }
 
-if (!/savePageMetadata\(/.test(ocrWorkbench)) {
-  throw new Error("ocr-workbench must save OCR metadata via savePageMetadata.");
-}
-
-if (!/regeneratePage\(/.test(ocrWorkbench)) {
-  throw new Error("ocr-workbench must regenerate pages via regeneratePage.");
-}
-
-if (!ocrWorkbench.includes("source_text") || !ocrWorkbench.includes("bubble_bbox") || !ocrWorkbench.includes("text_boxes")) {
-  throw new Error("ocr-workbench must expose selected region source_text, bubble_bbox, and text_boxes editors.");
+if (!ocrWorkbench.includes("source_text") || !ocrWorkbench.includes("Bản dịch tay") || !ocrWorkbench.includes("Metadata nâng cao")) {
+  throw new Error("ocr-workbench must expose source text, manual translation, and advanced geometry editors.");
 }
 
 if (!ocrWorkbench.includes("jsonErrors") || !ocrWorkbench.includes("hasJsonErrors")) {
   throw new Error("ocr-workbench must track invalid JSON editor state.");
 }
 
-if (!/disabled=\{saving \|\| regenerating \|\| (?:redetecting \|\| )?!metadata \|\| hasJsonErrors\}/.test(ocrWorkbench)) {
-  throw new Error("ocr-workbench must block save/regenerate while JSON fields are invalid.");
+if (!ocrWorkbench.includes("editor.hasJsonErrors")) {
+  throw new Error("ocr-workbench must block saving while JSON fields are invalid.");
 }
 
-if (!ocrWorkbench.includes("detect_debug_path") || !ocrWorkbench.includes("mask_debug_path") || !ocrWorkbench.includes("source_image_path")) {
-  throw new Error("ocr-workbench must reference OCR preview artifact paths.");
+if (!ocrWorkbench.includes('buildPreviewOptions') || !stageWorkbench.includes("detect_debug_path") || !stageWorkbench.includes("mask_debug_path") || !stageWorkbench.includes("source_image_path")) {
+  throw new Error("ocr-workbench must reference OCR preview artifact paths (via buildPreviewOptions).");
 }
 
 if (!/export function InpaintWorkbench/.test(inpaintWorkbench)) {
   throw new Error("inpaint-workbench component must export InpaintWorkbench.");
 }
 
-if (!inpaintWorkbench.includes("clean_image_path")) {
-  throw new Error("inpaint-workbench must reference clean_image_path.");
+if (!stageWorkbench.includes("clean_image_path")) {
+  throw new Error("preview builder must reference clean_image_path.");
 }
 
 if (!/export function TranslateWorkbench/.test(translateWorkbench)) {
