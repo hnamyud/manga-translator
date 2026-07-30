@@ -4,7 +4,9 @@ const apiClient = readFileSync(new URL("../lib/api-client.ts", import.meta.url),
 const jobHook = readFileSync(new URL("../hooks/use-translation-job.ts", import.meta.url), "utf8");
 const progressLog = readFileSync(new URL("../components/progress-log.tsx", import.meta.url), "utf8");
 const sidebar = readFileSync(new URL("../components/workspace-sidebar.tsx", import.meta.url), "utf8");
-const translate = readFileSync(new URL("../components/translate-workbench.tsx", import.meta.url), "utf8");
+const translate = readFileSync(new URL("../components/translate-workbench.tsx", import.meta.url), "utf8") +
+  readFileSync(new URL("../components/region-card.tsx", import.meta.url), "utf8") +
+  readFileSync(new URL("../lib/translate-review.ts", import.meta.url), "utf8");
 const reviewApproval = readFileSync(new URL("../lib/review-approval.ts", import.meta.url), "utf8");
 
 if (!apiClient.includes("export type PageDiagnostics")) {
