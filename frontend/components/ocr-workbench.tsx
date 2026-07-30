@@ -99,24 +99,22 @@ export function OcrWorkbench({
   }
 
   const controls = (
-    <div className="flex min-w-0 flex-1 flex-wrap items-end justify-end gap-2 xl:flex-none">
-      <label className="grid min-w-44 flex-1 gap-1 xl:w-56 xl:flex-none">
-        <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">Nguồn</span>
-        <div className="flex gap-1.5">
-          <input
-            value={folderPath}
-            onChange={(event) => onFolderPathChange(event.target.value)}
-            disabled={running}
-            placeholder="D:\\Manga\\Chapter01"
-            className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-          />
-          <Button type="button" size="icon-sm" variant="outline" onClick={() => void pickFolder()} disabled={running} aria-label="Chọn thư mục">
-            <FolderOpen className="size-3.5" />
-          </Button>
-        </div>
-      </label>
+    <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5 xl:flex-none">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5 xl:w-52 xl:flex-none">
+        <input
+          value={folderPath}
+          onChange={(event) => onFolderPathChange(event.target.value)}
+          disabled={running}
+          placeholder="Thư mục manga"
+          aria-label="Thư mục manga"
+          className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+        />
+        <Button type="button" size="icon-sm" variant="outline" onClick={() => void pickFolder()} disabled={running} aria-label="Chọn thư mục">
+          <FolderOpen className="size-3.5" />
+        </Button>
+      </div>
       <Select value={sourceLanguage} onValueChange={(value) => onSourceLanguageChange(value as SourceLanguage)} disabled={running}>
-        <SelectTrigger size="sm" className="w-28" aria-label="Ngôn ngữ nguồn"><SelectValue /></SelectTrigger>
+        <SelectTrigger size="sm" className="w-24" aria-label="Ngôn ngữ nguồn"><SelectValue /></SelectTrigger>
         <SelectContent>
           <SelectItem value="ja">Nhật</SelectItem>
           <SelectItem value="en">Anh</SelectItem>
@@ -125,16 +123,19 @@ export function OcrWorkbench({
         </SelectContent>
       </Select>
       <Select value={readingDirection} onValueChange={(value) => onReadingDirectionChange(value as ReadingDirection)} disabled={running}>
-        <SelectTrigger size="sm" className="w-28" aria-label="Chiều đọc"><SelectValue /></SelectTrigger>
-        <SelectContent><SelectItem value="rtl">Phải → trái</SelectItem><SelectItem value="ltr">Trái → phải</SelectItem></SelectContent>
+        <SelectTrigger size="sm" className="w-20" aria-label="Chiều đọc"><SelectValue /></SelectTrigger>
+        <SelectContent><SelectItem value="rtl">P→T</SelectItem><SelectItem value="ltr">T→P</SelectItem></SelectContent>
       </Select>
       <Select value={targetLanguage} onValueChange={(value) => onTargetLanguageChange(value as TargetLanguage)} disabled={running}>
         <SelectTrigger size="sm" className="w-28" aria-label="Ngôn ngữ dịch tay"><SelectValue /></SelectTrigger>
         <SelectContent>{targetLanguageOptions.map((language) => <SelectItem key={language.code} value={language.code}>{language.label}</SelectItem>)}</SelectContent>
       </Select>
-      <label className="flex max-w-48 items-center gap-1.5 text-[11px] text-muted-foreground">
+      <label
+        className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+        title="Bỏ qua cảnh báo review khi chạy Phase A"
+      >
         <input type="checkbox" checked={ignoreReviewWarnings} onChange={(event) => setIgnoreReviewWarnings(event.target.checked)} disabled={running} className="size-3.5 accent-amber-600" />
-        Bỏ qua review an toàn
+        Bỏ qua review
       </label>
       {running ? (
         <Button type="button" size="sm" variant="outline" onClick={onCancel}><Square className="size-3" />Hủy</Button>
