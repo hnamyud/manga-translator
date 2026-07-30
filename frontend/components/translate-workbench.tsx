@@ -512,10 +512,11 @@ function TranslateWorkbenchBody({
   const busy = saving || regenerating || approvalAction !== null || !metadata || hasJsonErrors;
 
   return (
-    <div className="grid h-full flex-1 gap-0 lg:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)]">
+    <div className="workbench-container min-h-0 flex-1 overflow-auto">
+      <div className="workbench-layout min-h-full">
       <div
         ref={previewPanelRef}
-        className="flex min-h-0 flex-col border-b border-border lg:border-b-0 lg:border-r"
+        className="workbench-preview flex min-h-0 flex-col overflow-hidden border-b border-border"
       >
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
           <div>
@@ -548,7 +549,7 @@ function TranslateWorkbenchBody({
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-col bg-card/20">
+      <div className="workbench-inspector flex min-h-0 flex-col overflow-hidden bg-card/20">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div>
             <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Danh sách vùng chữ</h2>
@@ -650,6 +651,7 @@ function TranslateWorkbenchBody({
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );
