@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { cn } from "@/lib/utils";
 import {
   ChevronsLeft,
@@ -69,12 +69,14 @@ function NavButton({
   active,
   collapsed,
   badgeCount = 0,
+  buttonRef,
   onChange,
 }: {
   item: NavItem;
   active: View;
   collapsed: boolean;
   badgeCount?: number;
+  buttonRef?: (el: HTMLButtonElement | null) => void;
   onChange: (view: View) => void;
 }) {
   const Icon = ICONS[item.icon];
@@ -82,6 +84,7 @@ function NavButton({
   const shortcut = VIEW_SHORTCUTS[item.view];
   return (
     <button
+      ref={buttonRef}
       type="button"
       onClick={() => onChange(item.view)}
       title={collapsed ? item.label : undefined}
@@ -90,7 +93,7 @@ function NavButton({
         "group relative flex items-center rounded-md text-left transition-all duration-[180ms] ease-out",
         collapsed ? "size-8 justify-center" : "w-full gap-2.5 px-2.5 py-2",
         isActive
-          ? "bg-muted text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--border)_70%,transparent)] before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-chart-3 before:content-['']"
+          ? "bg-muted/60 text-foreground"
           : "text-muted-foreground hover:bg-muted/55 hover:text-foreground",
       )}
     >
@@ -143,14 +146,59 @@ export function NavRail({
 }) {
   const collapsed = useNavCollapsed();
   const ToggleIcon = collapsed ? ChevronsRight : ChevronsLeft;
+  const railRef = useRef<HTMLElement>(null);
+  const buttonRefs = useRef<Map<View, HTMLButtonElement>>(new Map());
+  // Vị trí bar active: đo trực tiếp nút tương ứng để bar sát mép rail,
+  // không phụ thuộc padding/layout từng item.
+  const [bar, setBar] = useState<{ top: number; height: number } | null>(null);
+
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    function measure() {
+      const button = buttonRefs.current.get(active);
+      if (!rail || !button) {
+        setBar(null);
+        return;
+      }
+      const railRect = rail.getBoundingClientRect();
+      const btnRect = button.getBoundingClientRect();
+      setBar({
+        top: btnRect.top - railRect.top + 4,
+        height: btnRect.height - 8,
+      });
+    }
+    measure();
+    // Rail width animate khi toggle collapse → đo lại liên tục cho bar bám đúng.
+    const ro = new ResizeObserver(measure);
+    ro.observe(rail);
+    return () => ro.disconnect();
+  }, [active, collapsed]);
+
+  function registerButton(view: View) {
+    return (el: HTMLButtonElement | null) => {
+      if (el) buttonRefs.current.set(view, el);
+      else buttonRefs.current.delete(view);
+    };
+  }
+
   return (
     <nav
+      ref={railRef}
       className={cn(
-        "flex shrink-0 flex-col border-r border-border bg-card py-3 transition-[width] duration-[180ms] ease-out",
+        "relative flex shrink-0 flex-col border-r border-border bg-card py-3 transition-[width] duration-[180ms] ease-out",
         collapsed ? "w-16" : "w-[248px]",
       )}
       aria-label="Điều hướng chính"
     >
+      {/* Bar active: 1 dải duy nhất sát mép ngoài rail, nhô theo hàng đang chọn */}
+      {bar ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 w-0.5 rounded-r-full bg-chart-3 transition-all duration-[180ms] ease-out"
+          style={{ top: bar.top, height: bar.height }}
+        />
+      ) : null}
       {/* Một trục dọc duy nhất: toggle + items; gap chung, không margin riêng */}
       <div className={cn("flex flex-col gap-1 px-3", collapsed ? "items-center" : "items-stretch")}>
         <div className={cn("flex", collapsed ? "justify-center" : "justify-end")}>
@@ -165,12 +213,27 @@ export function NavRail({
           </button>
         </div>
         {PIPELINE_ITEMS.map((item) => (
-          <NavButton key={item.view} item={item} active={active} collapsed={collapsed} onChange={onChange} />
+          <NavButton
+            key={item.view}
+            item={item}
+            active={active}
+            collapsed={collapsed}
+            buttonRef={registerButton(item.view)}
+            onChange={onChange}
+          />
         ))}
       </div>
       <div className={cn("mt-auto flex flex-col gap-1 border-t border-border px-3 pt-3", collapsed ? "items-center" : "items-stretch")}>
         {SYSTEM_ITEMS.map((item) => (
-          <NavButton key={item.view} item={item} active={active} collapsed={collapsed} badgeCount={0} onChange={onChange} />
+          <NavButton
+            key={item.view}
+            item={item}
+            active={active}
+            collapsed={collapsed}
+            badgeCount={0}
+            buttonRef={registerButton(item.view)}
+            onChange={onChange}
+          />
         ))}
       </div>
     </nav>
