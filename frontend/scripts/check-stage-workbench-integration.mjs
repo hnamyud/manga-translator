@@ -84,8 +84,10 @@ if (ocrWorkbench.includes("regeneratePage")) {
   throw new Error("ocr-workbench must not call Phase B regenerate.");
 }
 
-if (!ocrWorkbench.includes("source_text") || !ocrWorkbench.includes("Bản dịch tay") || !ocrWorkbench.includes("Metadata nâng cao")) {
-  throw new Error("ocr-workbench must expose source text, manual translation, and advanced geometry editors.");
+const regionEditor = readFileSync(new URL("../components/region-fields-editor.tsx", import.meta.url), "utf8");
+
+if (!ocrWorkbench.includes("Bản dịch tay") || !(ocrWorkbench.includes("RegionFieldsEditor") && regionEditor.includes("source_text") && regionEditor.includes("Metadata nâng cao"))) {
+  throw new Error("ocr-workbench must expose source text, manual translation, and advanced geometry editors (via RegionFieldsEditor).");
 }
 
 if (!ocrWorkbench.includes("jsonErrors") || !ocrWorkbench.includes("hasJsonErrors")) {

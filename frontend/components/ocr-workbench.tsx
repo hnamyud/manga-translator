@@ -18,6 +18,7 @@ import {
   TargetLanguageOption,
 } from "@/lib/api-client";
 import { StageWorkbench, buildPreviewOptions } from "@/components/stage-workbench";
+import { RegionFieldsEditor } from "@/components/region-fields-editor";
 import { Button } from "@/components/ui/button";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { PreviewTabs } from "@/components/ui/preview-tabs";
@@ -262,7 +263,26 @@ function OcrWorkbenchBody({
           {editor.loadingMetadata ? <WorkbenchMessage message="Đang tải metadata trang." /> : editor.error ? <WorkbenchMessage message={editor.error} tone="error" /> : editor.regions.length === 0 ? <WorkbenchMessage message="Trang này chưa có vùng OCR." /> : (
             <div className="grid min-h-0 flex-1 grid-rows-[minmax(9rem,2fr)_minmax(12rem,3fr)]">
               <RegionTable regions={editor.regions} selectedId={editor.selectedRegionId} onSelect={editor.setSelectedRegionId} targetLanguage={targetLanguage} />
-              <OcrRegionEditor region={editor.selectedRegion} targetLanguage={targetLanguage} jsonDrafts={editor.jsonDrafts} jsonErrors={editor.jsonErrors} onTextChange={(sourceText) => editor.updateSelectedRegion({ source_text: sourceText })} onTranslationChange={(text) => editor.selectedRegion && editor.updateRegionTranslation(editor.selectedRegion.id, targetLanguage, text)} onTypeChange={(type) => editor.updateSelectedRegion({ type })} onStateChange={(processingState) => editor.updateSelectedRegion({ processing_state: processingState, review_reasons: processingState === "ready" ? [] : (editor.selectedRegion?.review_reasons ?? []) })} onJsonChange={(field, value) => editor.selectedRegion && editor.updateJsonField(editor.selectedRegion.id, field, value)} />
+              <RegionFieldsEditor
+                region={editor.selectedRegion}
+                jsonDrafts={editor.jsonDrafts}
+                jsonErrors={editor.jsonErrors}
+                onTextChange={(sourceText) => editor.updateSelectedRegion({ source_text: sourceText })}
+                onTypeChange={(type) => editor.updateSelectedRegion({ type })}
+                onProcessingStateChange={(processingState) => editor.updateSelectedRegion({ processing_state: processingState, review_reasons: processingState === "ready" ? [] : (editor.selectedRegion?.review_reasons ?? []) })}
+                onRenderPatch={(patch) => editor.selectedRegion && editor.updateRegion(editor.selectedRegion.id, { render: { ...(editor.selectedRegion.render ?? {}), ...patch } })}
+                onJsonChange={(field, value) => editor.selectedRegion && editor.updateJsonField(editor.selectedRegion.id, field, value)}
+                extra={
+                  <label className="grid gap-2 text-xs text-muted-foreground">
+                    <span>Bản dịch tay · {targetLanguage.toUpperCase()}</span>
+                    <Textarea
+                      value={String(editor.selectedRegion?.translations?.[targetLanguage] ?? "")}
+                      onChange={(event) => editor.selectedRegion && editor.updateRegionTranslation(editor.selectedRegion.id, targetLanguage, event.target.value)}
+                      className="field-sizing-fixed min-h-24 resize-y font-mono text-xs"
+                    />
+                  </label>
+                }
+              />
             </div>
           )}
         </aside>
@@ -273,16 +293,6 @@ function OcrWorkbenchBody({
 
 function RegionTable({ regions, selectedId, onSelect, targetLanguage }: { regions: Region[]; selectedId: string | null; onSelect: (id: string) => void; targetLanguage: TargetLanguage }) {
   return <div className="min-h-0 overflow-auto border-b border-border"><table className="w-full table-fixed border-collapse text-left text-xs"><thead className="sticky top-0 bg-card"><tr className="border-b border-border font-mono uppercase tracking-wide text-muted-foreground"><th className="w-20 px-3 py-2">ID</th><th className="w-20 px-3 py-2">Loại</th><th className="w-20 px-3 py-2">State</th><th className="px-3 py-2">OCR</th><th className="w-16 px-3 py-2">Dịch</th></tr></thead><tbody>{regions.map((region, index) => <tr key={region.id} onClick={() => onSelect(String(region.id))} className={cn("cursor-pointer border-b border-border align-top hover:bg-muted/30", String(region.id) === String(selectedId) ? "bg-primary/10" : index % 2 === 0 ? "bg-background" : "bg-muted/10")}><td className="truncate px-3 py-2 font-mono text-[11px]">{region.id}</td><td className="px-3 py-2 text-muted-foreground">{region.type}</td><td className="px-3 py-2 text-muted-foreground">{region.processing_state ?? "ready"}</td><td className="truncate px-3 py-2">{region.source_text?.trim() || "-"}</td><td className="px-3 py-2">{String(region.translations?.[targetLanguage] ?? "").trim() ? "Có" : "-"}</td></tr>)}</tbody></table></div>;
-}
-
-function OcrRegionEditor({ region, targetLanguage, jsonDrafts, jsonErrors, onTextChange, onTranslationChange, onTypeChange, onStateChange, onJsonChange }: { region: Region | null; targetLanguage: TargetLanguage; jsonDrafts: Record<string, string>; jsonErrors: Record<string, string>; onTextChange: (value: string) => void; onTranslationChange: (value: string) => void; onTypeChange: (value: string) => void; onStateChange: (value: "ready" | "review") => void; onJsonChange: (field: JsonField, value: string) => void }) {
-  if (!region) return null;
-  return <section className="min-h-0 overflow-auto bg-background/60 p-4"><div className="mb-3 flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-mono text-xs uppercase tracking-tight text-foreground">Sửa vùng {region.id}</h3><p className="mt-1 text-[11px] text-muted-foreground">Sửa OCR và bản dịch tay; render thực hiện ở tab Dịch thuật.</p></div><div className="grid grid-cols-2 gap-2"><Select value={String(region.type ?? "dialogue")} onValueChange={onTypeChange}><SelectTrigger size="sm" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="dialogue">dialogue</SelectItem><SelectItem value="ambient">ambient</SelectItem><SelectItem value="sfx">sfx</SelectItem></SelectContent></Select><Select value={region.processing_state ?? "ready"} onValueChange={(value) => onStateChange(value as "ready" | "review")}><SelectTrigger size="sm" className="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ready">ready</SelectItem><SelectItem value="review">review</SelectItem></SelectContent></Select></div></div><div className="grid gap-3"><label className="grid gap-1 text-xs text-muted-foreground"><span>source_text</span><Textarea value={String(region.source_text ?? "")} onChange={(event) => onTextChange(event.target.value)} className="field-sizing-fixed min-h-24 resize-y font-mono text-xs" /><span className="text-[11px]">Review: {(region.review_reasons ?? []).join(", ") || "không"}.</span></label><label className="grid gap-1 text-xs text-muted-foreground"><span>Bản dịch tay · {targetLanguage.toUpperCase()}</span><Textarea value={String(region.translations?.[targetLanguage] ?? "")} onChange={(event) => onTranslationChange(event.target.value)} className="field-sizing-fixed min-h-24 resize-y font-mono text-xs" /></label><details className="rounded-md border border-border bg-card/40 p-3"><summary className="cursor-pointer font-mono text-[11px] uppercase tracking-wide text-muted-foreground">Metadata nâng cao</summary><div className="metadata-auto-grid mt-3">{(["bbox", "bubble_bbox", "render_polygon", "text_boxes"] as JsonField[]).map((field) => <JsonFieldEditor key={field} field={field} value={region[field]} draft={jsonDrafts[`${region.id}:${field}`]} error={jsonErrors[`${region.id}:${field}`]} onChange={onJsonChange} />)}</div></details></div></section>;
-}
-
-type JsonField = "bbox" | "bubble_bbox" | "render_polygon" | "text_boxes";
-function JsonFieldEditor({ field, value, draft, error, onChange }: { field: JsonField; value: unknown; draft?: string; error?: string; onChange: (field: JsonField, value: string) => void }) {
-  return <label className="grid min-w-0 gap-1 text-xs text-muted-foreground"><span className="truncate">{field}</span><Textarea value={draft ?? (value == null ? "" : JSON.stringify(value, null, 2))} onChange={(event) => onChange(field, event.target.value)} spellCheck={false} className={cn("field-sizing-fixed h-24 min-h-24 resize-y overflow-auto font-mono text-[11px]", error && "border-destructive")} />{error ? <span className="text-[11px] text-destructive">{error}</span> : null}</label>;
 }
 
 function metadataBubbles(regions: Region[], sourceLanguage: SourceLanguage, targetLanguage: TargetLanguage): BubbleTranslation[] {

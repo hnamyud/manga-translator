@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import { FontProfile, getFonts, Region } from "@/lib/api-client";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -17,6 +17,7 @@ export function RegionFieldsEditor({
   onProcessingStateChange,
   onRenderPatch,
   onJsonChange,
+  extra,
 }: {
   region: Region | null;
   jsonDrafts: Record<string, string>;
@@ -26,6 +27,8 @@ export function RegionFieldsEditor({
   onProcessingStateChange: (state: "ready" | "review") => void;
   onRenderPatch: (patch: Record<string, unknown>) => void;
   onJsonChange: (field: JsonFieldName, value: string) => void;
+  /** Slot chèn sau source_text (vd: ô dịch tay ở OCR workbench). */
+  extra?: ReactNode;
 }) {
   const [fonts, setFonts] = useState<FontProfile[]>([]);
 
@@ -41,7 +44,7 @@ export function RegionFieldsEditor({
     : render.font_id;
 
   return (
-    <section className="border-t border-border bg-background/80 p-4">
+    <section className="min-h-0 overflow-auto border-t border-border bg-background/80 p-4">
       <div className="mb-3 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="truncate font-mono text-xs uppercase tracking-tight text-foreground">
@@ -51,11 +54,11 @@ export function RegionFieldsEditor({
             Sửa text, loại vùng, bbox, mask và vùng đặt bản dịch.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="grid grid-cols-2 gap-2">
           <label className="grid gap-1 text-xs text-muted-foreground">
             <span>type</span>
             <Select value={String(region.type ?? "dialogue")} onValueChange={onTypeChange}>
-              <SelectTrigger size="sm" className="w-32"><SelectValue /></SelectTrigger>
+              <SelectTrigger size="sm" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="dialogue">dialogue</SelectItem>
                 <SelectItem value="ambient">ambient</SelectItem>
@@ -66,7 +69,7 @@ export function RegionFieldsEditor({
           <label className="grid gap-1 text-xs text-muted-foreground">
             <span>state</span>
             <Select value={region.processing_state ?? "ready"} onValueChange={(value) => onProcessingStateChange(value as "ready" | "review")}>
-              <SelectTrigger size="sm" className="w-28"><SelectValue /></SelectTrigger>
+              <SelectTrigger size="sm" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="ready">ready</SelectItem>
                 <SelectItem value="review">review</SelectItem>
@@ -82,14 +85,16 @@ export function RegionFieldsEditor({
           <Textarea
             value={String(region.source_text ?? "")}
             onChange={(event) => onTextChange(event.target.value)}
-            className="min-h-20 resize-y font-mono text-xs"
+            className="field-sizing-fixed min-h-20 resize-y font-mono text-xs"
           />
           <span className="text-[11px]">
             Review: {(region.review_reasons ?? []).join(", ") || "không"}.
           </span>
         </label>
 
-        <div className="grid gap-3 md:grid-cols-3">
+        {extra}
+
+        <div className="control-auto-grid">
           <label className="grid gap-1 text-xs text-muted-foreground">
             <span>font override</span>
             <select
@@ -138,54 +143,20 @@ export function RegionFieldsEditor({
           </label>
         </div>
 
-        <div className="grid gap-3 md:grid-cols-4">
-          <JsonField
-            field="bbox"
-            value={region.bbox}
-            draft={jsonDrafts[`${region.id}:bbox`]}
-            error={jsonErrors[`${region.id}:bbox`]}
-            onChange={onJsonChange}
-          />
-          <JsonField
-            field="bubble_bbox"
-            value={region.bubble_bbox}
-            draft={jsonDrafts[`${region.id}:bubble_bbox`]}
-            error={jsonErrors[`${region.id}:bubble_bbox`]}
-            onChange={onJsonChange}
-          />
-          <JsonField
-            field="render_polygon"
-            value={region.render_polygon}
-            draft={jsonDrafts[`${region.id}:render_polygon`]}
-            error={jsonErrors[`${region.id}:render_polygon`]}
-            onChange={onJsonChange}
-          />
-          <JsonField
-            field="text_boxes"
-            value={region.text_boxes}
-            draft={jsonDrafts[`${region.id}:text_boxes`]}
-            error={jsonErrors[`${region.id}:text_boxes`]}
-            onChange={onJsonChange}
-          />
-          <JsonField
-            field="render"
-            value={region.render}
-            draft={jsonDrafts[`${region.id}:render`]}
-            error={jsonErrors[`${region.id}:render`]}
-            onChange={onJsonChange}
-          />
-          <JsonField
-            field="translation_segments"
-            value={region.translation_segments}
-            draft={jsonDrafts[`${region.id}:translation_segments`]}
-            error={jsonErrors[`${region.id}:translation_segments`]}
-            onChange={onJsonChange}
-          />
-        </div>
-        <p className="text-[11px] text-muted-foreground">
-          Đặt <code>render.blocks[].locked=true</code> để khóa anchor/box, segmentation và
-          <code> lines</code> để giữ xuống dòng tường minh khi regenerate.
-        </p>
+        <details className="rounded-md border border-border bg-card/40 p-3">
+          <summary className="cursor-pointer font-mono text-[11px] uppercase tracking-wide text-muted-foreground">Metadata nâng cao</summary>
+          <div className="metadata-auto-grid mt-3">
+            <JsonField field="bbox" value={region.bbox} draft={jsonDrafts[`${region.id}:bbox`]} error={jsonErrors[`${region.id}:bbox`]} onChange={onJsonChange} />
+            <JsonField field="bubble_bbox" value={region.bubble_bbox} draft={jsonDrafts[`${region.id}:bubble_bbox`]} error={jsonErrors[`${region.id}:bubble_bbox`]} onChange={onJsonChange} />
+            <JsonField field="render_polygon" value={region.render_polygon} draft={jsonDrafts[`${region.id}:render_polygon`]} error={jsonErrors[`${region.id}:render_polygon`]} onChange={onJsonChange} />
+            <JsonField field="text_boxes" value={region.text_boxes} draft={jsonDrafts[`${region.id}:text_boxes`]} error={jsonErrors[`${region.id}:text_boxes`]} onChange={onJsonChange} />
+            <JsonField field="render" value={region.render} draft={jsonDrafts[`${region.id}:render`]} error={jsonErrors[`${region.id}:render`]} onChange={onJsonChange} />
+            <JsonField field="translation_segments" value={region.translation_segments} draft={jsonDrafts[`${region.id}:translation_segments`]} error={jsonErrors[`${region.id}:translation_segments`]} onChange={onJsonChange} />
+          </div>
+          <p className="mt-3 text-[11px] text-muted-foreground">
+            Đặt <code>render.blocks[].locked=true</code> để khóa anchor/box, segmentation và <code>lines</code> để giữ xuống dòng tường minh khi regenerate.
+          </p>
+        </details>
       </div>
     </section>
   );
@@ -211,7 +182,7 @@ function JsonField({
         value={draft ?? formatJson(value)}
         spellCheck={false}
         onChange={(event) => onChange(field, event.target.value)}
-        className={cn("min-h-16 resize-y font-mono text-[11px]", error ? "border-destructive" : "")}
+        className={cn("field-sizing-fixed h-24 min-h-24 resize-y overflow-auto font-mono text-[11px]", error ? "border-destructive" : "")}
       />
       {error ? <span className="text-[11px] text-destructive">{error}</span> : null}
     </label>
