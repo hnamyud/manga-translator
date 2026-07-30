@@ -4,36 +4,12 @@ from pathlib import Path
 
 from PyInstaller.utils.hooks import (
     collect_all,
-    collect_data_files,
-    collect_dynamic_libs,
-    collect_submodules,
     copy_metadata,
 )
 
 datas = []
 binaries = []
 hiddenimports = ['uvicorn.logging', 'uvicorn.loops', 'uvicorn.loops.auto', 'uvicorn.protocols', 'uvicorn.protocols.http', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets', 'uvicorn.protocols.websockets.auto', 'uvicorn.lifespan', 'uvicorn.lifespan.on', 'backend', 'pipeline', 'manga_ocr']
-
-# PaddleOCR/PaddleX are pure-Python orchestration and preprocessing here; the
-# inference runtime is the separately pinned onnxruntime package below.  Copy
-# package data and distribution metadata explicitly so the frozen sidecar can
-# resolve model configs and package versions without collecting PaddlePaddle.
-for package_name in ('paddleocr', 'paddlex'):
-    datas += collect_data_files(package_name, include_py_files=False)
-    datas += copy_metadata(package_name)
-    hiddenimports += collect_submodules(package_name, on_error='ignore')
-
-# PaddleX checks pypdfium2 dynamically even for image-only OCR.  PyInstaller
-# therefore cannot discover it from static imports.  The raw companion package
-# owns pdfium.dll and its version data; collect_all also preserves the
-# pypdfium2 distribution metadata used by PaddleX's dependency check.
-datas += collect_data_files('pypdfium2', include_py_files=False)
-datas += collect_data_files('pypdfium2_raw', include_py_files=False)
-datas += copy_metadata('pypdfium2')
-binaries += collect_dynamic_libs('pypdfium2_raw')
-hiddenimports += collect_submodules('pypdfium2', on_error='ignore')
-hiddenimports += collect_submodules('pypdfium2_raw', on_error='ignore')
-hiddenimports += ['pypdfium2_cfg']
 
 # Package only explicitly licensed allow-list entries.  Unmanifested fonts in
 # assets/fonts (for example the local Yuki collection) must never leak into a
@@ -56,6 +32,9 @@ tmp_ret = collect_all('cv2')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('onnxruntime')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('easyocr')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+datas += copy_metadata('easyocr')
 tmp_ret = collect_all('PIL')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('pydantic')
@@ -77,10 +56,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    # ONNX Runtime is the only PaddleOCR inference backend in the desktop
-    # build.  Keep accidental Paddle/PaddlePaddle installations out of the
-    # one-file sidecar even when they exist in the build environment.
-    excludes=['paddle', 'paddlepaddle'],
+    excludes=['paddle', 'paddlepaddle', 'paddleocr', 'paddlex', 'pypdfium2'],
     noarchive=False,
     optimize=0,
 )

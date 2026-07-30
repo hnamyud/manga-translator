@@ -24,11 +24,16 @@ from pydantic import BaseModel, Field
 
 from backend.jobs import (
     JobManager,
+    _manifest_phase_a_state,
+    _read_page_manifest,
     _export_root_name,
     _manifest_export_entries,
     _manifest_page_entry,
     _natural_name_key,
+    chapter_has_phase_a,
+    chapter_phase_a_state,
     export_archive_with_summary,
+    run_ocr_job,
 )
 from backend.jobs import get_output_dir
 from backend.jobs import run_translation_job as run_job
@@ -42,6 +47,7 @@ from backend.schemas import (
     SaveSettingsRequest,
     SettingsResponse,
     BubbleTranslation,
+    OcrJobRequest,
     PageDiagnostics,
     TranslateJobRequest,
     TranslateJobResponse,
@@ -127,6 +133,14 @@ class RedetectPageResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class PhaseAChapterResponse(BaseModel):
+    state: str = "none"
+    pages: list[dict] = Field(default_factory=list)
+    input_total: int = 0
+    completed_inputs: int = 0
+    backup_path: str | None = None
+
+
 def _diagnostics_payload(value: object | None):
     if value is None:
         return None
@@ -201,6 +215,28 @@ def _find_source_image_path(chapter_dir: Path, page_id: str) -> str | None:
 
 def _chapter_dir_for(folder_path: str) -> Path:
     return get_output_dir() / Path(folder_path).name
+
+
+def _chapter_key(folder_path: str) -> str:
+    return str(_chapter_dir_for(folder_path).resolve())
+
+
+def _chapter_busy_job(folder_path: str):
+    return job_manager.chapter_job(_chapter_key(folder_path))
+
+
+def _require_page_mutable(folder_path: str, page_id: str) -> None:
+    """Allow live OCR edits only after the worker published that page."""
+
+    active = _chapter_busy_job(folder_path)
+    if active is None:
+        return
+    if active.job_kind == "ocr" and active.can_edit_page(page_id):
+        return
+    raise HTTPException(
+        status_code=409,
+        detail={"code": "chapter_busy", "message": "Chapter đang được xử lý; hãy chờ trang này hoàn tất."},
+    )
 
 
 def _language_pair_or_422(source_lang: object, target_lang: object) -> tuple[str, str]:
@@ -907,6 +943,99 @@ def save_chapter_context(request: SaveChapterContextRequest) -> dict:
     return {**context.to_dict(), "context_hash": context.context_hash}
 
 
+@app.get("/api/chapters/phase-a", response_model=PhaseAChapterResponse)
+def get_phase_a_chapter(folder_path: str, target_lang: str = "vi") -> PhaseAChapterResponse:
+    chapter_dir = _chapter_dir_for(folder_path)
+    target_lang = _target_language_or_422(target_lang)
+    manifest = _read_page_manifest(chapter_dir)
+    legacy_metadata = sorted((chapter_dir / "metadata").glob("*.json")) if manifest is None else []
+    if manifest is None and not legacy_metadata:
+        return PhaseAChapterResponse()
+    state = chapter_phase_a_state(chapter_dir)
+    active = _chapter_busy_job(folder_path)
+    if state == "running" and (active is None or active.job_kind != "ocr"):
+        state = "partial"
+    entries = manifest.get("pages") if manifest is not None else [
+        {"page_id": path.stem, "output_name": f"{path.stem}.png"}
+        for path in legacy_metadata
+    ]
+    pages: list[dict] = []
+    if isinstance(entries, list):
+        for index, entry in enumerate(entries, start=1):
+            if not isinstance(entry, dict):
+                continue
+            page_id = str(entry.get("page_id") or "")
+            if not page_id:
+                continue
+            try:
+                metadata = _read_page_metadata(chapter_dir, page_id)
+            except HTTPException:
+                state = "partial"
+                continue
+            clean_path = Path(metadata.clean_image_path)
+            pages.append(
+                {
+                    "page": index,
+                    "name": str(entry.get("output_name") or f"{page_id}.png"),
+                    "page_id": page_id,
+                    "source_image_path": _find_source_image_path(chapter_dir, page_id),
+                    "image_path": str(clean_path) if clean_path.is_file() else None,
+                    "bubbles": [bubble.model_dump() for bubble in _bubble_payload(metadata, target_lang)],
+                    "status": "done",
+                    "target_language": target_lang,
+                }
+            )
+    return PhaseAChapterResponse(
+        state=state,
+        pages=pages,
+        input_total=int(manifest.get("input_total") or len(pages)) if manifest is not None else len(pages),
+        completed_inputs=int(manifest.get("completed_inputs") or len(pages)) if manifest is not None else len(pages),
+        backup_path=(str(manifest.get("backup_path") or "") or None) if manifest is not None else None,
+    )
+
+
+def _run_locked_job(job, runner, *args) -> None:
+    try:
+        runner(job, *args)
+    finally:
+        job_manager.release_chapter(job)
+
+
+@app.post("/api/jobs/ocr", response_model=TranslateJobResponse)
+def start_ocr_job(request: OcrJobRequest) -> TranslateJobResponse:
+    chapter_dir = _chapter_dir_for(request.folder_path)
+    if _chapter_busy_job(request.folder_path) is not None:
+        raise HTTPException(status_code=409, detail={"code": "chapter_busy"})
+    if chapter_has_phase_a(chapter_dir) and not request.replace_existing:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "phase_a_exists",
+                "state": chapter_phase_a_state(chapter_dir),
+                "message": "Chapter đã có dữ liệu Phase A. Xác nhận chạy lại để sao lưu và thay thế.",
+            },
+        )
+    job = job_manager.create_job(chapter_key=_chapter_key(request.folder_path), job_kind="ocr")
+    if not job_manager.reserve_chapter(_chapter_key(request.folder_path), job):
+        raise HTTPException(status_code=409, detail={"code": "chapter_busy"})
+    thread = Thread(
+        target=_run_locked_job,
+        args=(
+            job,
+            run_ocr_job,
+            request.folder_path,
+            request.source_lang,
+            request.reading_direction,
+            request.target_lang,
+            request.ignore_review_warnings,
+            request.replace_existing,
+        ),
+        daemon=True,
+    )
+    thread.start()
+    return TranslateJobResponse(job_id=job.job_id)
+
+
 @app.post("/api/jobs/translate", response_model=TranslateJobResponse)
 def start_translation_job(request: TranslateJobRequest) -> TranslateJobResponse:
     font_support = _active_font_support(request.target_lang)
@@ -919,11 +1048,14 @@ def start_translation_job(request: TranslateJobRequest) -> TranslateJobResponse:
                 "font_support": font_support,
             },
         )
-    job = job_manager.create_job()
+    job = job_manager.create_job(chapter_key=_chapter_key(request.folder_path), job_kind="translate")
+    if not job_manager.reserve_chapter(_chapter_key(request.folder_path), job):
+        raise HTTPException(status_code=409, detail={"code": "chapter_busy"})
     thread = Thread(
-        target=run_job,
+        target=_run_locked_job,
         args=(
             job,
+            run_job,
             request.folder_path,
             request.style,
             request.provider,
@@ -1011,6 +1143,7 @@ def get_page_metadata(folder_path: str, page_id: str) -> dict:
 @app.put("/api/pages/metadata")
 def save_page_metadata(request: SavePageMetadataRequest) -> dict:
     chapter_dir = _chapter_dir_for(request.folder_path)
+    _require_page_mutable(request.folder_path, request.page_id)
     existing = _read_page_metadata(chapter_dir, request.page_id)
     payload = copy.deepcopy(request.metadata)
     if not isinstance(payload, dict):
@@ -1080,6 +1213,7 @@ def _run_redetect_phase_a(
 def redetect_page(request: RedetectPageRequest) -> RedetectPageResponse:
     chapter_dir = _chapter_dir_for(request.folder_path)
     page_id = _safe_segment(request.page_id, "page_id")
+    _require_page_mutable(request.folder_path, page_id)
     source_lang = _safe_segment(request.source_lang, "source_lang")
     target_lang = _safe_segment(request.target_lang, "target_lang")
     if request.reading_direction not in {"rtl", "ltr"}:
@@ -1225,6 +1359,7 @@ def redetect_page(request: RedetectPageRequest) -> RedetectPageResponse:
 def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
     chapter_dir = _chapter_dir_for(request.folder_path)
     page_id = _safe_segment(request.page_id, "page_id")
+    _require_page_mutable(request.folder_path, page_id)
     target_lang = _safe_segment(request.target_lang, "target_lang")
     metadata = _read_page_metadata(chapter_dir, request.page_id)
     if metadata.page_id != page_id:

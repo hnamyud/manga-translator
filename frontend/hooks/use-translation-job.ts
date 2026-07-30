@@ -1,15 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   checkBackendHealth,
   cancelJob,
+  ChapterState,
+  getPhaseAChapter,
   JobEvent,
+  JobKind,
   PageDiagnostics,
   PageResult,
   Provider,
   ReadingDirection,
   SourceLanguage,
+  startOcrJob,
   Stage,
   startTranslateJob,
   Style,
@@ -29,6 +34,9 @@ const WS_RETRY_DELAYS = [1000, 2000, 4000];
 
 export function useTranslationJob() {
   const [jobId, setJobId] = useState<string | null>(null);
+  const [jobKind, setJobKind] = useState<JobKind | null>(null);
+  const [chapterState, setChapterState] = useState<ChapterState>("none");
+  const [backupPath, setBackupPath] = useState<string | null>(null);
   const [events, setEvents] = useState<JobEvent[]>([]);
   const [progress, setProgress] = useState(0);
   const [running, setRunning] = useState(false);
@@ -47,10 +55,46 @@ export function useTranslationJob() {
   const terminalEventSeenRef = useRef(false);
   const retryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeTargetLanguageRef = useRef<TargetLanguage>("vi");
+  const activeOcrContextRef = useRef<{
+    folderPath: string;
+    targetLanguage: TargetLanguage;
+  } | null>(null);
+  const pagesRef = useRef<PageResult[]>([]);
+
+  useEffect(() => {
+    pagesRef.current = pages;
+  }, [pages]);
 
   function selectPage(index: number) {
     setSelectedPageIndex(index);
   }
+
+  const hydratePhaseA = useCallback(async (folderPath: string, targetLanguage: TargetLanguage) => {
+    if (!folderPath.trim()) {
+      setChapterState("none");
+      setBackupPath(null);
+      setPages([]);
+      setSelectedPageIndex(null);
+      return;
+    }
+    activeOcrContextRef.current = { folderPath: folderPath.trim(), targetLanguage };
+    const chapter = await getPhaseAChapter({
+      folder_path: folderPath.trim(),
+      target_lang: targetLanguage,
+    });
+    setChapterState(chapter.state);
+    setBackupPath(chapter.backup_path);
+    setPages(chapter.pages);
+    setSelectedPageIndex((current) => {
+      if (chapter.pages.length === 0) return null;
+      const currentPageId = current == null ? null : pagesRef.current[current]?.page_id;
+      const nextIndex = currentPageId == null
+        ? -1
+        : chapter.pages.findIndex((page) => page.page_id === currentPageId);
+      return nextIndex >= 0 ? nextIndex : 0;
+    });
+    return chapter;
+  }, []);
 
   function setBubbleEdit(
     targetLanguage: TargetLanguage,
@@ -145,6 +189,9 @@ export function useTranslationJob() {
     cancelRequestedRef.current = false;
     terminalEventSeenRef.current = false;
     activeTargetLanguageRef.current = input.target_lang;
+    setJobKind("translate");
+    setChapterState("running");
+    setBackupPath(null);
     setJobId(null);
     setEvents([]);
     setProgress(0);
@@ -166,6 +213,59 @@ export function useTranslationJob() {
       if (controller.signal.aborted) return false;
       setError(exc instanceof Error ? exc.message : String(exc));
       setRunning(false);
+      return false;
+    } finally {
+      if (startControllerRef.current === controller) {
+        startControllerRef.current = null;
+      }
+    }
+  }
+
+  async function startOcr(input: {
+    folder_path: string;
+    source_lang: SourceLanguage;
+    target_lang: TargetLanguage;
+    reading_direction: ReadingDirection;
+    ignore_review_warnings?: boolean;
+    replace_existing?: boolean;
+  }) {
+    startControllerRef.current?.abort();
+    cancelRequestedRef.current = false;
+    terminalEventSeenRef.current = false;
+    activeTargetLanguageRef.current = input.target_lang;
+    activeOcrContextRef.current = {
+      folderPath: input.folder_path.trim(),
+      targetLanguage: input.target_lang,
+    };
+    setJobId(null);
+    setJobKind(null);
+    setChapterState("none");
+    setBackupPath(null);
+    setJobKind("ocr");
+    setChapterState("running");
+    setBackupPath(null);
+    setEvents([]);
+    setProgress(0);
+    setError(null);
+    setRunning(true);
+    setPages([]);
+    clearEdits();
+    setSelectedPageIndex(null);
+    setStage("ocr");
+
+    const controller = new AbortController();
+    startControllerRef.current = controller;
+    try {
+      const response = await startOcrJob(input, controller.signal);
+      setJobId(response.job_id);
+      return true;
+    } catch (exc) {
+      if (controller.signal.aborted) return false;
+      setError(exc instanceof Error ? exc.message : String(exc));
+      setRunning(false);
+      if (exc instanceof ApiError && exc.status === 409) {
+        setChapterState((current) => current === "running" ? "partial" : current);
+      }
       return false;
     } finally {
       if (startControllerRef.current === controller) {
@@ -262,8 +362,13 @@ export function useTranslationJob() {
           attempts = 0;
           setEvents((current) => [...current, event]);
           setProgress(event.progress);
+          if (event.job_kind) setJobKind(event.job_kind);
+          if (event.chapter_state) setChapterState(event.chapter_state);
+          if (event.backup_path) setBackupPath(event.backup_path);
 
-          const nextStage = STAGE_BY_TYPE[event.type];
+          const nextStage = event.type === "page_started" && event.job_kind === "ocr"
+            ? "ocr"
+            : STAGE_BY_TYPE[event.type];
           if (nextStage) {
             setStage(nextStage);
           }
@@ -358,6 +463,29 @@ export function useTranslationJob() {
             cancelRequestedRef.current = false;
             terminalEventSeenRef.current = true;
             setRunning(false);
+            if ((event.job_kind ?? jobKind) === "ocr") {
+              const context = activeOcrContextRef.current;
+              if (context) {
+                void getPhaseAChapter({
+                  folder_path: context.folderPath,
+                  target_lang: context.targetLanguage,
+                })
+                  .then((chapter) => {
+                    setChapterState(chapter.state);
+                    setBackupPath(chapter.backup_path);
+                    setPages(chapter.pages);
+                    setSelectedPageIndex((current) => {
+                      if (chapter.pages.length === 0) return null;
+                      const currentPageId = current == null ? null : pagesRef.current[current]?.page_id;
+                      const nextIndex = currentPageId == null
+                        ? -1
+                        : chapter.pages.findIndex((page) => page.page_id === currentPageId);
+                      return nextIndex >= 0 ? nextIndex : 0;
+                    });
+                  })
+                  .catch(() => undefined);
+              }
+            }
           }
 
           if (event.type === "failed") {
@@ -384,6 +512,22 @@ export function useTranslationJob() {
             return;
           }
 
+          if (jobKind === "ocr") {
+            const context = activeOcrContextRef.current;
+            if (context) {
+              void getPhaseAChapter({
+                folder_path: context.folderPath,
+                target_lang: context.targetLanguage,
+              })
+                .then((chapter) => {
+                  setChapterState(chapter.state);
+                  setBackupPath(chapter.backup_path);
+                  setPages(chapter.pages);
+                })
+                .catch(() => undefined);
+            }
+          }
+
           if (retryTimeoutRef.current) {
             clearTimeout(retryTimeoutRef.current);
           }
@@ -408,7 +552,7 @@ export function useTranslationJob() {
       }
       cleanupSocket();
     };
-  }, [jobId, running]);
+  }, [jobId, running, jobKind]);
 
   useEffect(() => {
     return () => {
@@ -423,6 +567,9 @@ export function useTranslationJob() {
 
   return {
     jobId,
+    jobKind,
+    chapterState,
+    backupPath,
     events,
     progress,
     running,
@@ -433,11 +580,13 @@ export function useTranslationJob() {
     stage,
     backendReady,
     start,
+    startOcr,
     cancel,
     selectPage,
     setBubbleEdit,
     clearEdits,
     resetResultsForTarget,
+    hydratePhaseA,
     updatePageBubbles,
     retryBackendHealthCheck,
   };

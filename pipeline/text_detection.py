@@ -3,8 +3,8 @@
 The default detector is a small Apache-2.0 RT-DETR-v2 ONNX model trained on
 comic pages.  It predicts bubbles, text in bubbles, and free text together so
 the destructive stages never have to infer a bubble from a global white-area
-threshold.  PaddleOCR supplies the English recall pass; EasyOCR and Comic Text
-Detector remain explicit rollback/legacy engines.
+threshold.  EasyOCR CRAFT supplies a fused recall pass for English, Korean,
+and Simplified Chinese; Comic Text Detector remains an explicit legacy engine.
 """
 
 from __future__ import annotations
@@ -1459,139 +1459,6 @@ class EasyOcrTextDetector:
         )
 
 
-def _paddle_line_from_result(
-    result: object,
-    *,
-    width: int,
-    height: int,
-) -> _OcrLine | None:
-    """Normalize the narrow runtime contract without importing PaddleOCR here."""
-
-    def value(name: str, default=None):
-        if isinstance(result, dict):
-            return result.get(name, default)
-        return getattr(result, name, default)
-
-    raw_bbox = value("bbox", value("polygon"))
-    try:
-        coordinates = np.asarray(raw_bbox, dtype=np.float64)
-    except (TypeError, ValueError):
-        return None
-    if coordinates.shape == (4,):
-        x1, y1, x2, y2 = coordinates.tolist()
-    elif coordinates.ndim == 2 and coordinates.shape[0] >= 3 and coordinates.shape[1] >= 2:
-        x1 = float(np.min(coordinates[:, 0]))
-        y1 = float(np.min(coordinates[:, 1]))
-        x2 = float(np.max(coordinates[:, 0]))
-        y2 = float(np.max(coordinates[:, 1]))
-    else:
-        return None
-    if not np.isfinite((x1, y1, x2, y2)).all():
-        return None
-    bbox = (
-        max(0, min(width, int(np.floor(x1)))),
-        max(0, min(height, int(np.floor(y1)))),
-        max(0, min(width, int(np.ceil(x2)))),
-        max(0, min(height, int(np.ceil(y2)))),
-    )
-    if _bbox_area(bbox) <= 0:
-        return None
-    raw_confidence = value(
-        "confidence",
-        value("detection_confidence", value("score", 0.0)),
-    )
-    try:
-        confidence = min(max(float(raw_confidence), 0.0), 1.0)
-    except (TypeError, ValueError):
-        return None
-    return _OcrLine(
-        bbox=bbox,
-        text=str(value("text", "") or "").strip(),
-        score=confidence,
-    )
-
-
-class PaddleOcrTextDetector:
-    """English secondary detector backed by the shared local Paddle runtime."""
-
-    evidence_key = "paddleocr"
-
-    def __init__(
-        self,
-        *,
-        runtime=None,
-        confidence_threshold: float = 0.0,
-        inference_engine: str = "onnxruntime",
-        device: str = "cpu",
-        detector_model_name: str = "PP-OCRv5_mobile_det",
-        recognizer_model_name: str = "en_PP-OCRv5_mobile_rec",
-        fallback: EasyOcrTextDetector | None = None,
-    ) -> None:
-        self.runtime = runtime
-        self.confidence_threshold = float(confidence_threshold)
-        self.inference_engine = str(inference_engine).strip().lower() or "onnxruntime"
-        self.device = str(device).strip().lower() or "cpu"
-        self.detector_model_name = str(detector_model_name)
-        self.recognizer_model_name = str(recognizer_model_name)
-        self.secondary_provenance = (
-            f"paddleocr_secondary:{self.inference_engine}"
-        )
-        self.fallback = fallback
-
-    def detect(
-        self,
-        image: np.ndarray,
-        *,
-        cluster_lines: bool = True,
-    ) -> PageDetections:
-        from pipeline.paddle_ocr import PaddleOcrError
-
-        try:
-            if self.runtime is None:
-                from pipeline.state import get_paddle_ocr_runtime
-
-                self.runtime = get_paddle_ocr_runtime(
-                    detector_model_name=self.detector_model_name,
-                    recognizer_model_name=self.recognizer_model_name,
-                    engine=self.inference_engine,
-                    device=self.device,
-                )
-            # OpenCV owns page loading in this pipeline, so the runtime contract
-            # deliberately receives a contiguous BGR array.
-            raw_lines = self.runtime.detect_lines(np.ascontiguousarray(image))
-        except PaddleOcrError as exc:
-            if self.fallback is None:
-                raise
-            logger.warning(
-                "PaddleOCR secondary pass unavailable; using EasyOCR rollback: %s",
-                exc,
-            )
-            return self.fallback.detect(image, cluster_lines=cluster_lines)
-
-        height, width = image.shape[:2]
-        lines = [
-            line
-            for item in (raw_lines or ())
-            if (line := _paddle_line_from_result(item, width=width, height=height))
-            is not None
-        ]
-        detections = [
-            detection
-            for detection in _ocr_blocks(
-                lines,
-                provenance=self.evidence_key,
-                cluster_lines=cluster_lines,
-                page_shape=image.shape[:2],
-            )
-            if detection.score >= self.confidence_threshold
-            and _bbox_area(detection.bbox) > 0
-        ]
-        return PageDetections(
-            text_free=tuple(class_aware_nms(detections, iou_threshold=0.60)),
-            joint=False,
-        )
-
-
 def _secondary_provenance(source: str, secondary: TextDetector) -> str:
     if source.startswith(("easyocr_secondary", "paddleocr_secondary")):
         return source
@@ -1618,7 +1485,7 @@ def _secondary_provenance(source: str, secondary: TextDetector) -> str:
 
 
 class HybridComicDetector:
-    """High-recall English detector with review-only OCR supplementation."""
+    """High-recall detector with review-only EasyOCR supplementation."""
 
     def __init__(
         self,
@@ -1641,10 +1508,7 @@ class HybridComicDetector:
             # Keep detailed OCR lines separate until ONNX ownership has
             # been assigned.  This prevents a page-wide prose block from
             # bridging unrelated primaries/panels before fusion.
-            if isinstance(
-                self.secondary,
-                (EasyOcrTextDetector, PaddleOcrTextDetector),
-            ):
+            if isinstance(self.secondary, EasyOcrTextDetector):
                 secondary = self.secondary.detect(image, cluster_lines=False)
             else:
                 secondary = self.secondary.detect(image)
@@ -1724,15 +1588,20 @@ class ComicTextDetector:
 def create_text_detector(source_lang: str, reader=None) -> TextDetector:
     config = load()
     settings = config.get("text_detection", {})
-    english_ocr = config.get("ocr", {}).get("english", {})
     engine = str(settings.get("engine", "comic_onnx")).strip().lower()
     if engine in {"comic_onnx", "onnx", "rtdetr"}:
         language = source_lang.strip().lower()
-        english_profile = str(settings.get("english_profile", "quality")).strip().lower()
-        english_quality_profile = (
-            language in {"en", "eng", "english"}
-            and english_profile == "quality"
-        )
+        fusion_profile = language in {
+            "en",
+            "eng",
+            "english",
+            "ko",
+            "kor",
+            "korean",
+            "zh",
+            "ch_sim",
+            "chinese",
+        }
         text_fusion_iou = float(settings.get("text_fusion_iou", 0.60))
         text_fusion_containment = float(
             settings.get("text_fusion_containment", 0.80)
@@ -1744,7 +1613,7 @@ def create_text_detector(source_lang: str, reader=None) -> TextDetector:
             model_path=settings.get("model_path") or None,
             confidence_threshold=float(
                 settings.get("candidate_confidence_threshold", 0.30)
-                if english_quality_profile
+                if fusion_profile
                 else settings.get("confidence_threshold", 0.50)
             ),
             input_size=int(settings.get("input_size", 640)),
@@ -1753,7 +1622,7 @@ def create_text_detector(source_lang: str, reader=None) -> TextDetector:
             slice_overlap=float(settings.get("slice_overlap", 0.20)),
             nms_iou=float(settings.get("nms_iou", 0.50)),
             tile_enabled=(
-                english_quality_profile
+                fusion_profile
                 and bool(settings.get("tile_enabled", True))
             ),
             tile_scales=settings.get("tile_scales", (1.0, 0.65)),
@@ -1763,18 +1632,11 @@ def create_text_detector(source_lang: str, reader=None) -> TextDetector:
             text_fusion_iou=text_fusion_iou,
             text_fusion_containment=text_fusion_containment,
             strong_bubble_threshold=strong_bubble_threshold,
-            fuse_cross_class=english_quality_profile,
+            fuse_cross_class=fusion_profile,
         )
-        secondary_enabled = bool(
-            english_ocr.get(
-                "secondary_detection",
-                settings.get("easyocr_secondary", True),
-            )
-        )
-        if english_quality_profile and secondary_enabled:
-            provider = str(english_ocr.get("provider", "paddleocr")).strip().lower()
-            easyocr_secondary = EasyOcrTextDetector(
-                "en",
+        if fusion_profile:
+            secondary = EasyOcrTextDetector(
+                source_lang,
                 reader=reader,
                 confidence_threshold=float(
                     settings.get("easyocr_candidate_threshold", 0.35)
@@ -1782,46 +1644,6 @@ def create_text_detector(source_lang: str, reader=None) -> TextDetector:
                 undetailed_score=float(settings.get("easyocr_undetailed_score", 0.55)),
                 provenance="easyocr",
             )
-            if provider in {"paddleocr", "paddle"}:
-                fallback_provider = str(
-                    english_ocr.get("fallback_provider", "easyocr")
-                ).strip().lower()
-                secondary: TextDetector = PaddleOcrTextDetector(
-                    confidence_threshold=float(
-                        english_ocr.get(
-                            "candidate_threshold",
-                            settings.get("paddleocr_candidate_threshold", 0.35),
-                        )
-                    ),
-                    inference_engine=str(
-                        english_ocr.get("runtime", "onnxruntime")
-                    ),
-                    device=str(english_ocr.get("device", "cpu")),
-                    detector_model_name=str(
-                        english_ocr.get(
-                            "detector_model",
-                            "PP-OCRv5_mobile_det",
-                        )
-                    ),
-                    recognizer_model_name=str(
-                        english_ocr.get(
-                            "recognizer_model",
-                            "en_PP-OCRv5_mobile_rec",
-                        )
-                    ),
-                    fallback=(
-                        easyocr_secondary
-                        if fallback_provider == "easyocr"
-                        else None
-                    ),
-                )
-            elif provider == "easyocr":
-                secondary = easyocr_secondary
-            else:
-                raise DetectorUnavailableError(
-                    "Unknown English OCR provider "
-                    f"{provider!r}; use paddleocr or easyocr"
-                )
             return HybridComicDetector(
                 primary,
                 secondary,
@@ -1832,8 +1654,6 @@ def create_text_detector(source_lang: str, reader=None) -> TextDetector:
         return primary
     if engine == "easyocr":
         return EasyOcrTextDetector(source_lang, reader=reader)
-    if engine == "paddleocr":
-        return PaddleOcrTextDetector()
     if engine == "ctd":
         return ComicTextDetector(
             settings.get("ctd_repo_path", ""),
@@ -1841,5 +1661,5 @@ def create_text_detector(source_lang: str, reader=None) -> TextDetector:
             int(settings.get("ctd_input_size", 1024)),
         )
     raise DetectorUnavailableError(
-        f"Unknown text_detection.engine {engine!r}; use comic_onnx, paddleocr, easyocr, or ctd"
+        f"Unknown text_detection.engine {engine!r}; use comic_onnx, easyocr, or ctd"
     )

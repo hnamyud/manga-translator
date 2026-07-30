@@ -3,8 +3,6 @@
 # upper bounds, while the pinned OCR/model stack remains API-compatible.
 manga-ocr==0.1.10
 easyocr==1.7.2
-paddleocr==3.7.0
-paddlex[ocr-core]==3.7.2
 IOPaint==1.6.0
 # Keep the OCR/inpaint ML stack on one resolver-compatible generation.
 torch==2.2.2
@@ -20,8 +18,8 @@ openai==2.45.0
 Pillow==9.5.0
 numpy==1.26.4
 # IOPaint declares the separate opencv-python distribution and pip may install
-# it transitively.  Do not add a second direct pin here; PaddleX and EasyOCR use
-# the aligned contrib/headless wheels below as approved by the desktop lock.
+# it transitively.  Do not add a second direct pin here; EasyOCR uses the
+# aligned contrib/headless wheels below as approved by the desktop lock.
 opencv-contrib-python==4.10.0.84
 opencv-python-headless==4.10.0.84
 onnxruntime==1.27.0

@@ -3,17 +3,22 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import os
 import re
 import shutil
+import tempfile
 import uuid
 import zipfile
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from queue import Queue
+from threading import Lock
 
-from backend.schemas import JobEvent
+from backend.schemas import BubbleTranslation, JobEvent
+from pipeline.languages import SUPPORTED_TARGET_LANGUAGE_CODES
 from pipeline.translate import (
     effective_review_reasons_for_target,
     render_processing_enabled_for_target,
@@ -23,6 +28,7 @@ from pipeline.translate import (
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
 PAGE_MANIFEST_SCHEMA_VERSION = 1
+PHASE_A_STATES = {"none", "running", "partial", "complete"}
 
 
 def _natural_name_key(path: Path) -> tuple[tuple[int, object], ...]:
@@ -88,16 +94,57 @@ def _read_page_manifest(chapter_dir: Path) -> dict[str, object] | None:
     return payload
 
 
+def _manifest_phase_a_state(payload: Mapping[str, object] | None) -> str:
+    if payload is None:
+        return "none"
+    state = str(payload.get("phase_a_status") or "complete")
+    return state if state in PHASE_A_STATES else "partial"
+
+
+def _manifest_payload(
+    folder_path: str,
+    pages: list[dict[str, object]],
+    *,
+    phase_a_status: str = "complete",
+    input_total: int | None = None,
+    completed_inputs: int | None = None,
+    backup_path: str | None = None,
+) -> dict[str, object]:
+    if phase_a_status not in PHASE_A_STATES - {"none"}:
+        raise ValueError("Invalid phase_a_status")
+    payload: dict[str, object] = {
+        "schema_version": PAGE_MANIFEST_SCHEMA_VERSION,
+        "source_folder_name": Path(folder_path).name,
+        "pages": pages,
+        "phase_a_status": phase_a_status,
+    }
+    if input_total is not None:
+        payload["input_total"] = input_total
+    if completed_inputs is not None:
+        payload["completed_inputs"] = completed_inputs
+    if backup_path:
+        payload["backup_path"] = backup_path
+    return payload
+
+
 def _write_page_manifest(
     chapter_dir: Path,
     folder_path: str,
     pages: list[dict[str, object]],
+    *,
+    phase_a_status: str = "complete",
+    input_total: int | None = None,
+    completed_inputs: int | None = None,
+    backup_path: str | None = None,
 ) -> None:
-    payload = {
-        "schema_version": PAGE_MANIFEST_SCHEMA_VERSION,
-        "source_folder_name": Path(folder_path).name,
-        "pages": pages,
-    }
+    payload = _manifest_payload(
+        folder_path,
+        pages,
+        phase_a_status=phase_a_status,
+        input_total=input_total,
+        completed_inputs=completed_inputs,
+        backup_path=backup_path,
+    )
     destination = _page_manifest_path(chapter_dir)
     temporary = destination.with_suffix(".json.tmp")
     temporary.write_text(
@@ -133,6 +180,8 @@ def _manifest_export_entries(
         if manifest_path.exists():
             raise ValueError("page_manifest.json không hợp lệ; không thể export an toàn.")
         return None
+    if _manifest_phase_a_state(payload) != "complete":
+        raise ValueError("Phase A chưa hoàn tất; không thể export an toàn.")
     pages = payload.get("pages")
     if not isinstance(pages, list):
         raise ValueError("page_manifest.json thiếu danh sách pages hợp lệ.")
@@ -562,19 +611,59 @@ class JobState:
     cancelled: bool = False
     done: bool = False
     error: str | None = None
+    chapter_key: str | None = None
+    job_kind: str = "translate"
+    _published_page_ids: set[str] = field(default_factory=set, repr=False)
+    _state_lock: Lock = field(default_factory=Lock, repr=False)
+
+    def publish_page(self, page_id: str) -> None:
+        with self._state_lock:
+            self._published_page_ids.add(str(page_id))
+
+    def can_edit_page(self, page_id: str) -> bool:
+        with self._state_lock:
+            return self.job_kind == "ocr" and str(page_id) in self._published_page_ids
 
 
 class JobManager:
     def __init__(self) -> None:
         self._jobs: dict[str, JobState] = {}
+        self._chapter_jobs: dict[str, str] = {}
+        self._lock = Lock()
 
-    def create_job(self) -> JobState:
-        job = JobState(job_id=str(uuid.uuid4()))
-        self._jobs[job.job_id] = job
+    def create_job(self, *, chapter_key: str | None = None, job_kind: str = "translate") -> JobState:
+        job = JobState(job_id=str(uuid.uuid4()), chapter_key=chapter_key, job_kind=job_kind)
+        with self._lock:
+            self._jobs[job.job_id] = job
         return job
 
+    def reserve_chapter(self, chapter_key: str, job: JobState) -> bool:
+        with self._lock:
+            if chapter_key in self._chapter_jobs:
+                return False
+            self._chapter_jobs[chapter_key] = job.job_id
+            job.chapter_key = chapter_key
+            return True
+
+    def release_chapter(self, job: JobState) -> None:
+        if not job.chapter_key:
+            return
+        with self._lock:
+            if self._chapter_jobs.get(job.chapter_key) == job.job_id:
+                del self._chapter_jobs[job.chapter_key]
+
+    def chapter_job(self, chapter_key: str) -> JobState | None:
+        with self._lock:
+            job_id = self._chapter_jobs.get(chapter_key)
+            return self._jobs.get(job_id) if job_id else None
+
+    def can_edit_page(self, chapter_key: str, page_id: str) -> bool:
+        job = self.chapter_job(chapter_key)
+        return job is not None and job.can_edit_page(page_id)
+
     def get_job(self, job_id: str) -> JobState | None:
-        return self._jobs.get(job_id)
+        with self._lock:
+            return self._jobs.get(job_id)
 
     def cancel_job(self, job_id: str) -> bool:
         job = self.get_job(job_id)
@@ -818,6 +907,362 @@ def _run_phase_a_with_source_options(
     return callable_obj(image_path, output_dir, page_number, **kwargs)
 
 
+def chapter_has_phase_a(chapter_dir: Path) -> bool:
+    """Return whether a chapter has authoritative or legacy Phase A state."""
+
+    manifest = _read_page_manifest(chapter_dir)
+    if manifest is not None:
+        return True
+    metadata_dir = chapter_dir / "metadata"
+    return metadata_dir.is_dir() and any(metadata_dir.glob("*.json"))
+
+
+def chapter_phase_a_state(chapter_dir: Path) -> str:
+    manifest = _read_page_manifest(chapter_dir)
+    if manifest is not None:
+        return _manifest_phase_a_state(manifest)
+    metadata_dir = chapter_dir / "metadata"
+    return "complete" if metadata_dir.is_dir() and any(metadata_dir.glob("*.json")) else "none"
+
+
+def _write_manifest_file(
+    destination: Path,
+    folder_path: str,
+    pages: list[dict[str, object]],
+    *,
+    phase_a_status: str,
+    input_total: int,
+    completed_inputs: int,
+    backup_path: str | None,
+) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        json.dumps(
+            _manifest_payload(
+                folder_path,
+                pages,
+                phase_a_status=phase_a_status,
+                input_total=input_total,
+                completed_inputs=completed_inputs,
+                backup_path=backup_path,
+            ),
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def _commit_staged_files(replacements: list[tuple[Path, Path]], rollback_dir: Path) -> None:
+    """Atomically publish one input page group, with rollback on failure."""
+
+    rollback_dir.mkdir(parents=True, exist_ok=True)
+    committed: list[tuple[Path, Path | None]] = []
+    try:
+        for index, (staged, target) in enumerate(replacements):
+            if not staged.is_file():
+                raise FileNotFoundError(f"Missing staged Phase A artifact: {staged}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            rollback_path: Path | None = None
+            if target.is_file():
+                rollback_path = rollback_dir / f"{index:03d}-{target.name}"
+                shutil.copy2(target, rollback_path)
+            os.replace(staged, target)
+            committed.append((target, rollback_path))
+    except Exception:
+        for target, rollback_path in reversed(committed):
+            if rollback_path is None:
+                target.unlink(missing_ok=True)
+            else:
+                os.replace(rollback_path, target)
+        raise
+
+
+def _backup_and_archive_existing_phase_a(chapter_dir: Path) -> Path | None:
+    """Snapshot authoritative metadata and remove stale Phase B outputs.
+
+    The caller has already obtained the per-chapter job reservation.  Finished
+    OCR pages may then be published independently without exposing an old
+    translated image as if it belonged to the new regions.
+    """
+
+    if not chapter_has_phase_a(chapter_dir):
+        return None
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    backup_dir = chapter_dir / "history" / "phase_a" / timestamp
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    manifest = _page_manifest_path(chapter_dir)
+    if manifest.is_file():
+        shutil.copy2(manifest, backup_dir / manifest.name)
+    # A replacement run must not inherit stale page artifacts.  Moving all
+    # generated Phase A directories also keeps the snapshot recoverable.
+    for artifact_dir in ("metadata", "work", "debug", "clean_pages", ".original"):
+        source = chapter_dir / artifact_dir
+        if source.exists():
+            shutil.move(str(source), str(backup_dir / artifact_dir))
+
+    finals_dir = backup_dir / "finals"
+    for language_code in SUPPORTED_TARGET_LANGUAGE_CODES:
+        language_dir = chapter_dir / language_code
+        if language_dir.is_dir():
+            finals_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(language_dir), str(finals_dir / language_code))
+    for candidate in chapter_dir.iterdir() if chapter_dir.is_dir() else ():
+        if candidate.is_file() and candidate.suffix.lower() in IMAGE_EXTS:
+            finals_dir.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(candidate), str(finals_dir / candidate.name))
+    return backup_dir
+
+
+def _phase_a_bubbles(metadata: object, source_lang: str, target_lang: str) -> list[BubbleTranslation]:
+    regions = list(getattr(metadata, "regions", ()) or ())
+    bubbles: list[BubbleTranslation] = []
+    for index, region in enumerate(regions, start=1):
+        numeric_id = getattr(region, "numeric_id", None)
+        try:
+            bubble_id = int(numeric_id) if numeric_id is not None else index
+        except (TypeError, ValueError):
+            bubble_id = index
+        bubbles.append(
+            BubbleTranslation(
+                id=bubble_id,
+                source_text=str(getattr(region, "source_text", "") or ""),
+                translated_text="",
+                source_language=source_lang,
+                target_language=target_lang,
+            )
+        )
+    return bubbles
+
+
+def _mark_ocr_manifest_state(
+    chapter_dir: Path,
+    folder_path: str,
+    pages: list[dict[str, object]],
+    *,
+    state: str,
+    input_total: int,
+    completed_inputs: int,
+    backup_path: Path | None,
+) -> None:
+    _write_page_manifest(
+        chapter_dir,
+        folder_path,
+        pages,
+        phase_a_status=state,
+        input_total=input_total,
+        completed_inputs=completed_inputs,
+        backup_path=str(backup_path) if backup_path else None,
+    )
+
+
+def run_ocr_job(
+    job: JobState,
+    folder_path: str,
+    source_lang: str = "ja",
+    reading_direction: str = "rtl",
+    target_lang: str = "vi",
+    ignore_review_warnings: bool = False,
+    replace_existing: bool = False,
+) -> None:
+    """Publish Phase A page groups only; Phase B is intentionally unreachable."""
+
+    from pipeline.phase_a import run_phase_a_for_image
+
+    out_dir: Path | None = None
+    manifest_pages: list[dict[str, object]] = []
+    input_total = 0
+    completed_inputs = 0
+    backup_path: Path | None = None
+    try:
+        images = scan_images(folder_path)
+        input_total = len(images)
+        out_dir = get_output_dir() / Path(folder_path).name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if chapter_has_phase_a(out_dir) and not replace_existing:
+            job.error = "phase_a_exists"
+            job.events.put(
+                JobEvent(
+                    type="failed",
+                    job_id=job.job_id,
+                    message="Chapter đã có dữ liệu Phase A.",
+                    error="phase_a_exists",
+                    progress=0.0,
+                    target_language=target_lang,
+                    job_kind="ocr",
+                    chapter_state=chapter_phase_a_state(out_dir),
+                )
+            )
+            return
+        if replace_existing:
+            backup_path = _backup_and_archive_existing_phase_a(out_dir)
+
+        _mark_ocr_manifest_state(
+            out_dir,
+            folder_path,
+            manifest_pages,
+            state="running",
+            input_total=input_total,
+            completed_inputs=0,
+            backup_path=backup_path,
+        )
+        job.events.put(
+            JobEvent(
+                type="started",
+                job_id=job.job_id,
+                total=input_total,
+                message=f"Bắt đầu Phase A · source={source_lang}/{reading_direction}",
+                progress=0.0,
+                target_language=target_lang,
+                job_kind="ocr",
+                chapter_state="running",
+                backup_path=str(backup_path) if backup_path else None,
+            )
+        )
+
+        output_page_num = 0
+        for input_index, image_path in enumerate(images, start=1):
+            if job.cancelled:
+                _mark_ocr_manifest_state(
+                    out_dir,
+                    folder_path,
+                    manifest_pages,
+                    state="partial",
+                    input_total=input_total,
+                    completed_inputs=completed_inputs,
+                    backup_path=backup_path,
+                )
+                job.events.put(
+                    JobEvent(
+                        type="cancelled",
+                        job_id=job.job_id,
+                        total=input_total,
+                        message="Đã hủy; các trang đã OCR vẫn được giữ lại.",
+                        progress=completed_inputs / max(input_total, 1),
+                        target_language=target_lang,
+                        job_kind="ocr",
+                        chapter_state="partial",
+                        backup_path=str(backup_path) if backup_path else None,
+                    )
+                )
+                return
+
+            with tempfile.TemporaryDirectory(prefix=".ocr-", dir=out_dir) as temp_name:
+                temp_root = Path(temp_name)
+                phase_dir = temp_root / "phase-a"
+                generated_pages = _run_phase_a_with_source_options(
+                    run_phase_a_for_image,
+                    image_path,
+                    phase_dir,
+                    input_index,
+                    source_lang,
+                    reading_direction,
+                    ignore_review_warnings,
+                )
+                commit_dir = temp_root / "commit"
+                replacements: list[tuple[Path, Path]] = []
+                next_entries: list[dict[str, object]] = []
+                prepared: list[tuple[object, int, str, str]] = []
+                original_staged = commit_dir / "original" / image_path.name
+                original_staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(image_path, original_staged)
+                replacements.append((original_staged, out_dir / ".original" / image_path.name))
+
+                for split_index, metadata in enumerate(generated_pages):
+                    page_id = str(getattr(metadata, "page_id"))
+                    live_work = out_dir / "work" / f"{page_id}.png"
+                    live_clean = out_dir / "clean_pages" / f"{page_id}.png"
+                    metadata.image_path = str(live_work)
+                    metadata.clean_image_path = str(live_clean)
+                    for region in metadata.regions:
+                        region.translations.clear()
+                        region.translation_segments.clear()
+
+                    staged_paths = (
+                        (phase_dir / "work" / f"{page_id}.png", live_work),
+                        (phase_dir / "clean_pages" / f"{page_id}.png", live_clean),
+                        (phase_dir / "debug" / f"{page_id}_detect.png", out_dir / "debug" / f"{page_id}_detect.png"),
+                        (phase_dir / "debug" / f"{page_id}_bubble_mask.png", out_dir / "debug" / f"{page_id}_bubble_mask.png"),
+                        (phase_dir / "debug" / f"{page_id}_mask.png", out_dir / "debug" / f"{page_id}_mask.png"),
+                        (phase_dir / "debug" / f"{page_id}_clean.png", out_dir / "debug" / f"{page_id}_clean.png"),
+                    )
+                    replacements.extend(staged_paths)
+                    staged_metadata = commit_dir / "metadata" / f"{page_id}.json"
+                    metadata.write_json(staged_metadata)
+                    replacements.append((staged_metadata, out_dir / "metadata" / f"{page_id}.json"))
+
+                    output_page_num += 1
+                    split_part = None if len(generated_pages) == 1 else chr(ord("a") + split_index)
+                    page_label = f"{image_path.stem}.png" if split_part is None else f"{image_path.stem}{split_part}.png"
+                    next_entries.append(
+                        {
+                            "page_id": page_id,
+                            "input_page": input_index,
+                            "source_filename": image_path.name,
+                            "source_stem": image_path.stem,
+                            "split_part": split_part,
+                            "output_name": page_label,
+                        }
+                    )
+                    prepared.append((metadata, output_page_num, page_label, str(out_dir / ".original" / image_path.name)))
+
+                next_manifest = [*manifest_pages, *next_entries]
+                staged_manifest = commit_dir / "page_manifest.json"
+                _write_manifest_file(
+                    staged_manifest,
+                    folder_path,
+                    next_manifest,
+                    phase_a_status="running",
+                    input_total=input_total,
+                    completed_inputs=input_index,
+                    backup_path=str(backup_path) if backup_path else None,
+                )
+                replacements.append((staged_manifest, _page_manifest_path(out_dir)))
+                _commit_staged_files(replacements, temp_root / "rollback")
+
+            manifest_pages = next_manifest
+            completed_inputs = input_index
+            for metadata, event_page, page_label, source_image_path in prepared:
+                job.publish_page(str(metadata.page_id))
+                base_progress = (input_index - 1) / max(input_total, 1)
+                done_progress = input_index / max(input_total, 1)
+                job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=event_page, total=input_total, message=f"Phase A · trang {event_page}: {page_label}", progress=base_progress, page_name=page_label, page_id=metadata.page_id, source_image_path=source_image_path, target_language=target_lang, job_kind="ocr", chapter_state="running"))
+                job.events.put(JobEvent(type="ocr_started", job_id=job.job_id, page=event_page, total=input_total, message="OCR ...", progress=base_progress, target_language=target_lang, job_kind="ocr", chapter_state="running"))
+                job.events.put(JobEvent(type="ocr_done", job_id=job.job_id, page=event_page, total=input_total, message=f"{len(metadata.regions)} region(s) found", progress=min(done_progress, base_progress + 0.5 / max(input_total, 1)), target_language=target_lang, job_kind="ocr", chapter_state="running"))
+                job.events.put(JobEvent(type="inpaint_done", job_id=job.job_id, page=event_page, total=input_total, message="Mask/inpaint an toàn hoàn tất", progress=min(done_progress, base_progress + 0.8 / max(input_total, 1)), target_language=target_lang, job_kind="ocr", chapter_state="running"))
+                job.events.put(JobEvent(type="page_done", job_id=job.job_id, page=event_page, total=input_total, message=f"Đã lưu Phase A: {page_label}", image_path=metadata.clean_image_path, progress=done_progress, page_name=page_label, page_id=metadata.page_id, source_image_path=source_image_path, bubbles=_phase_a_bubbles(metadata, source_lang, target_lang), target_language=target_lang, job_kind="ocr", chapter_state="running"))
+
+        _mark_ocr_manifest_state(
+            out_dir,
+            folder_path,
+            manifest_pages,
+            state="complete",
+            input_total=input_total,
+            completed_inputs=completed_inputs,
+            backup_path=backup_path,
+        )
+        job.events.put(JobEvent(type="completed", job_id=job.job_id, total=output_page_num, message=f"Hoàn tất Phase A: {output_page_num} trang", progress=1.0, target_language=target_lang, job_kind="ocr", chapter_state="complete", backup_path=str(backup_path) if backup_path else None))
+    except Exception as exc:
+        job.error = str(exc)
+        if out_dir is not None and input_total:
+            try:
+                _mark_ocr_manifest_state(
+                    out_dir,
+                    folder_path,
+                    manifest_pages,
+                    state="partial",
+                    input_total=input_total,
+                    completed_inputs=completed_inputs,
+                    backup_path=backup_path,
+                )
+            except Exception:
+                pass
+        job.events.put(JobEvent(type="failed", job_id=job.job_id, message=str(exc), error=str(exc), progress=completed_inputs / max(input_total, 1), target_language=target_lang, job_kind="ocr", chapter_state="partial" if out_dir else "none", backup_path=str(backup_path) if backup_path else None))
+    finally:
+        job.done = True
+
+
 def run_translation_job(
     job: JobState,
     folder_path: str,
@@ -837,11 +1282,15 @@ def run_translation_job(
     from pipeline.phase_a import run_phase_a_for_image
     from pipeline.translate import create_structured_text_requester
 
+    backup_path: Path | None = None
     try:
         images = scan_images(folder_path)
         manga_name = Path(folder_path).name
         out_dir = get_output_dir() / manga_name
         out_dir.mkdir(parents=True, exist_ok=True)
+        # The legacy A+B entry point also regenerates Phase A.  Preserve any
+        # manual translations and rendered output before it touches the chapter.
+        backup_path = _backup_and_archive_existing_phase_a(out_dir)
         original_copy_dir = out_dir / ".original"
         original_copy_dir.mkdir(parents=True, exist_ok=True)
 
@@ -862,6 +1311,9 @@ def run_translation_job(
                         else ""
                     )
                 ),
+                job_kind="translate",
+                chapter_state="running",
+                backup_path=str(backup_path) if backup_path else None,
             )
         )
 
@@ -870,7 +1322,7 @@ def run_translation_job(
         output_page_num = 0
         for idx, img_path in enumerate(images):
             if job.cancelled:
-                job.events.put(JobEvent(type="cancelled", job_id=job.job_id, page=idx + 1, total=input_total, message="Đã hủy", target_language=target_lang))
+                job.events.put(JobEvent(type="cancelled", job_id=job.job_id, page=idx + 1, total=input_total, message="Đã hủy", target_language=target_lang, job_kind="translate", chapter_state="partial"))
                 return
 
             page_num = idx + 1
@@ -904,11 +1356,11 @@ def run_translation_job(
                 is_single_empty_page = len(metadata_pages) == 1 and not metadata.regions
                 event_source_image_path = None if is_single_empty_page else str(source_image_path) if len(metadata_pages) == 1 else metadata.image_path
 
-                job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=event_page, total=input_total, message=f"Phase A · trang {event_page}: {page_label}", progress=base_progress, page_name=page_label, source_image_path=event_source_image_path, page_id=metadata.page_id, target_language=target_lang))
+                job.events.put(JobEvent(type="page_started", job_id=job.job_id, page=event_page, total=input_total, message=f"Phase A · trang {event_page}: {page_label}", progress=base_progress, page_name=page_label, source_image_path=event_source_image_path, page_id=metadata.page_id, target_language=target_lang, job_kind="translate", chapter_state="running"))
 
                 if metadata.regions:
-                    job.events.put(JobEvent(type="ocr_started", job_id=job.job_id, page=event_page, total=input_total, message="OCR ...", progress=base_progress, target_language=target_lang))
-                    job.events.put(JobEvent(type="ocr_done", job_id=job.job_id, page=event_page, total=input_total, message=f"{len(metadata.regions)} region(s) found", progress=base_progress + 0.10 / max(input_total, 1), target_language=target_lang))
+                    job.events.put(JobEvent(type="ocr_started", job_id=job.job_id, page=event_page, total=input_total, message="OCR ...", progress=base_progress, target_language=target_lang, job_kind="translate", chapter_state="running"))
+                    job.events.put(JobEvent(type="ocr_done", job_id=job.job_id, page=event_page, total=input_total, message=f"{len(metadata.regions)} region(s) found", progress=base_progress + 0.10 / max(input_total, 1), target_language=target_lang, job_kind="translate", chapter_state="running"))
                     job.events.put(
                         JobEvent(
                             type="inpaint_done",
@@ -922,6 +1374,8 @@ def run_translation_job(
                             ),
                             progress=base_progress + 0.20 / max(input_total, 1),
                             target_language=target_lang,
+                            job_kind="translate",
+                            chapter_state="running",
                         )
                     )
 
@@ -979,7 +1433,7 @@ def run_translation_job(
                 )
             sources = chapter_sources(item.metadata for item in prepared)
             has_context_text = any(page.source_char_count for page in sources)
-            job.events.put(JobEvent(type="context_started", job_id=job.job_id, total=event_total, message="Xây dựng chapter context (text-only)", progress=0.45, target_language=target_lang))
+            job.events.put(JobEvent(type="context_started", job_id=job.job_id, total=event_total, message="Xây dựng chapter context (text-only)", progress=0.45, target_language=target_lang, job_kind="translate", chapter_state="running"))
             if has_context_text:
                 requester = create_structured_text_requester(
                     provider,
@@ -995,17 +1449,17 @@ def run_translation_job(
             else:
                 chapter_context = existing_context
             chapter_context.write_json(context_path)
-            job.events.put(JobEvent(type="context_done", job_id=job.job_id, total=event_total, message="Đã lưu chapter_context.json", progress=0.50, target_language=target_lang))
+            job.events.put(JobEvent(type="context_done", job_id=job.job_id, total=event_total, message="Đã lưu chapter_context.json", progress=0.50, target_language=target_lang, job_kind="translate", chapter_state="running"))
 
         collected_page_diagnostics: list[object] = []
         for index, item in enumerate(prepared):
             if job.cancelled:
-                job.events.put(JobEvent(type="cancelled", job_id=job.job_id, page=item.event_page, total=event_total, message="Đã hủy", target_language=target_lang))
+                job.events.put(JobEvent(type="cancelled", job_id=job.job_id, page=item.event_page, total=event_total, message="Đã hủy", target_language=target_lang, job_kind="translate", chapter_state="partial"))
                 return
             metadata = item.metadata
             progress = 0.50 + (index / max(event_total, 1)) * 0.50
             if metadata.regions:
-                job.events.put(JobEvent(type="translate_started", job_id=job.job_id, page=item.event_page, total=event_total, message=f"Phase B · dịch [{provider}] ...", progress=progress, page_name=item.page_label, page_id=metadata.page_id, target_language=target_lang))
+                job.events.put(JobEvent(type="translate_started", job_id=job.job_id, page=item.event_page, total=event_total, message=f"Phase B · dịch [{provider}] ...", progress=progress, page_name=item.page_label, page_id=metadata.page_id, target_language=target_lang, job_kind="translate", chapter_state="running"))
 
             previous_page = prepared[index - 1].metadata if index > 0 else None
             next_page = prepared[index + 1].metadata if index + 1 < event_total else None
@@ -1080,8 +1534,8 @@ def run_translation_job(
                     preserved_count = int(
                         diagnostic_counts.get("preserved", preserved_count)
                     )
-                job.events.put(JobEvent(type="translate_done", job_id=job.job_id, page=item.event_page, total=event_total, message=f"Dịch xong ({translated_count}/{eligible_count} đủ điều kiện · {review_count} review · {preserved_count} giữ gốc)", progress=min(0.98, progress + 0.35 / max(event_total, 1)), diagnostics=page_diagnostics, target_language=target_lang))
-                job.events.put(JobEvent(type="render_started", job_id=job.job_id, page=item.event_page, total=event_total, message="Render text ...", progress=min(0.99, progress + 0.40 / max(event_total, 1)), target_language=target_lang))
+                job.events.put(JobEvent(type="translate_done", job_id=job.job_id, page=item.event_page, total=event_total, message=f"Dịch xong ({translated_count}/{eligible_count} đủ điều kiện · {review_count} review · {preserved_count} giữ gốc)", progress=min(0.98, progress + 0.35 / max(event_total, 1)), diagnostics=page_diagnostics, target_language=target_lang, job_kind="translate", chapter_state="running"))
+                job.events.put(JobEvent(type="render_started", job_id=job.job_id, page=item.event_page, total=event_total, message="Render text ...", progress=min(0.99, progress + 0.40 / max(event_total, 1)), target_language=target_lang, job_kind="translate", chapter_state="running"))
 
             out_path = out_dir / item.page_label
             shutil.copy2(phase_b_result.output_path, out_path)
@@ -1101,6 +1555,8 @@ def run_translation_job(
                     page_id=metadata.page_id,
                     diagnostics=page_diagnostics,
                     target_language=target_lang,
+                    job_kind="translate",
+                    chapter_state="running",
                 )
             )
 
@@ -1111,6 +1567,9 @@ def run_translation_job(
             "message": f"Hoàn tất: {output_page_num}/{output_page_num} trang",
             "progress": 1.0,
             "target_language": target_lang,
+            "job_kind": "translate",
+            "chapter_state": "complete",
+            "backup_path": str(backup_path) if backup_path else None,
         }
         chapter_diagnostics = _aggregate_page_diagnostics(
             collected_page_diagnostics
@@ -1120,6 +1579,6 @@ def run_translation_job(
         job.events.put(JobEvent(**completed_event))
     except Exception as exc:
         job.error = str(exc)
-        job.events.put(JobEvent(type="failed", job_id=job.job_id, message=str(exc), error=str(exc), progress=0.0, target_language=target_lang))
+        job.events.put(JobEvent(type="failed", job_id=job.job_id, message=str(exc), error=str(exc), progress=0.0, target_language=target_lang, job_kind="translate", chapter_state="partial", backup_path=str(backup_path) if backup_path else None))
     finally:
         job.done = True

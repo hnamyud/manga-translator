@@ -13,9 +13,7 @@ pub fn run() {
     .setup(|app| {
       let data_dir = app.path().app_data_dir()?;
       std::fs::create_dir_all(&data_dir)?;
-      let model_dir = resolve_paddleocr_model_dir(&app.path().resource_dir()?);
-      let paddlex_cache_dir = data_dir.join("paddlex-cache");
-      std::fs::create_dir_all(&paddlex_cache_dir)?;
+      let easyocr_model_dir = resolve_easyocr_model_dir(&app.path().resource_dir()?);
       app.handle().plugin(
         tauri_plugin_log::Builder::new()
           .targets([tauri_plugin_log::Target::new(
@@ -27,10 +25,10 @@ pub fn run() {
           .level(log::LevelFilter::Info)
           .build(),
       )?;
-      if !model_dir.join("manifest.json").is_file() {
+      if !easyocr_model_dir.join("manifest.json").is_file() {
         log::warn!(
-          "bundled PaddleOCR manifest was not found at {}; English OCR will use its configured fallback",
-          model_dir.display()
+          "bundled EasyOCR manifest was not found at {}; non-Japanese OCR will be unavailable",
+          easyocr_model_dir.display()
         );
       }
       let sidecar = app
@@ -41,16 +39,9 @@ pub fn run() {
           data_dir.to_string_lossy().to_string(),
         )
         .env(
-          "MANGA_TRANSLATOR_MODEL_DIR",
-          model_dir.to_string_lossy().to_string(),
-        )
-        .env(
-          "PADDLE_PDX_CACHE_HOME",
-          paddlex_cache_dir.to_string_lossy().to_string(),
-        )
-        // Local model_dir arguments keep PaddleX offline.  This flag also
-        // prevents an accidental host connectivity probe during fallback.
-        .env("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True");
+          "MANGA_TRANSLATOR_EASYOCR_MODEL_DIR",
+          easyocr_model_dir.to_string_lossy().to_string(),
+        );
       let (mut rx, child) = sidecar.spawn()?;
       let app_handle = app.handle().clone();
       app
@@ -99,8 +90,8 @@ pub fn run() {
   });
 }
 
-fn resolve_paddleocr_model_dir(resource_dir: &Path) -> PathBuf {
-  let bundled = resource_dir.join("models").join("paddleocr");
+fn resolve_easyocr_model_dir(resource_dir: &Path) -> PathBuf {
+  let bundled = resource_dir.join("models").join("easyocr");
   if bundled.join("manifest.json").is_file() {
     return bundled;
   }
@@ -112,7 +103,7 @@ fn resolve_paddleocr_model_dir(resource_dir: &Path) -> PathBuf {
   {
     let development = Path::new(env!("CARGO_MANIFEST_DIR"))
       .join("resources")
-      .join("paddleocr");
+      .join("easyocr");
     if development.join("manifest.json").is_file() {
       return development;
     }

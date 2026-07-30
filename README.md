@@ -14,7 +14,8 @@ UI: Tauri 2 desktop shell hosting a Next.js + shadcn frontend. FastAPI backend s
 - Rust toolchain (cargo) for Tauri.
 - Node.js 20+ for the frontend.
 - Internet for MangaOCR/IOPaint first-time downloads and Claude/Gemini/OpenAI
-  API calls. English PaddleOCR v5 models are bundled for offline use.
+  API calls. EasyOCR models for English, Korean, and Simplified Chinese are
+  bundled for offline use.
 - API key from at least one LLM provider.
 
 ## Setup
@@ -86,18 +87,16 @@ Translate cache (`translations.db`) and output images follow the same rule.
 
 Before starting a chapter, choose the source language and reading direction in
 the Workspace sidebar. English pages must use `Nguồn: Anh` + `Trái → phải` so
-Phase A uses the English quality profile: one full-page ONNX pass, bounded
-multi-scale tiles, and page-wide PaddleOCR v5 as secondary evidence. PaddleOCR
-also recognizes each detected English line; EasyOCR is retained only as a
-runtime-initialization fallback. To temporarily
-restore the previous English detector behavior, set
-`text_detection.english_profile` to `"legacy"`; existing partial
-`text_detection` config is deep-merged with the defaults.
+Phase A uses left-to-right ordering. English, Korean, and Simplified Chinese
+use one full-page Comic ONNX pass, bounded multi-scale tiles, and a
+language-specific EasyOCR CRAFT pass fused as secondary evidence. EasyOCR also
+recognizes the resulting crops. Japanese keeps Comic ONNX detection and
+MangaOCR recognition.
 
 The desktop shell reads the bundled models from its resource directory and
-passes that path to the sidecar as `MANGA_TRANSLATOR_MODEL_DIR`. PaddleX cache
-files are redirected to app-data with `PADDLE_PDX_CACHE_HOME`, so packaged runs
-do not write to `~/.paddlex` or download English OCR weights.
+passes that path to the sidecar as
+`MANGA_TRANSLATOR_EASYOCR_MODEL_DIR`. Packaged readers set
+`download_enabled=False`, so the first OCR run is fully offline.
 
 ## Build (release)
 
@@ -114,17 +113,16 @@ npm run build
 cd ..
 py -3.11 -m PyInstaller --clean --noconfirm manga-backend.spec
 
-# Re-fetch and checksum-verify the official PaddleOCR ONNX resources only
+# Re-fetch and checksum-verify the official EasyOCR resources only
 # when updating model artifacts
-frontend\src-tauri\scripts\fetch-paddleocr-models.ps1
+frontend\src-tauri\scripts\fetch-easyocr-models.ps1
 
 # Verify that the frozen binary can load the licensed bundled fallback font
 dist\manga-backend.exe --font-smoke
 
-# Verify both frozen PaddleOCR ONNX predictors without network/model downloads
-$env:MANGA_TRANSLATOR_MODEL_DIR = (Resolve-Path frontend\src-tauri\resources\paddleocr).Path
-$env:PADDLE_PDX_CACHE_HOME = Join-Path $env:TEMP "manga-translator-paddlex-cache"
-dist\manga-backend.exe --paddleocr-smoke
+# Verify all frozen EasyOCR readers without network/model downloads
+$env:MANGA_TRANSLATOR_EASYOCR_MODEL_DIR = (Resolve-Path frontend\src-tauri\resources\easyocr).Path
+dist\manga-backend.exe --easyocr-smoke
 
 # Copy the sidecar binary into the Tauri bundle
 Copy-Item -Force dist\manga-backend.exe frontend\src-tauri\binaries\manga-backend-x86_64-pc-windows-msvc.exe
@@ -173,10 +171,10 @@ a release until redistribution rights are verified.
 ## Notes
 
 - First `manga-ocr` run may download model weights (~400 MB).
-- The release includes `PP-OCRv5_mobile_det` and
-  `en_PP-OCRv5_mobile_rec` ONNX resources (about 12.7 MB). Their official
-  source URLs, archive/file SHA-256 values, and Apache-2.0 license are recorded
-  in `frontend/src-tauri/resources/paddleocr/manifest.json`.
+- The release includes EasyOCR CRAFT plus English, Korean, and Simplified
+  Chinese Gen2 recognizers (about 136.3 MB). Their official source URLs,
+  archive/file checksums, and Apache-2.0 license are recorded in
+  `frontend/src-tauri/resources/easyocr/manifest.json`.
 - `opencv-contrib-python` and `opencv-python-headless` are locked to
   `4.10.0.84`. IOPaint declares the separate `opencv-python` distribution, so
   pip may also install that package transitively; it is intentionally not a

@@ -76,21 +76,21 @@ line-level precision/recall/F1, character error rate (CER), word error rate
 (WER), and non-empty bubble coverage. Model inference remains outside the
 deterministic benchmark runner.
 
-For a machine-enforced EasyOCR → PaddleOCR gate, first run the sealed OCR
-corpus with EasyOCR. Copy the raw gate counts from `summary.gate.ocr` into the
+For a machine-enforced OCR migration gate, first run the sealed OCR corpus with
+the baseline engine. Copy the raw gate counts from `summary.gate.ocr` into the
 candidate manifest's optional `ocr_comparison.baseline`, and record measured
 runtime/RSS for each run:
 
 ```json
 {
   "ocr_run": {
-    "engine": "paddleocr",
+    "engine": "easyocr",
     "median_runtime_ms": 145.0,
     "peak_rss_mb": 720.0
   },
   "ocr_comparison": {
     "baseline": {
-      "engine": "easyocr",
+      "engine": "previous-ocr",
       "line_true_positive": 80,
       "line_false_positive": 5,
       "line_false_negative": 20,

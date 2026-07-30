@@ -22,7 +22,6 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from pipeline.config import load
 from pipeline.models import Region, TextSpan
 from pipeline.state import get_ocr_model
 from pipeline.text_normalization import canonicalize_decorative_symbols
@@ -569,11 +568,6 @@ def classify_recognized_regions(
     ]
     if source_lang.strip().lower() not in {"en", "eng", "english"}:
         return regions
-    english_profile = str(
-        load().get("text_detection", {}).get("english_profile", "quality")
-    ).strip().lower()
-    if english_profile != "quality":
-        return regions
     if image.ndim < 2:
         raise ValueError("classify_recognized_regions expects a page image")
 
@@ -752,11 +746,22 @@ def _get_easyocr_recognizer(source_lang: str):
     # EasyOCR's recognition-only mode cannot segment those lines (and its
     # ``readtext`` API still invokes detection), so detect lines again inside
     # the already-cropped text area.
-    easyocr_language = (
-        "en"
-        if source_lang.strip().lower() in {"en", "eng", "english"}
-        else source_lang
-    )
+    language = source_lang.strip().lower()
+    language_map = {
+        "en": ("en", "english_g2"),
+        "eng": ("en", "english_g2"),
+        "english": ("en", "english_g2"),
+        "ko": ("ko", "korean_g2"),
+        "kor": ("ko", "korean_g2"),
+        "korean": ("ko", "korean_g2"),
+        "zh": ("zh", "zh_sim_g2"),
+        "ch_sim": ("zh", "zh_sim_g2"),
+        "chinese": ("zh", "zh_sim_g2"),
+    }
+    try:
+        easyocr_language, model_name = language_map[language]
+    except KeyError as exc:
+        raise ValueError(f"Unsupported EasyOCR source language: {source_lang!r}") from exc
     reader = get_easyocr_reader(easyocr_language, detector=True)
 
     def recognize(crop: Image.Image) -> OcrRecognition:
@@ -832,115 +837,8 @@ def _get_easyocr_recognizer(source_lang: str):
                 else None
             ),
             engine="easyocr",
-            model=f"{easyocr_language}_g2",
+            model=model_name,
             runtime="torch",
-        )
-
-    return recognize
-
-
-def _ocr_error_message(exc: BaseException) -> str:
-    detail = " ".join(str(exc).split())
-    if len(detail) > 240:
-        detail = f"{detail[:237]}..."
-    return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
-
-
-def _get_english_paddle_recognizer(settings: dict) -> object:
-    """Return Paddle English OCR with exception-only EasyOCR fallback."""
-
-    from pipeline.paddle_ocr import PaddleOcrError
-    from pipeline.state import get_paddle_ocr_runtime
-
-    detector_model = str(
-        settings.get("detector_model", "PP-OCRv5_mobile_det")
-    ).strip() or "PP-OCRv5_mobile_det"
-    model = str(
-        settings.get("recognizer_model", "en_PP-OCRv5_mobile_rec")
-    ).strip() or "en_PP-OCRv5_mobile_rec"
-    runtime_name = str(settings.get("runtime", "onnxruntime")).strip() or "onnxruntime"
-    device = str(settings.get("device", "cpu")).strip() or "cpu"
-    fallback_provider = str(settings.get("fallback_provider", "easyocr")).strip().lower()
-
-    try:
-        runtime = get_paddle_ocr_runtime(
-            detector_model_name=detector_model,
-            recognizer_model_name=model,
-            engine=runtime_name,
-            device=device,
-        )
-        initialization_error: str | None = None
-    except PaddleOcrError as exc:
-        runtime = None
-        initialization_error = _ocr_error_message(exc)
-        logger.exception("Could not initialize PaddleOCR English recognizer")
-
-    fallback = None
-    fallback_initialization_error: str | None = None
-
-    def get_fallback():
-        nonlocal fallback, fallback_initialization_error
-        if fallback_provider != "easyocr":
-            return None
-        if fallback is None and fallback_initialization_error is None:
-            try:
-                fallback = _get_easyocr_recognizer("en")
-            except Exception as exc:
-                fallback_initialization_error = _ocr_error_message(exc)
-                logger.exception("Could not initialize EasyOCR English fallback")
-        return fallback
-
-    def unavailable(reason: str) -> OcrRecognition:
-        fallback_error = fallback_initialization_error
-        if fallback_error:
-            reason = f"{reason}; EasyOCR fallback failed: {fallback_error}"
-        return OcrRecognition(
-            "",
-            None,
-            engine="unavailable",
-            model=model,
-            runtime=runtime_name,
-            fallback_reason=reason,
-        )
-
-    def run_fallback(crop: Image.Image, reason: str) -> OcrRecognition:
-        fallback_recognizer = get_fallback()
-        if fallback_recognizer is None:
-            return unavailable(reason)
-        try:
-            value = _normalise_recognition(fallback_recognizer(crop))
-        except Exception as exc:
-            fallback_error = _ocr_error_message(exc)
-            logger.exception("EasyOCR English fallback inference failed")
-            return unavailable(f"{reason}; EasyOCR fallback failed: {fallback_error}")
-        return replace(
-            value,
-            engine="easyocr",
-            model=value.model or "en_g2",
-            runtime=value.runtime or "torch",
-            fallback_reason=reason,
-        )
-
-    def recognize(crop: Image.Image) -> OcrRecognition:
-        if runtime is None:
-            return run_fallback(
-                crop,
-                f"PaddleOCR initialization failed: {initialization_error or 'unknown error'}",
-            )
-        try:
-            value = _normalise_recognition(runtime.recognize(crop))
-        except PaddleOcrError as exc:
-            reason = f"PaddleOCR inference failed: {_ocr_error_message(exc)}"
-            logger.exception("PaddleOCR English recognition failed; trying EasyOCR")
-            return run_fallback(crop, reason)
-        # An empty/low-confidence Paddle result is authoritative.  Falling
-        # back here would silently reintroduce the English omissions that this
-        # provider migration is intended to expose for review.
-        return replace(
-            value,
-            engine="paddleocr",
-            model=model,
-            runtime=runtime_name,
         )
 
     return recognize
@@ -950,14 +848,6 @@ def _get_recognizer(source_lang: str):
     language = source_lang.strip().lower()
     if language == "ja":
         return get_ocr_model()
-    if language in {"en", "eng", "english"}:
-        settings = load().get("ocr", {}).get("english", {})
-        provider = str(settings.get("provider", "paddleocr")).strip().lower()
-        if provider == "easyocr":
-            return _get_easyocr_recognizer("en")
-        if provider != "paddleocr":
-            raise ValueError(f"Unsupported English OCR provider: {provider!r}")
-        return _get_english_paddle_recognizer(settings)
     return _get_easyocr_recognizer(language)
 
 

@@ -62,27 +62,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "iopaint_port": 8081,
     "ocr": {
-        "english": {
-            # PP-OCRv5 runs through ONNX Runtime; PaddlePaddle is deliberately
-            # not part of the desktop runtime.  Tauri supplies the directory
-            # containing the bundled model folders through
-            # MANGA_TRANSLATOR_MODEL_DIR.
-            "provider": "paddleocr",
-            "runtime": "onnxruntime",
-            "detector_model": "PP-OCRv5_mobile_det",
-            "recognizer_model": "en_PP-OCRv5_mobile_rec",
+        "easyocr": {
             "device": "cpu",
-            "secondary_detection": True,
-            # EasyOCR is a startup/runtime-error rollback only.  Empty or
-            # low-confidence Paddle results must not silently switch engines.
-            "fallback_provider": "easyocr",
         },
     },
     "text_detection": {
         "engine": "comic_onnx",
-        # English recall improvements are additive and can be rolled back as a
-        # single profile switch without changing the legacy detector settings.
-        "english_profile": "quality",
         "model_path": "",
         # Candidate recall and automatic-processing confidence are separate.
         # Low-score candidates remain visible/OCR-able but review-only.
@@ -101,8 +86,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "tile_trigger_ratio": 1.0,
         # Total ONNX inference views, including the mandatory full-page view.
         "max_tile_views": 8,
-        "easyocr_secondary": True,
-        "easyocr_secondary_languages": ["en"],
         "easyocr_candidate_threshold": 0.35,
         "easyocr_undetailed_score": 0.55,
         "text_fusion_iou": 0.60,
@@ -151,6 +134,40 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return result
 
 
+def _normalize_ocr_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Return the canonical fixed EasyOCR configuration.
+
+    Older releases exposed an English OCR provider switch.  Keep unrelated
+    settings intact, but discard those retired provider details so values such
+    as ``paddleocr`` or ``mit48px`` cannot reactivate removed runtime paths.
+    """
+
+    result = copy.deepcopy(cfg)
+    raw_ocr = result.get("ocr")
+    ocr = dict(raw_ocr) if isinstance(raw_ocr, dict) else {}
+    ocr.pop("english", None)
+    easyocr = ocr.get("easyocr")
+    easyocr_settings = dict(easyocr) if isinstance(easyocr, dict) else {}
+    easyocr_settings["device"] = "cpu"
+    ocr["easyocr"] = easyocr_settings
+    result["ocr"] = ocr
+
+    raw_detection = result.get("text_detection")
+    if isinstance(raw_detection, dict):
+        detection = dict(raw_detection)
+        for retired_key in (
+            "english_profile",
+            "easyocr_secondary",
+            "easyocr_secondary_languages",
+            "paddleocr_candidate_threshold",
+        ):
+            detection.pop(retired_key, None)
+        if str(detection.get("engine", "")).strip().lower() == "paddleocr":
+            detection["engine"] = "comic_onnx"
+        result["text_detection"] = detection
+    return result
+
+
 def load() -> dict[str, Any]:
     """
     Load config.json, merging with DEFAULT_CONFIG so new keys always exist.
@@ -161,7 +178,9 @@ def load() -> dict[str, Any]:
         return copy.deepcopy(DEFAULT_CONFIG)
     try:
         raw = json.loads(config_path.read_text(encoding="utf-8"))
-        return _deep_merge(DEFAULT_CONFIG, raw)
+        return _normalize_ocr_config(
+            _deep_merge(DEFAULT_CONFIG, _normalize_ocr_config(raw))
+        )
     except Exception as exc:
         logger.warning("Could not read config.json (%s) — using defaults.", exc)
         return copy.deepcopy(DEFAULT_CONFIG)
@@ -172,7 +191,7 @@ def save(cfg: dict[str, Any]) -> None:
     config_path = get_config_path()
     try:
         config_path.write_text(
-            json.dumps(cfg, ensure_ascii=False, indent=2),
+            json.dumps(_normalize_ocr_config(cfg), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
         logger.info("Config saved to %s", config_path)

@@ -5,18 +5,12 @@ export type SourceLanguage = "ja" | "en" | "ko" | "zh";
 export type TargetLanguage = "vi" | "en" | "es" | "fr" | "de" | "pt" | "id" | "it";
 export type ReadingDirection = "rtl" | "ltr";
 
-export type EnglishOcrSettings = {
-  provider: "paddleocr" | "easyocr";
-  runtime: "onnxruntime";
-  detector_model: string;
-  recognizer_model: string;
+export type EasyOcrSettings = {
   device: "cpu";
-  secondary_detection: boolean;
-  fallback_provider: "easyocr";
 };
 
 export type OcrSettings = {
-  english: EnglishOcrSettings;
+  easyocr: EasyOcrSettings;
 };
 
 export type TargetLanguageOption = {
@@ -271,6 +265,16 @@ export type PageResult = {
 };
 
 export type Stage = "ocr" | "inpaint" | "translate" | "render" | "idle";
+export type JobKind = "ocr" | "translate";
+export type ChapterState = "none" | "running" | "partial" | "complete";
+
+export type PhaseAChapter = {
+  state: ChapterState;
+  pages: PageResult[];
+  input_total: number;
+  completed_inputs: number;
+  backup_path: string | null;
+};
 
 export type JobEvent = {
   type: string;
@@ -287,10 +291,24 @@ export type JobEvent = {
   error?: string | null;
   diagnostics?: PageDiagnostics | null;
   target_language?: TargetLanguage | string | null;
+  job_kind?: JobKind | null;
+  chapter_state?: ChapterState | null;
+  backup_path?: string | null;
 };
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const WS_BASE = API_BASE.replace(/^http/, "ws");
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly detail: unknown,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -303,7 +321,15 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`API error ${res.status}: ${text}`);
+    let detail: unknown = text;
+    try {
+      const parsed = JSON.parse(text) as { detail?: unknown };
+      detail = parsed.detail ?? parsed;
+    } catch {
+      // Preserve non-JSON server failures verbatim.
+    }
+    const description = typeof detail === "string" ? detail : JSON.stringify(detail);
+    throw new ApiError(`API error ${res.status}: ${description}`, res.status, detail);
   }
 
   return res.json() as Promise<T>;
@@ -433,6 +459,29 @@ export async function matchFont(input: {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export async function startOcrJob(input: {
+  folder_path: string;
+  source_lang: SourceLanguage;
+  reading_direction: ReadingDirection;
+  target_lang: TargetLanguage;
+  ignore_review_warnings?: boolean;
+  replace_existing?: boolean;
+}, signal?: AbortSignal): Promise<{ job_id: string }> {
+  return requestJson<{ job_id: string }>("/api/jobs/ocr", {
+    method: "POST",
+    body: JSON.stringify(input),
+    signal,
+  });
+}
+
+export async function getPhaseAChapter(input: {
+  folder_path: string;
+  target_lang: TargetLanguage;
+}): Promise<PhaseAChapter> {
+  const params = new URLSearchParams(input);
+  return requestJson<PhaseAChapter>(`/api/chapters/phase-a?${params.toString()}`);
 }
 
 export function fontPreviewUrl(fontId: string): string {

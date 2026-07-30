@@ -8,14 +8,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pipeline import config as pipeline_config
-from pipeline.paddle_ocr import PaddleOcrInferenceError
 from pipeline.text_detection import (
     ComicOnnxDetector,
     DetectionBox,
     DetectorUnavailableError,
     EasyOcrTextDetector,
     HybridComicDetector,
-    PaddleOcrTextDetector,
     PageDetections,
     class_aware_nms,
     create_text_detector,
@@ -286,7 +284,7 @@ def test_paddleocr_only_candidate_is_retained_for_review():
     assert dict(fused[0].evidence_scores) == {"paddleocr": 0.91}
 
 
-def test_non_english_factory_keeps_legacy_threshold_and_slicing(monkeypatch):
+def test_japanese_factory_keeps_existing_threshold_and_slicing(monkeypatch):
     captured = {}
 
     class FakeOnnx:
@@ -302,7 +300,6 @@ def test_non_english_factory_keeps_legacy_threshold_and_slicing(monkeypatch):
                 "confidence_threshold": 0.50,
                 "candidate_confidence_threshold": 0.30,
                 "tile_enabled": True,
-                "easyocr_secondary": True,
             }
         },
     )
@@ -315,26 +312,45 @@ def test_non_english_factory_keeps_legacy_threshold_and_slicing(monkeypatch):
     assert captured["fuse_cross_class"] is False
 
 
-def test_old_config_deep_merge_enables_default_english_quality_profile():
+def test_old_config_normalizes_retired_ocr_provider_settings():
     merged = pipeline_config._deep_merge(
         pipeline_config.DEFAULT_CONFIG,
-        {"text_detection": {"confidence_threshold": 0.51}},
+        {
+            "ocr": {"english": {"provider": "paddleocr", "device": "cuda"}},
+            "text_detection": {
+                "confidence_threshold": 0.51,
+                "english_profile": "legacy",
+            },
+        },
     )
+    normalized = pipeline_config._normalize_ocr_config(merged)
 
-    assert merged["text_detection"]["english_profile"] == "quality"
-    assert merged["text_detection"]["confidence_threshold"] == 0.51
+    assert normalized["ocr"]["easyocr"] == {"device": "cpu"}
+    assert "english" not in normalized["ocr"]
+    assert "english_profile" not in normalized["text_detection"]
+    assert normalized["text_detection"]["confidence_threshold"] == 0.51
 
 
-def test_old_english_config_without_profile_still_builds_quality_hybrid(monkeypatch):
+@pytest.mark.parametrize(
+    ("source_lang", "secondary_lang"),
+    [("en", "en"), ("ko", "ko"), ("zh", "zh")],
+)
+def test_non_japanese_factory_builds_quality_fusion(
+    monkeypatch,
+    source_lang,
+    secondary_lang,
+):
     captured = {}
+    captured_secondary = {}
 
     class FakeOnnx:
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
     class FakeEasyOcr:
-        def __init__(self, *_args, **_kwargs):
-            pass
+        def __init__(self, language, *_args, **kwargs):
+            captured_secondary["language"] = language
+            captured_secondary.update(kwargs)
 
     monkeypatch.setattr("pipeline.text_detection.ComicOnnxDetector", FakeOnnx)
     monkeypatch.setattr("pipeline.text_detection.EasyOcrTextDetector", FakeEasyOcr)
@@ -346,163 +362,19 @@ def test_old_english_config_without_profile_still_builds_quality_hybrid(monkeypa
                 "candidate_confidence_threshold": 0.30,
                 "confidence_threshold": 0.50,
                 "tile_enabled": True,
-                "easyocr_secondary": True,
-                "easyocr_secondary_languages": ["en"],
+                "easyocr_candidate_threshold": 0.35,
             }
         },
     )
 
-    result = create_text_detector("en")
+    result = create_text_detector(source_lang)
 
     assert isinstance(result, HybridComicDetector)
     assert captured["confidence_threshold"] == 0.30
     assert captured["tile_enabled"] is True
     assert captured["fuse_cross_class"] is True
-
-
-def test_english_language_alias_uses_canonical_easyocr_secondary(monkeypatch):
-    captured_secondary_languages = []
-
-    class FakeOnnx:
-        def __init__(self, **_kwargs):
-            pass
-
-    class FakeEasyOcr:
-        def __init__(self, source_lang, *_args, **_kwargs):
-            captured_secondary_languages.append(source_lang)
-
-    monkeypatch.setattr("pipeline.text_detection.ComicOnnxDetector", FakeOnnx)
-    monkeypatch.setattr("pipeline.text_detection.EasyOcrTextDetector", FakeEasyOcr)
-    monkeypatch.setattr(
-        "pipeline.text_detection.load",
-        lambda: {
-            "text_detection": {
-                "engine": "comic_onnx",
-                "english_profile": "quality",
-                "easyocr_secondary": True,
-                "easyocr_secondary_languages": ["en"],
-            }
-        },
-    )
-
-    result = create_text_detector("english")
-
-    assert isinstance(result, HybridComicDetector)
-    assert captured_secondary_languages == ["en"]
-
-
-def test_english_quality_factory_selects_paddleocr_secondary(monkeypatch):
-    captured = {}
-
-    class FakeOnnx:
-        def __init__(self, **_kwargs):
-            pass
-
-    class FakePaddle:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-            self.confidence_threshold = kwargs["confidence_threshold"]
-
-    monkeypatch.setattr("pipeline.text_detection.ComicOnnxDetector", FakeOnnx)
-    monkeypatch.setattr("pipeline.text_detection.PaddleOcrTextDetector", FakePaddle)
-    monkeypatch.setattr(
-        "pipeline.text_detection.load",
-        lambda: {
-            "text_detection": {
-                "engine": "comic_onnx",
-                "english_profile": "quality",
-                "paddleocr_candidate_threshold": 0.42,
-            },
-            "ocr": {
-                "english": {
-                    "provider": "paddleocr",
-                    "runtime": "onnxruntime",
-                    "secondary_detection": True,
-                    "fallback_provider": "easyocr",
-                }
-            },
-        },
-    )
-
-    result = create_text_detector("eng")
-
-    assert isinstance(result, HybridComicDetector)
-    assert isinstance(result.secondary, FakePaddle)
-    assert captured["confidence_threshold"] == pytest.approx(0.42)
-    assert captured["inference_engine"] == "onnxruntime"
-    assert isinstance(captured["fallback"], EasyOcrTextDetector)
-
-
-def test_english_quality_factory_keeps_easyocr_as_explicit_provider(monkeypatch):
-    class FakeOnnx:
-        def __init__(self, **_kwargs):
-            pass
-
-    class UnexpectedPaddle:
-        def __init__(self, **_kwargs):
-            raise AssertionError("EasyOCR rollback must not initialize PaddleOCR")
-
-    monkeypatch.setattr("pipeline.text_detection.ComicOnnxDetector", FakeOnnx)
-    monkeypatch.setattr(
-        "pipeline.text_detection.PaddleOcrTextDetector",
-        UnexpectedPaddle,
-    )
-    monkeypatch.setattr(
-        "pipeline.text_detection.load",
-        lambda: {
-            "text_detection": {
-                "engine": "comic_onnx",
-                "english_profile": "quality",
-            },
-            "ocr": {
-                "english": {
-                    "provider": "easyocr",
-                    "secondary_detection": True,
-                }
-            },
-        },
-    )
-
-    result = create_text_detector("en")
-
-    assert isinstance(result, HybridComicDetector)
-    assert isinstance(result.secondary, EasyOcrTextDetector)
-
-
-def test_explicit_english_legacy_profile_rolls_back_quality_features(monkeypatch):
-    captured = {}
-
-    class FakeOnnx:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-
-    class UnexpectedEasyOcr:
-        def __init__(self, *_args, **_kwargs):
-            raise AssertionError("legacy profile must not initialize EasyOCR secondary")
-
-    monkeypatch.setattr("pipeline.text_detection.ComicOnnxDetector", FakeOnnx)
-    monkeypatch.setattr("pipeline.text_detection.EasyOcrTextDetector", UnexpectedEasyOcr)
-    monkeypatch.setattr(
-        "pipeline.text_detection.load",
-        lambda: {
-            "text_detection": {
-                "engine": "comic_onnx",
-                "english_profile": "legacy",
-                "candidate_confidence_threshold": 0.30,
-                "confidence_threshold": 0.50,
-                "tile_enabled": True,
-                "easyocr_secondary": True,
-                "easyocr_secondary_languages": ["en"],
-            }
-        },
-    )
-
-    result = create_text_detector("en")
-
-    assert isinstance(result, FakeOnnx)
-    assert captured["confidence_threshold"] == 0.50
-    assert captured["tile_enabled"] is False
-    assert captured["fuse_cross_class"] is False
+    assert captured_secondary["language"] == secondary_lang
+    assert captured_secondary["confidence_threshold"] == pytest.approx(0.35)
 
 
 def test_easyocr_secondary_preserves_detailed_confidence():
@@ -531,141 +403,7 @@ def test_easyocr_secondary_preserves_detailed_confidence():
     assert result.text_free[0].evidence_scores == (("easyocr", 0.82),)
 
 
-def test_paddleocr_secondary_normalizes_clamps_and_preserves_bgr_lines():
-    class Runtime:
-        received = None
-
-        def detect_lines(self, image):
-            self.received = image
-            return [
-                {
-                    "bbox": (-3.2, 1.1, 8.8, 4.2),
-                    "text": "DON'T",
-                    "confidence": 0.81,
-                },
-                {
-                    "bbox": ((1, 5), (7, 5), (7, 8), (1, 8)),
-                    "text": "STOP!",
-                    "detection_confidence": 1.4,
-                },
-                {"bbox": (4, 4, 4, 8), "text": "INVALID", "confidence": 0.9},
-            ]
-
-    runtime = Runtime()
-    source = np.zeros((10, 12, 3), dtype=np.uint8)
-    source[1, 0] = (7, 8, 9)
-    non_contiguous_bgr = source[:, ::-1, :]
-    detector = PaddleOcrTextDetector(runtime=runtime, confidence_threshold=0.35)
-
-    result = detector.detect(non_contiguous_bgr, cluster_lines=False)
-
-    assert runtime.received.flags.c_contiguous
-    assert tuple(runtime.received[1, -1]) == (7, 8, 9)
-    assert [item.bbox for item in result.text_free] == [
-        (1, 5, 7, 8),
-        (0, 1, 9, 5),
-    ]
-    by_text = {item.text: item for item in result.text_free}
-    assert by_text["DON'T"].score == pytest.approx(0.81)
-    assert by_text["STOP!"].score == pytest.approx(1.0)
-    assert all(
-        item.evidence_scores == (("paddleocr", item.score),)
-        for item in result.text_free
-    )
-
-
-def test_paddleocr_empty_result_does_not_invoke_easyocr_fallback():
-    class Runtime:
-        def detect_lines(self, _image):
-            return []
-
-    class UnexpectedFallback:
-        def detect(self, *_args, **_kwargs):
-            raise AssertionError("empty Paddle output must not trigger fallback")
-
-    detector = PaddleOcrTextDetector(
-        runtime=Runtime(),
-        fallback=UnexpectedFallback(),
-    )
-
-    result = detector.detect(np.zeros((20, 20, 3), dtype=np.uint8))
-
-    assert result.text_free == ()
-
-
-def test_paddleocr_detector_lazily_requests_configured_shared_runtime(monkeypatch):
-    captured = {}
-
-    class Runtime:
-        def detect_lines(self, _image):
-            return []
-
-    def get_runtime(**kwargs):
-        captured.update(kwargs)
-        return Runtime()
-
-    monkeypatch.setattr("pipeline.state.get_paddle_ocr_runtime", get_runtime)
-    detector = PaddleOcrTextDetector(
-        inference_engine="onnxruntime",
-        device="cpu",
-        detector_model_name="custom-det",
-        recognizer_model_name="custom-rec",
-    )
-
-    detector.detect(np.zeros((20, 20, 3), dtype=np.uint8))
-
-    assert captured == {
-        "detector_model_name": "custom-det",
-        "recognizer_model_name": "custom-rec",
-        "engine": "onnxruntime",
-        "device": "cpu",
-    }
-
-
-def test_paddleocr_runtime_error_uses_explicit_easyocr_rollback():
-    class Runtime:
-        def detect_lines(self, _image):
-            raise PaddleOcrInferenceError("missing model")
-
-    class Reader:
-        def readtext(self, _image, detail=0, paragraph=True):
-            return [
-                ([(2, 3), (12, 3), (12, 8), (2, 8)], "ROLLBACK", 0.77),
-            ]
-
-    detector = PaddleOcrTextDetector(
-        runtime=Runtime(),
-        fallback=EasyOcrTextDetector("en", reader=Reader()),
-    )
-
-    result = detector.detect(
-        np.zeros((20, 20, 3), dtype=np.uint8),
-        cluster_lines=False,
-    )
-
-    assert result.text_free[0].text == "ROLLBACK"
-    assert result.text_free[0].evidence_scores == (("easyocr", 0.77),)
-
-
-def test_paddleocr_detector_does_not_fallback_for_non_paddle_errors():
-    class Runtime:
-        def detect_lines(self, _image):
-            raise RuntimeError("adapter contract bug")
-
-    class UnexpectedFallback:
-        def detect(self, *_args, **_kwargs):
-            raise AssertionError("non-Paddle errors must not invoke EasyOCR")
-
-    detector = PaddleOcrTextDetector(
-        runtime=Runtime(),
-        fallback=UnexpectedFallback(),
-    )
-
-    with pytest.raises(RuntimeError, match="adapter contract bug"):
-        detector.detect(np.zeros((20, 20, 3), dtype=np.uint8))
-
-
-@pytest.mark.parametrize("source_lang", ["ja", "ko", "zh"])
+@pytest.mark.parametrize("source_lang", ["ko", "zh"])
 def test_non_english_easyocr_detector_skips_page_wide_detailed_readtext(source_lang):
     class Reader:
         def __init__(self):
@@ -1228,7 +966,7 @@ def test_hybrid_corroboration_retains_separate_engine_scores():
     assert "fallback_detection" not in detection.review_reasons
 
 
-def test_hybrid_paddle_corroboration_uses_generic_child_geometry_and_provenance():
+def test_hybrid_easyocr_corroboration_uses_child_geometry_and_provenance():
     class Static:
         def __init__(self, result):
             self.result = result
@@ -1236,15 +974,11 @@ def test_hybrid_paddle_corroboration_uses_generic_child_geometry_and_provenance(
         def detect(self, _image):
             return self.result
 
-    class Runtime:
-        def detect_lines(self, _image):
+    class Reader:
+        def readtext(self, _image, detail=1, paragraph=False):
             return [
-                {"bbox": (22, 32, 98, 48), "text": "A", "confidence": 0.86},
-                {
-                    "bbox": (20, 50, 100, 70),
-                    "text": "GIVABLE!",
-                    "confidence": 0.90,
-                },
+                ([(22, 32), (98, 32), (98, 48), (22, 48)], "A", 0.86),
+                ([(20, 50), (100, 50), (100, 70), (20, 70)], "GIVABLE!", 0.90),
             ]
 
     primary = Static(
@@ -1262,7 +996,7 @@ def test_hybrid_paddle_corroboration_uses_generic_child_geometry_and_provenance(
     )
     detector = HybridComicDetector(
         primary,
-        PaddleOcrTextDetector(runtime=Runtime(), confidence_threshold=0.35),
+        EasyOcrTextDetector("en", reader=Reader(), confidence_threshold=0.35),
     )
 
     result = detector.detect(np.zeros((100, 120, 3), dtype=np.uint8))
@@ -1272,5 +1006,5 @@ def test_hybrid_paddle_corroboration_uses_generic_child_geometry_and_provenance(
     assert detection.bbox == (18, 28, 104, 74)
     assert detection.text_boxes == ((22, 32, 98, 48), (20, 50, 100, 70))
     assert detection.text == "A GIVABLE!"
-    assert "paddleocr_secondary:onnxruntime" in detection.provenance
-    assert dict(detection.evidence_scores)["paddleocr"] == pytest.approx(0.90)
+    assert "easyocr_secondary:easyocr" in detection.provenance
+    assert dict(detection.evidence_scores)["easyocr"] == pytest.approx(0.90)

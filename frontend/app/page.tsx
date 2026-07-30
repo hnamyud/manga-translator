@@ -51,8 +51,11 @@ type WorkspaceViewProps = {
   selectedPageIndex: ReturnType<typeof useTranslationJob>["selectedPageIndex"];
   onSelectPage: ReturnType<typeof useTranslationJob>["selectPage"];
   running: ReturnType<typeof useTranslationJob>["running"];
+  chapterState: ReturnType<typeof useTranslationJob>["chapterState"];
+  backupPath: ReturnType<typeof useTranslationJob>["backupPath"];
   error: ReturnType<typeof useTranslationJob>["error"];
   onStart: (ignoreReviewWarnings: boolean) => Promise<boolean>;
+  onStartOcr: (replaceExisting: boolean, ignoreReviewWarnings: boolean) => Promise<boolean>;
   onCancel: ReturnType<typeof useTranslationJob>["cancel"];
   selectedPage: ReturnType<typeof useTranslationJob>["pages"][number] | null;
   stage: ReturnType<typeof useTranslationJob>["stage"];
@@ -84,12 +87,24 @@ function renderView(
     return (
       <OcrWorkbench
         folderPath={workspaceProps.folderPath}
+        onFolderPathChange={workspaceProps.onFolderPathChange}
         selectedPage={workspaceProps.selectedPage}
+        pages={workspaceProps.pages}
+        selectedPageIndex={workspaceProps.selectedPageIndex}
+        onSelectPage={workspaceProps.onSelectPage}
         sourceLanguage={workspaceProps.sourceLanguage}
+        onSourceLanguageChange={workspaceProps.onSourceLanguageChange}
         targetLanguage={workspaceProps.targetLanguage}
+        targetLanguageOptions={workspaceProps.targetLanguageOptions}
+        onTargetLanguageChange={workspaceProps.onTargetLanguageChange}
         readingDirection={workspaceProps.readingDirection}
-        provider={workspaceProps.provider}
-        style={workspaceProps.style}
+        onReadingDirectionChange={workspaceProps.onReadingDirectionChange}
+        running={workspaceProps.running}
+        chapterState={workspaceProps.chapterState}
+        backupPath={workspaceProps.backupPath}
+        error={workspaceProps.error}
+        onStartOcr={workspaceProps.onStartOcr}
+        onCancel={workspaceProps.onCancel}
         onPageBubblesChange={workspaceProps.onPageBubblesChange}
       />
     );
@@ -106,6 +121,7 @@ function renderView(
         style={workspaceProps.style}
         sourceLanguage={workspaceProps.sourceLanguage}
         targetLanguage={workspaceProps.targetLanguage}
+        running={workspaceProps.running}
         onPageBubblesChange={workspaceProps.onPageBubblesChange}
       />
     );
@@ -239,6 +255,7 @@ function WorkspaceView({
 
 export default function Home() {
   const job = useTranslationJob();
+  const hydratePhaseA = job.hydratePhaseA;
   const [folderPath, setFolderPath] = useState("");
   const [provider, setProvider] = useState<Provider>("anthropic");
   const [style, setStyle] = useState<Style>("scanlation");
@@ -253,9 +270,9 @@ export default function Home() {
   const [targetPreferenceSaving, setTargetPreferenceSaving] = useState(false);
 
   function handleSourceLanguageChange(language: SourceLanguage) {
+    if (job.running || language === sourceLanguage) return;
     setSourceLanguage(language);
     setReadingDirection(language === "ja" ? "rtl" : "ltr");
-    job.resetResultsForTarget(targetLanguage);
   }
 
   function handleTargetLanguageChange(language: TargetLanguage) {
@@ -334,6 +351,14 @@ export default function Home() {
     };
   }, []);
 
+  useEffect(() => {
+    // Hydrate only when no job is attached to this UI session. OCR jobs
+    // reconcile explicitly in the shared hook; a completed A+B job must keep
+    // its Phase B page projection instead of being replaced by Phase A data.
+    if (!folderPath.trim() || job.running || job.jobId !== null) return;
+    void hydratePhaseA(folderPath, targetLanguage).catch(() => undefined);
+  }, [folderPath, targetLanguage, job.running, job.jobId, hydratePhaseA]);
+
   const selectedPage = useMemo(() => {
     if (job.selectedPageIndex == null) return null;
     return job.pages[job.selectedPageIndex] ?? null;
@@ -364,6 +389,8 @@ export default function Home() {
     selectedPageIndex: job.selectedPageIndex,
     onSelectPage: job.selectPage,
     running: job.running,
+    chapterState: job.chapterState,
+    backupPath: job.backupPath,
     error: job.error,
     onStart: async (ignoreReviewWarnings) => {
       if (!initializationSettled || targetPreferenceSaving) {
@@ -378,6 +405,17 @@ export default function Home() {
         toast.error("Font hiện tại chưa hỗ trợ ngôn ngữ đích này.");
         return false;
       }
+      try {
+        const chapter = await job.hydratePhaseA(folderPath.trim(), targetLanguage);
+        if (chapter && chapter.state !== "none" && !window.confirm(
+          "Chapter đã có Phase A. Chạy A+B sẽ sao lưu metadata/bản dịch tay và output cũ trước khi thay thế. Tiếp tục?",
+        )) {
+          return false;
+        }
+      } catch {
+        toast.error("Không thể kiểm tra trạng thái Phase A hiện tại.");
+        return false;
+      }
       return job.start({
         folder_path: folderPath.trim(),
         provider,
@@ -386,6 +424,35 @@ export default function Home() {
         target_lang: targetLanguage,
         reading_direction: readingDirection,
         ignore_review_warnings: ignoreReviewWarnings,
+      });
+    },
+    onStartOcr: async (replaceExisting, ignoreReviewWarnings) => {
+      if (!folderPath.trim()) {
+        toast.error("Chọn thư mục trước khi chạy OCR.");
+        return false;
+      }
+      let shouldReplace = replaceExisting;
+      if (!shouldReplace) {
+        try {
+          const chapter = await job.hydratePhaseA(folderPath.trim(), targetLanguage);
+          if (chapter && chapter.state !== "none") {
+            shouldReplace = window.confirm(
+              "Phase A hiện có sẽ được sao lưu; metadata mới sẽ bắt đầu với ô dịch tay trống. Tiếp tục chạy lại?",
+            );
+            if (!shouldReplace) return false;
+          }
+        } catch {
+          toast.error("Không thể kiểm tra trạng thái Phase A hiện tại.");
+          return false;
+        }
+      }
+      return job.startOcr({
+        folder_path: folderPath.trim(),
+        source_lang: sourceLanguage,
+        target_lang: targetLanguage,
+        reading_direction: readingDirection,
+        ignore_review_warnings: ignoreReviewWarnings,
+        replace_existing: shouldReplace,
       });
     },
     onCancel: job.cancel,

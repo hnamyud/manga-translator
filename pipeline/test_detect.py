@@ -600,46 +600,6 @@ def test_non_english_free_text_outside_a_bubble_stays_its_own_region(tmp_path):
     assert {region.type for region in regions} == {"ambient", "dialogue"}
 
 
-def test_english_legacy_profile_resolves_cross_class_duplicate_without_fusion(
-    tmp_path,
-    monkeypatch,
-):
-    """The legacy profile still skips fusion, so the bubble keeps the text.
-
-    Under the quality profile fusion collapses the pair at detection level and
-    the surviving candidate is the ``text_free`` one, producing an ambient
-    ``p001_t001``.  With fusion off the bubble owns its ``text_bubble`` and the
-    duplicate is dropped later, producing a dialogue ``p001_b001`` instead.
-    Either way one physical text box may only become one Region.
-    """
-    import cv2
-
-    image_path = tmp_path / "cross-class-en-legacy.png"
-    image = np.full((200, 220, 3), 255, dtype=np.uint8)
-    cv2.imwrite(str(image_path), image)
-    bbox = (80, 50, 180, 90)
-    detector = JointDetector(
-        PageDetections(
-            bubbles=(DetectionBox("bubble", (70, 40, 190, 100), 0.59),),
-            text_bubbles=(DetectionBox("text_bubble", bbox, 0.58),),
-            text_free=(DetectionBox("text_free", bbox, 0.72),),
-        )
-    )
-    monkeypatch.setattr(
-        "pipeline.detect.load",
-        lambda: {"text_detection": {"english_profile": "legacy"}},
-    )
-
-    regions = detect.detect_regions(
-        image_path, "001", detector=detector, source_lang="en"
-    )
-
-    assert len(regions) == 1
-    assert regions[0].id == "p001_b001"
-    assert regions[0].type == "dialogue"
-    assert regions[0].bubble_bbox == (70, 40, 190, 100)
-
-
 def test_english_owned_dense_text_defers_sfx_decision_until_ocr(tmp_path):
     import cv2
 

@@ -1,5 +1,4 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -8,9 +7,16 @@ import pytest
 
 from pipeline.mask_codec import encode_mask
 from pipeline.models import Region, TextSpan
+from pipeline import ocr as ocr_pipeline
 from pipeline.ocr import classify_recognized_regions, recognize_regions
-from pipeline.paddle_ocr import PaddleOcrInferenceError, PaddleOcrUnavailableError
 from pipeline.text_normalization import canonicalize_decorative_symbols
+
+
+def test_japanese_recognizer_keeps_mangaocr(monkeypatch):
+    mangaocr = object()
+    monkeypatch.setattr(ocr_pipeline, "get_ocr_model", lambda: mangaocr)
+
+    assert ocr_pipeline._get_recognizer("ja") is mangaocr
 
 
 def test_recognize_regions_crops_text_box_and_sets_source_text(tmp_path: Path):
@@ -208,10 +214,6 @@ def test_recognize_regions_uses_non_ja_recognizer_and_strips_joined_output(monke
         return FakeReader()
 
     monkeypatch.setattr("pipeline.state.get_easyocr_reader", fake_reader)
-    monkeypatch.setattr(
-        "pipeline.ocr.load",
-        lambda: {"ocr": {"english": {"provider": "easyocr"}}},
-    )
 
     recognized = recognize_regions(image_path, [region], source_lang="en")
 
@@ -235,190 +237,53 @@ def _english_test_region() -> Region:
     )
 
 
-def test_english_default_uses_paddle_and_records_runtime_metadata(monkeypatch, tmp_path: Path):
-    image_path = tmp_path / "paddle.png"
-    Image.new("RGB", (100, 100), "white").save(image_path)
-
-    class FakeRuntime:
-        def recognize(self, crop):
-            assert crop.size == (70, 50)
-            return SimpleNamespace(text="Don't stop!", confidence=0.91)
-
-    monkeypatch.setattr(
-        "pipeline.ocr.load",
-        lambda: {
-            "ocr": {
-                "english": {
-                    "provider": "paddleocr",
-                    "runtime": "onnxruntime",
-                    "recognizer_model": "en_PP-OCRv5_mobile_rec",
-                    "fallback_provider": "easyocr",
-                }
-            }
-        },
-    )
-    runtime_options = {}
-
-    def get_runtime(**kwargs):
-        runtime_options.update(kwargs)
-        return FakeRuntime()
-
-    monkeypatch.setattr("pipeline.state.get_paddle_ocr_runtime", get_runtime)
-
-    result = recognize_regions(image_path, [_english_test_region()], source_lang="en")[0]
-
-    assert result.source_text == "Don't stop!"
-    assert result.spans[0].ocr_confidence == 0.91
-    assert result.processing_state == "ready"
-    assert result.render["ocr"] == {
-        "engine": "paddleocr",
-        "model": "en_PP-OCRv5_mobile_rec",
-        "runtime": "onnxruntime",
-        "language": "en",
-    }
-    assert runtime_options == {
-        "detector_model_name": "PP-OCRv5_mobile_det",
-        "recognizer_model_name": "en_PP-OCRv5_mobile_rec",
-        "engine": "onnxruntime",
-        "device": "cpu",
-    }
-
-
-def test_empty_paddle_result_does_not_fallback_to_easyocr(monkeypatch, tmp_path: Path):
-    image_path = tmp_path / "empty-paddle.png"
-    Image.new("RGB", (100, 100), "white").save(image_path)
-
-    class FakeRuntime:
-        def recognize(self, crop):
-            return SimpleNamespace(text="", confidence=0.12)
-
-    monkeypatch.setattr(
-        "pipeline.ocr.load",
-        lambda: {"ocr": {"english": {"provider": "paddleocr"}}},
-    )
-    monkeypatch.setattr(
-        "pipeline.state.get_paddle_ocr_runtime", lambda **_kwargs: FakeRuntime()
-    )
-    monkeypatch.setattr(
-        "pipeline.state.get_easyocr_reader",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            AssertionError("empty Paddle output must not invoke EasyOCR")
-        ),
-    )
-
-    result = recognize_regions(image_path, [_english_test_region()], source_lang="en")[0]
-
-    assert result.source_text == ""
-    assert result.review_reasons == ["ocr_empty"]
-    assert result.render["ocr"]["engine"] == "paddleocr"
-    assert "fallback_reason" not in result.render["ocr"]
-
-
-def test_paddle_runtime_error_uses_explicit_easyocr_fallback_and_marks_review(
-    monkeypatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("source_lang", "reader_lang", "model_name", "text"),
+    [
+        ("en", "en", "english_g2", "Don't stop!"),
+        ("ko", "ko", "korean_g2", "멈추지 마"),
+        ("zh", "zh", "zh_sim_g2", "不要停"),
+    ],
+)
+def test_non_japanese_languages_use_easyocr_and_record_model_metadata(
+    monkeypatch,
+    tmp_path: Path,
+    source_lang,
+    reader_lang,
+    model_name,
+    text,
 ):
-    image_path = tmp_path / "fallback.png"
+    image_path = tmp_path / f"{source_lang}.png"
     Image.new("RGB", (100, 100), "white").save(image_path)
-
-    class BrokenRuntime:
-        def recognize(self, crop):
-            raise PaddleOcrInferenceError("ORT session failed")
+    requested = []
 
     class FakeReader:
         def readtext(self, image, detail=1, paragraph=False):
-            return [([(0, 0), (60, 0), (60, 20), (0, 20)], "fallback", 0.81)]
+            assert image.shape[:2] == (50, 70)
+            assert (detail, paragraph) == (1, False)
+            return [([(0, 0), (60, 0), (60, 20), (0, 20)], text, 0.91)]
 
-    monkeypatch.setattr(
-        "pipeline.ocr.load",
-        lambda: {
-            "ocr": {
-                "english": {
-                    "provider": "paddleocr",
-                    "fallback_provider": "easyocr",
-                }
-            }
-        },
-    )
-    monkeypatch.setattr(
-        "pipeline.state.get_paddle_ocr_runtime", lambda **_kwargs: BrokenRuntime()
-    )
-    monkeypatch.setattr(
-        "pipeline.state.get_easyocr_reader", lambda lang, detector=True: FakeReader()
-    )
+    def get_reader(lang, detector=True):
+        requested.append((lang, detector))
+        return FakeReader()
 
-    result = recognize_regions(image_path, [_english_test_region()], source_lang="en")[0]
-
-    assert result.source_text == "fallback"
-    assert result.processing_state == "review"
-    assert result.review_reasons == ["ocr_fallback"]
-    assert result.render["ocr"]["engine"] == "easyocr"
-    assert "ORT session failed" in result.render["ocr"]["fallback_reason"]
-
-
-def test_paddle_initialization_error_falls_back_and_preserves_reason(
-    monkeypatch, tmp_path: Path
-):
-    image_path = tmp_path / "initialization-fallback.png"
-    Image.new("RGB", (100, 100), "white").save(image_path)
-
-    class FakeReader:
-        def readtext(self, _image, detail=1, paragraph=False):
-            return [([(0, 0), (60, 0), (60, 20), (0, 20)], "fallback", 0.81)]
-
-    monkeypatch.setattr(
-        "pipeline.ocr.load",
-        lambda: {"ocr": {"english": {"provider": "paddleocr"}}},
-    )
-    monkeypatch.setattr(
-        "pipeline.state.get_paddle_ocr_runtime",
-        lambda **_kwargs: (_ for _ in ()).throw(
-            PaddleOcrUnavailableError("bundled model missing")
-        ),
-    )
-    monkeypatch.setattr(
-        "pipeline.state.get_easyocr_reader",
-        lambda _lang, detector=True: FakeReader(),
-    )
+    monkeypatch.setattr("pipeline.state.get_easyocr_reader", get_reader)
 
     result = recognize_regions(
         image_path,
         [_english_test_region()],
-        source_lang="en",
+        source_lang=source_lang,
     )[0]
 
-    assert result.source_text == "fallback"
-    assert result.review_reasons == ["ocr_fallback"]
-    assert "PaddleOCR initialization failed" in result.render["ocr"]["fallback_reason"]
-    assert "bundled model missing" in result.render["ocr"]["fallback_reason"]
-
-
-def test_non_paddle_recognition_error_is_not_hidden_by_easyocr_fallback(
-    monkeypatch, tmp_path: Path
-):
-    image_path = tmp_path / "programming-error.png"
-    Image.new("RGB", (100, 100), "white").save(image_path)
-
-    class BrokenRuntime:
-        def recognize(self, _crop):
-            raise RuntimeError("adapter contract bug")
-
-    monkeypatch.setattr(
-        "pipeline.ocr.load",
-        lambda: {"ocr": {"english": {"provider": "paddleocr"}}},
-    )
-    monkeypatch.setattr(
-        "pipeline.state.get_paddle_ocr_runtime",
-        lambda **_kwargs: BrokenRuntime(),
-    )
-    monkeypatch.setattr(
-        "pipeline.state.get_easyocr_reader",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("non-Paddle errors must not invoke EasyOCR")
-        ),
-    )
-
-    with pytest.raises(RuntimeError, match="adapter contract bug"):
-        recognize_regions(image_path, [_english_test_region()], source_lang="en")
+    assert requested == [(reader_lang, True)]
+    assert result.source_text == text
+    assert result.spans[0].ocr_confidence == pytest.approx(0.91)
+    assert result.render["ocr"] == {
+        "engine": "easyocr",
+        "model": model_name,
+        "runtime": "torch",
+        "language": source_lang,
+    }
 
 
 def test_recognize_regions_runs_ocr_for_review_region(tmp_path: Path):
@@ -861,22 +726,3 @@ def test_post_ocr_owned_elongated_utterance_remains_dialogue():
         assert "class_conflict" not in result.review_reasons
         assert result.bubble_bbox == (10, 10, 130, 110)
         assert result.render_polygon == region.render_polygon
-
-
-def test_post_ocr_english_legacy_profile_skips_quality_reclassification(monkeypatch):
-    image = np.full((100, 120, 3), 255, dtype=np.uint8)
-    region = _recognized_english_region(
-        text="THERE IS NOTHING",
-        region_type="sfx",
-        bbox=(5, 5, 115, 90),
-    )
-    monkeypatch.setattr(
-        "pipeline.ocr.load",
-        lambda: {"text_detection": {"english_profile": "legacy"}},
-    )
-
-    result = classify_recognized_regions(image, [region], "en")[0]
-
-    assert result is region
-    assert result.type == "sfx"
-    assert "post_ocr_role_scores" not in result.render

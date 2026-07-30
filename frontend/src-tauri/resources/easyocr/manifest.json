@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "runtime": {
+    "easyocr": "1.7.2",
+    "device": "cpu",
+    "download_enabled": false
+  },
+  "license": {
+    "id": "Apache-2.0",
+    "file": "LICENSE-EasyOCR.txt",
+    "source": "https://github.com/JaidedAI/EasyOCR/blob/master/LICENSE"
+  },
+  "total_model_bytes": 136329281,
+  "models": [
+    {
+      "name": "craft",
+      "language": "multilingual",
+      "source": {
+        "url": "https://github.com/JaidedAI/EasyOCR/releases/download/pre-v1.1.6/craft_mlt_25k.zip",
+        "archive_size_bytes": 77251756,
+        "archive_sha256": "8dc6a1c703a89ed56308ef742d26ebd45c656248cbbbda6e7fe60e569f873e65"
+      },
+      "file": {
+        "path": "craft_mlt_25k.pth",
+        "size_bytes": 83152330,
+        "md5": "2f8227d2def4037cdb3b34389dcf9ec1",
+        "sha256": "4a5efbfb48b4081100544e75e1e2b57f8de3d84f213004b14b85fd4b3748db17"
+      }
+    },
+    {
+      "name": "english_g2",
+      "language": "en",
+      "source": {
+        "url": "https://github.com/JaidedAI/EasyOCR/releases/download/v1.3/english_g2.zip",
+        "archive_size_bytes": 14040947,
+        "archive_sha256": "1b5eaebf1c062de6205560c97ffcfa8dc0e6f413c340e8adc5cfc57e159f61ff"
+      },
+      "file": {
+        "path": "english_g2.pth",
+        "size_bytes": 15143997,
+        "md5": "5864788e1821be9e454ec108d61b887d",
+        "sha256": "e2272681d9d67a04e2dff396b6e95077bc19001f8f6d3593c307b9852e1c29e8"
+      }
+    },
+    {
+      "name": "korean_g2",
+      "language": "ko",
+      "source": {
+        "url": "https://github.com/JaidedAI/EasyOCR/releases/download/v1.3/korean_g2.zip",
+        "archive_size_bytes": 14910151,
+        "archive_sha256": "3cdaad22676723040ceb5c6fe72089d656b3bc1f630889c373ade86f3ab38c2e"
+      },
+      "file": {
+        "path": "korean_g2.pth",
+        "size_bytes": 16081533,
+        "md5": "befecf7b1ca2fffb5af814a51443682d",
+        "sha256": "ecdead53c909748aad74bc2f2beeab3e3ad751134db6335e97ea19f879ca407e"
+      }
+    },
+    {
+      "name": "zh_sim_g2",
+      "language": "zh",
+      "source": {
+        "url": "https://github.com/JaidedAI/EasyOCR/releases/download/v1.3/zh_sim_g2.zip",
+        "archive_size_bytes": 20288076,
+        "archive_sha256": "eed38bdd9e612bd150f13d2f70fd8e5b24c79c2e2fe621a02603b38d385503e9"
+      },
+      "file": {
+        "path": "zh_sim_g2.pth",
+        "size_bytes": 21951421,
+        "md5": "b601ce7143293387d3ec4f41a66edc07",
+        "sha256": "cb678fdef09d651e7763ca551ad790dc89f0b2e3d2a640484330e338fb574c7a"
+      }
+    }
+  ]
+}

@@ -71,6 +71,24 @@ class TranslateJobRequest(BaseModel):
         return self
 
 
+class OcrJobRequest(BaseModel):
+    """Run the reusable, source-language Phase A without Phase B."""
+
+    folder_path: str
+    source_lang: Literal["ja", "en", "ko", "zh"] = "ja"
+    reading_direction: Literal["rtl", "ltr"] = "rtl"
+    # This only determines which translation map the client projects after
+    # OCR.  It must not impose Phase B font/provider/language-pair rules.
+    target_lang: str = "vi"
+    ignore_review_warnings: StrictBool = False
+    replace_existing: StrictBool = False
+
+    @field_validator("target_lang")
+    @classmethod
+    def validate_target_lang(cls, value: str) -> str:
+        return canonical_target_language(value)
+
+
 class TranslateJobResponse(BaseModel):
     job_id: str
 
@@ -180,6 +198,9 @@ class JobEvent(BaseModel):
     page_id: str | None = None
     diagnostics: PageDiagnostics | None = None
     target_language: str | None = None
+    job_kind: Literal["ocr", "translate"] | None = None
+    chapter_state: Literal["none", "running", "partial", "complete"] | None = None
+    backup_path: str | None = None
 
     @field_validator("target_language")
     @classmethod

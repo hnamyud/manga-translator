@@ -13,7 +13,6 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
 from pathlib import Path
 
 import requests
@@ -24,9 +23,7 @@ logger = logging.getLogger(__name__)
 # Singleton instances
 # ──────────────────────────────────────────────
 _manga_ocr_model = None
-_easyocr_readers: dict[tuple[str, bool], object] = {}
-_paddle_ocr_runtimes: dict[tuple[object, ...], object] = {}
-_paddle_ocr_load_lock = threading.Lock()
+_easyocr_readers: dict[tuple[str, bool, str], object] = {}
 _iopaint_process: subprocess.Popen | None = None
 _iopaint_port: int | None = None
 
@@ -69,106 +66,35 @@ def get_easyocr_reader(lang: str = "ja", detector: bool = True):
         "en": "en",
     }
     mapped_lang = lang_map.get(lang, lang)
-    key = (mapped_lang, detector)
+    model_dir_value = os.getenv("MANGA_TRANSLATOR_EASYOCR_MODEL_DIR", "").strip()
+    model_dir = (
+        Path(model_dir_value).expanduser().resolve()
+        if model_dir_value
+        else None
+    )
+    key = (mapped_lang, detector, os.path.normcase(str(model_dir or "")))
 
     if key not in _easyocr_readers:
         import easyocr
 
+        reader_options: dict[str, object] = {}
+        if model_dir is not None:
+            if not model_dir.is_dir():
+                raise FileNotFoundError(
+                    f"Bundled EasyOCR model directory does not exist: {model_dir}"
+                )
+            reader_options.update(
+                model_storage_directory=str(model_dir),
+                download_enabled=False,
+            )
         _easyocr_readers[key] = easyocr.Reader(
             [mapped_lang],
             gpu=False,
             detector=detector,
             recognizer=True,
+            **reader_options,
         )
     return _easyocr_readers[key]
-
-
-def get_paddle_ocr_runtime(
-    detector_model_dir: str | Path | None = None,
-    recognizer_model_dir: str | Path | None = None,
-    *,
-    detector_model_name: str = "PP-OCRv5_mobile_det",
-    recognizer_model_name: str = "en_PP-OCRv5_mobile_rec",
-    engine: str = "onnxruntime",
-    device: str = "cpu",
-    detector_options: Mapping[str, object] | None = None,
-    recognizer_options: Mapping[str, object] | None = None,
-):
-    """Return one cached local PaddleOCR detector/recognizer pair.
-
-    Frozen desktop builds provide ``MANGA_TRANSLATOR_MODEL_DIR`` as the root
-    containing one subdirectory per bundled model.  Explicit paths take
-    precedence, which keeps tests and non-Tauri hosts deterministic.
-    """
-
-    from pipeline.paddle_ocr import (
-        PaddleOcrRuntime,
-        PaddleOcrUnavailableError,
-    )
-
-    model_root = os.getenv("MANGA_TRANSLATOR_MODEL_DIR")
-
-    def resolve_model_dir(
-        explicit: str | Path | None,
-        model_name: str,
-    ) -> Path:
-        if explicit is not None:
-            return Path(explicit).expanduser().resolve()
-        if model_root:
-            return (Path(model_root) / model_name).expanduser().resolve()
-        raise PaddleOcrUnavailableError(
-            "PaddleOCR model directories were not supplied and "
-            "MANGA_TRANSLATOR_MODEL_DIR is not configured"
-        )
-
-    detector_path = resolve_model_dir(detector_model_dir, detector_model_name)
-    recognizer_path = resolve_model_dir(
-        recognizer_model_dir, recognizer_model_name
-    )
-    detector_settings = dict(detector_options or {})
-    recognizer_settings = dict(recognizer_options or {})
-    key = (
-        os.path.normcase(str(detector_path)),
-        os.path.normcase(str(recognizer_path)),
-        detector_model_name,
-        recognizer_model_name,
-        engine,
-        device,
-        _freeze_cache_value(detector_settings),
-        _freeze_cache_value(recognizer_settings),
-    )
-
-    with _paddle_ocr_load_lock:
-        runtime = _paddle_ocr_runtimes.get(key)
-        if runtime is None:
-            runtime = PaddleOcrRuntime(
-                detector_path,
-                recognizer_path,
-                detector_model_name=detector_model_name,
-                recognizer_model_name=recognizer_model_name,
-                engine=engine,
-                device=device,
-                detector_options=detector_settings,
-                recognizer_options=recognizer_settings,
-            )
-            _paddle_ocr_runtimes[key] = runtime
-        return runtime
-
-
-def _freeze_cache_value(value: object) -> object:
-    if isinstance(value, Mapping):
-        return tuple(
-            sorted((str(key), _freeze_cache_value(item)) for key, item in value.items())
-        )
-    if isinstance(value, (list, tuple)):
-        return tuple(_freeze_cache_value(item) for item in value)
-    if isinstance(value, set):
-        return tuple(sorted(_freeze_cache_value(item) for item in value))
-    try:
-        hash(value)
-    except TypeError:
-        return repr(value)
-    return value
 
 
 # ──────────────────────────────────────────────

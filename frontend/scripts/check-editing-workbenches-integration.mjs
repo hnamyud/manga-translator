@@ -38,6 +38,14 @@ if (!page.includes("onPageBubblesChange: job.updatePageBubbles")) {
   throw new Error("App page must wire bubble update callback.");
 }
 
+if (!page.includes("job.jobId !== null")) {
+  throw new Error("Automatic Phase A hydration must not overwrite a completed A+B job projection.");
+}
+
+if (!jobHook.includes('(event.job_kind ?? jobKind) === "ocr"')) {
+  throw new Error("Terminal Phase A hydration must be restricted to OCR jobs.");
+}
+
 if (!/<OcrWorkbench[\s\S]*?onPageBubblesChange=\{workspaceProps\.onPageBubblesChange\}[\s\S]*?\/>/.test(page)) {
   throw new Error("App page must wire OCR re-detect results into shared page state.");
 }

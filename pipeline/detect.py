@@ -1068,11 +1068,11 @@ def _joint_regions(
     )
     ready_threshold = float(settings.get("ready_confidence_threshold", 0.65))
     free_ready_threshold = float(settings.get("text_free_ready_threshold", 0.65))
-    english_quality_profile = (
-        source_lang.strip().lower() in {"en", "eng", "english"}
-        and str(settings.get("english_profile", "quality")).strip().lower()
-        == "quality"
-    )
+    english_quality_profile = source_lang.strip().lower() in {
+        "en",
+        "eng",
+        "english",
+    }
 
     raw_bubbles = detections.bubbles
     assigned, ambiguous_owners, unmatched = _assign_text_to_raw_bubbles(
@@ -1289,12 +1289,18 @@ def detect_regions(
     detector_output = active_detector.detect(image)
     if isinstance(detector_output, PageDetections) and detector_output.joint:
         settings = load().get("text_detection", {})
-        english_quality_profile = (
-            source_lang.strip().lower() in {"en", "eng", "english"}
-            and str(settings.get("english_profile", "quality")).strip().lower()
-            == "quality"
-        )
-        if english_quality_profile:
+        fusion_profile = source_lang.strip().lower() in {
+            "en",
+            "eng",
+            "english",
+            "ko",
+            "kor",
+            "korean",
+            "zh",
+            "ch_sim",
+            "chinese",
+        }
+        if fusion_profile:
             detector_output = fuse_page_detections(
                 detector_output,
                 iou_threshold=float(settings.get("text_fusion_iou", 0.60)),

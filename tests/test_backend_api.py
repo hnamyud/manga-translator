@@ -2,7 +2,7 @@ from fastapi.testclient import TestClient
 import pytest
 from types import SimpleNamespace
 
-from backend.main import app
+from backend.main import app, job_manager
 from backend.schemas import BubbleTranslation
 
 
@@ -202,9 +202,11 @@ def test_translate_job_passes_validated_source_options_to_worker(monkeypatch):
             captured["target"] = target
             captured["args"] = args
             captured["daemon"] = daemon
+            self.args = args
 
         def start(self):
             captured["started"] = True
+            job_manager.release_chapter(self.args[0])
 
     monkeypatch.setattr("backend.main.Thread", FakeThread)
     client = TestClient(app)
@@ -220,7 +222,7 @@ def test_translate_job_passes_validated_source_options_to_worker(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert captured["args"][4:] == ("en", "ltr", "fr", False)
+    assert captured["args"][5:] == ("en", "ltr", "fr", False)
     assert captured["daemon"] is True
     assert captured["started"] is True
 
@@ -231,9 +233,10 @@ def test_translate_job_passes_ignore_review_warnings_to_worker(monkeypatch):
     class FakeThread:
         def __init__(self, *, target, args, daemon):
             captured["args"] = args
+            self.args = args
 
         def start(self):
-            pass
+            job_manager.release_chapter(self.args[0])
 
     monkeypatch.setattr("backend.main.Thread", FakeThread)
 

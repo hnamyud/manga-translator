@@ -539,6 +539,7 @@ def test_run_translation_job_emits_bubbles_and_source_path(tmp_path, monkeypatch
     captured = fake.events.items
     assert captured
     assert all(event.target_language == "vi" for event in captured)
+    assert all(event.job_kind == "translate" for event in captured)
     translate_done = next(e for e in captured if e.type == "translate_done")
     page_done = next(e for e in captured if e.type == "page_done")
     completed = next(e for e in captured if e.type == "completed")
