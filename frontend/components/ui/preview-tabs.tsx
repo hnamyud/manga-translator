@@ -27,12 +27,15 @@ export function PreviewTabs({
   emptyMessage = "Không có ảnh xem trước.",
   value,
   onValueChange,
+  onAspectChange,
 }: {
   options: PreviewOption[]
   imageUrlFn: (path: string) => string
   emptyMessage?: string
   value?: string
   onValueChange?: (value: string) => void
+  /** Gọi với naturalWidth/naturalHeight của ảnh đang active khi load xong. */
+  onAspectChange?: (ratio: number) => void
 }) {
   const valid = options.filter(
     (option): option is PreviewOption & { path: string } => Boolean(option.path)
@@ -82,6 +85,11 @@ export function PreviewTabs({
             key={`${option.key}|${option.path}`}
             src={imageUrlFn(option.path)}
             alt={option.label}
+            onNaturalLoad={
+              option.key === active
+                ? (w, h) => onAspectChange?.(w / h)
+                : undefined
+            }
           />
         </TabsContent>
       ))}
@@ -89,11 +97,22 @@ export function PreviewTabs({
   )
 }
 
-// Zoom: con lăn tại con trỏ. Pan: kéo chuột trái. Double-click / nút = reset.
-// ponytail: không pinch/minimap — thêm khi cần trackpad/tablet.
-function ZoomableImage({ src, alt }: { src: string; alt: string }) {
+// Zoom: con lăn tại con trỏ. Pan: kéo chuột trái. Toolbar nổi: Fit / 100% / reset.
+// ponytail: không pinch/minimap/fit-width riêng — thêm khi cần.
+function ZoomableImage({
+  src,
+  alt,
+  onNaturalLoad,
+}: {
+  src: string
+  alt: string
+  onNaturalLoad?: (w: number, h: number) => void
+}) {
   const containerRef = React.useRef<HTMLDivElement>(null)
-  const [view, setView] = React.useState({ scale: 1, x: 0, y: 0 })
+  const [natural, setNatural] = React.useState<{ w: number; h: number } | null>(null)
+  const [box, setBox] = React.useState({ w: 0, h: 0 })
+  const [mode, setMode] = React.useState<"fit" | "actual">("fit")
+  const [view, setView] = React.useState({ zoom: 1, x: 0, y: 0 })
   const [dragging, setDragging] = React.useState(false)
   const dragRef = React.useRef<{
     startX: number
@@ -102,6 +121,22 @@ function ZoomableImage({ src, alt }: { src: string; alt: string }) {
     baseY: number
   } | null>(null)
 
+  React.useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const ro = new ResizeObserver(() =>
+      setBox({ w: el.clientWidth, h: el.clientHeight })
+    )
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const fitScale =
+    natural && box.w > 0 && box.h > 0
+      ? Math.min(box.w / natural.w, box.h / natural.h)
+      : 1
+  const scale = mode === "fit" ? fitScale * view.zoom : view.zoom
+
   // wheel phải non-passive để preventDefault (React onWheel là passive)
   React.useEffect(() => {
     const el = containerRef.current
@@ -109,13 +144,13 @@ function ZoomableImage({ src, alt }: { src: string; alt: string }) {
     function onWheel(e: WheelEvent) {
       e.preventDefault()
       setView((v) => {
-        const scale = Math.min(8, Math.max(0.25, v.scale * Math.exp(-e.deltaY * 0.0015)))
-        if (scale === v.scale) return v
+        const zoom = Math.min(16, Math.max(0.1, v.zoom * Math.exp(-e.deltaY * 0.0015)))
+        if (zoom === v.zoom) return v
         const rect = el!.getBoundingClientRect()
         const px = e.clientX - rect.left - rect.width / 2
         const py = e.clientY - rect.top - rect.height / 2
-        const k = scale / v.scale
-        return { scale, x: px - k * (px - v.x), y: py - k * (py - v.y) }
+        const k = zoom / v.zoom
+        return { zoom, x: px - k * (px - v.x), y: py - k * (py - v.y) }
       })
     }
     el.addEventListener("wheel", onWheel, { passive: false })
@@ -123,12 +158,17 @@ function ZoomableImage({ src, alt }: { src: string; alt: string }) {
   }, [])
 
   // reset khi đổi ảnh: component được remount qua key ở nơi dùng
-  const reset = () => setView({ scale: 1, x: 0, y: 0 })
+  const reset = () => {
+    setMode("fit")
+    setView({ zoom: 1, x: 0, y: 0 })
+  }
+
+  const dirty = view.zoom !== 1 || view.x !== 0 || view.y !== 0 || mode !== "fit"
 
   return (
     <div
       ref={containerRef}
-      className="relative h-full min-h-0 w-full touch-none overflow-hidden bg-[radial-gradient(ellipse_at_center,color-mix(in_srgb,var(--muted)_40%,transparent)_0%,transparent_70%)]"
+      className="workbench-canvas relative h-full min-h-0 w-full touch-none overflow-hidden"
       onPointerDown={(e) => {
         if (e.button !== 0) return
         dragRef.current = { startX: e.clientX, startY: e.clientY, baseX: view.x, baseY: view.y }
@@ -160,21 +200,66 @@ function ZoomableImage({ src, alt }: { src: string; alt: string }) {
         alt={alt}
         loading="lazy"
         draggable={false}
-        className="absolute left-1/2 top-1/2 max-h-full max-w-full select-none rounded-md border border-border bg-background object-contain shadow-[var(--shadow-page)]"
+        onLoad={(e) => {
+          const img = e.currentTarget
+          setNatural({ w: img.naturalWidth, h: img.naturalHeight })
+          onNaturalLoad?.(img.naturalWidth, img.naturalHeight)
+        }}
+        className={cn(
+          "absolute left-1/2 top-1/2 select-none bg-background object-contain",
+          "shadow-[0_8px_30px_rgb(0_0_0/0.5)]",
+          !natural && "max-h-full max-w-full"
+        )}
         style={{
-          transform: `translate(calc(-50% + ${view.x}px), calc(-50% + ${view.y}px)) scale(${view.scale})`,
+          width: natural ? natural.w * scale : undefined,
+          height: natural ? natural.h * scale : undefined,
+          maxWidth: "none",
+          maxHeight: "none",
+          transform: `translate(calc(-50% + ${view.x}px), calc(-50% + ${view.y}px))`,
           cursor: dragging ? "grabbing" : "grab",
         }}
       />
-      {view.scale !== 1 || view.x !== 0 || view.y !== 0 ? (
+      <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-background/80 px-1.5 py-1 font-mono text-[10px] text-foreground shadow-lg backdrop-blur">
+        <button
+          type="button"
+          onClick={() => {
+            setMode("fit")
+            setView({ zoom: 1, x: 0, y: 0 })
+          }}
+          className={cn(
+            "rounded-full px-2 py-0.5",
+            mode === "fit" ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground"
+          )}
+        >
+          Fit
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMode("actual")
+            setView((v) => ({ zoom: 1, x: v.x, y: v.y }))
+          }}
+          className={cn(
+            "rounded-full px-2 py-0.5",
+            mode === "actual" && view.zoom === 1
+              ? "bg-muted text-foreground"
+              : "text-muted-foreground hover:text-foreground"
+          )}
+        >
+          100%
+        </button>
+        <span className="min-w-10 px-1 text-center text-muted-foreground">
+          {Math.round(scale * 100)}%
+        </span>
         <button
           type="button"
           onClick={reset}
-          className="absolute right-2 top-2 rounded border border-border bg-background/80 px-2 py-1 font-mono text-[10px] text-foreground backdrop-blur"
+          disabled={!dirty}
+          className="rounded-full px-2 py-0.5 text-muted-foreground hover:text-foreground disabled:opacity-40"
         >
-          {Math.round(view.scale * 100)}% · reset
+          Reset
         </button>
-      ) : null}
+      </div>
     </div>
   )
 }

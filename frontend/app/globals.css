@@ -255,3 +255,14 @@ body::before {
 .compare-canvas-slider::-moz-range-track {
   background: transparent;
 }
+
+/* Canvas tối kiểu design tool: nền trung tính + chấm nhạt. */
+.workbench-canvas {
+  background-color: color-mix(in srgb, var(--background) 70%, black);
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--foreground) 14%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 22px 22px;
+}
