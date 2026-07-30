@@ -68,11 +68,13 @@ function NavButton({
   item,
   active,
   collapsed,
+  badgeCount = 0,
   onChange,
 }: {
   item: NavItem;
   active: View;
   collapsed: boolean;
+  badgeCount?: number;
   onChange: (view: View) => void;
 }) {
   const Icon = ICONS[item.icon];
@@ -85,8 +87,8 @@ function NavButton({
       title={collapsed ? item.label : undefined}
       aria-current={isActive ? "page" : undefined}
       className={cn(
-        "group relative mx-2 flex w-[calc(100%-1rem)] items-center rounded-md text-left transition-all duration-[180ms] ease-out",
-        collapsed ? "justify-center px-0 py-2" : "gap-2.5 px-2.5 py-2",
+        "group relative flex items-center rounded-md text-left transition-all duration-[180ms] ease-out",
+        collapsed ? "size-8 justify-center" : "w-full gap-2.5 px-2.5 py-2",
         isActive
           ? "bg-muted text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--border)_70%,transparent)] before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full before:bg-chart-3 before:content-['']"
           : "text-muted-foreground hover:bg-muted/55 hover:text-foreground",
@@ -94,14 +96,16 @@ function NavButton({
     >
       <span className="relative shrink-0">
         <Icon className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
-        {/* Badge → chấm khi collapsed */}
-        <span
-          className={cn(
-            "absolute -right-1 -top-1 size-1.5 rounded-full bg-chart-3 transition-opacity duration-[180ms]",
-            collapsed ? "opacity-100" : "opacity-0",
-          )}
-          aria-hidden="true"
-        />
+        {/* Badge → chấm khi collapsed; chỉ render khi có count thật > 0 */}
+        {badgeCount > 0 ? (
+          <span
+            className={cn(
+              "absolute -right-1 -top-1 size-1.5 rounded-full bg-chart-3 transition-opacity duration-[180ms]",
+              collapsed ? "opacity-100" : "opacity-0",
+            )}
+            aria-hidden="true"
+          />
+        ) : null}
       </span>
       <span
         className={cn(
@@ -111,14 +115,11 @@ function NavButton({
       >
         {item.label}
       </span>
-      <kbd
-        className={cn(
-          "overflow-hidden whitespace-nowrap rounded border border-border/80 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground transition-opacity duration-[180ms]",
-          collapsed ? "hidden" : "inline-block",
-        )}
-      >
-        {shortcut}
-      </kbd>
+      {badgeCount > 0 && !collapsed ? (
+        <span className="rounded border border-border/80 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+          {badgeCount}
+        </span>
+      ) : null}
       {/* Tooltip khi collapsed (title native không delay được) */}
       {collapsed ? (
         <span
@@ -150,42 +151,26 @@ export function NavRail({
       )}
       aria-label="Điều hướng chính"
     >
-      <div className={cn("flex px-2 pb-2", collapsed ? "justify-center" : "justify-end")}>
-        <button
-          type="button"
-          onClick={() => setNavCollapsed(!collapsed)}
-          aria-expanded={!collapsed}
-          aria-label={collapsed ? "Mở rộng thanh điều hướng" : "Thu gọn thanh điều hướng"}
-          className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        >
-          <ToggleIcon className="size-4" strokeWidth={1.75} aria-hidden="true" />
-        </button>
-      </div>
-
-      <div className="flex flex-col gap-0.5">
-        <h3
-          className={cn(
-            "mb-1.5 overflow-hidden whitespace-nowrap px-4 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground transition-opacity duration-[180ms]",
-            collapsed ? "h-0 opacity-0" : "opacity-100",
-          )}
-        >
-          Quy trình
-        </h3>
+      {/* Một trục dọc duy nhất: toggle + items; gap chung, không margin riêng */}
+      <div className={cn("flex flex-col gap-1 px-3", collapsed ? "items-center" : "items-stretch")}>
+        <div className={cn("flex", collapsed ? "justify-center" : "justify-end")}>
+          <button
+            type="button"
+            onClick={() => setNavCollapsed(!collapsed)}
+            aria-expanded={!collapsed}
+            aria-label={collapsed ? "Mở rộng thanh điều hướng" : "Thu gọn thanh điều hướng"}
+            className="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <ToggleIcon className="size-4" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
         {PIPELINE_ITEMS.map((item) => (
           <NavButton key={item.view} item={item} active={active} collapsed={collapsed} onChange={onChange} />
         ))}
       </div>
-      <div className="mt-auto flex flex-col gap-0.5 border-t border-border pt-3">
-        <h3
-          className={cn(
-            "mb-1.5 overflow-hidden whitespace-nowrap px-4 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground transition-opacity duration-[180ms]",
-            collapsed ? "h-0 opacity-0" : "opacity-100",
-          )}
-        >
-          Hệ thống
-        </h3>
+      <div className={cn("mt-auto flex flex-col gap-1 border-t border-border px-3 pt-3", collapsed ? "items-center" : "items-stretch")}>
         {SYSTEM_ITEMS.map((item) => (
-          <NavButton key={item.view} item={item} active={active} collapsed={collapsed} onChange={onChange} />
+          <NavButton key={item.view} item={item} active={active} collapsed={collapsed} badgeCount={0} onChange={onChange} />
         ))}
       </div>
     </nav>
