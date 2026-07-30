@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { toast } from "sonner";
 import { usePageMetadataEditor } from "@/hooks/use-page-metadata-editor";
 import { RegionFieldsEditor } from "@/components/region-fields-editor";
@@ -14,6 +15,7 @@ import {
   TargetLanguage,
 } from "@/lib/api-client";
 import { StageWorkbench, buildPreviewOptions } from "@/components/stage-workbench";
+import { WorkbenchSplit } from "@/components/workbench-split";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { PreviewTabs } from "@/components/ui/preview-tabs";
 import { Button } from "@/components/ui/button";
@@ -109,6 +111,8 @@ function InpaintWorkbenchBody({
     initialArtifacts: artifacts,
     sourceLanguage,
   });
+  const [landscape, setLandscape] = useState(false);
+  const [split, setSplit] = useState(0.66);
   const {
     metadata,
     artifacts: localArtifacts,
@@ -172,17 +176,20 @@ function InpaintWorkbenchBody({
   const busy = running || saving || regenerating || !metadata || hasJsonErrors;
 
   return (
-    <div className="workbench-container min-h-0 flex-1 overflow-auto">
-      <div className="workbench-layout min-h-full">
-      <div className="workbench-preview flex min-h-0 flex-col overflow-hidden border-b border-border">
+    <WorkbenchSplit
+      landscape={landscape}
+      split={split}
+      onSplitChange={setSplit}
+      preview={
         <PreviewTabs
           options={previewOptions}
           imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
           emptyMessage="Không có ảnh inpaint."
+          onAspectChange={(ratio) => setLandscape(ratio > 1)}
         />
-      </div>
-
-      <div className="workbench-inspector flex min-h-0 flex-col overflow-hidden">
+      }
+      inspector={
+        <>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div>
             <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Vùng inpaint</h2>
@@ -270,9 +277,9 @@ function InpaintWorkbenchBody({
             />
           </div>
         )}
-      </div>
-      </div>
-    </div>
+        </>
+      }
+    />
   );
 }
 

@@ -18,6 +18,7 @@ import {
   TargetLanguageOption,
 } from "@/lib/api-client";
 import { StageWorkbench, buildPreviewOptions } from "@/components/stage-workbench";
+import { WorkbenchSplit } from "@/components/workbench-split";
 import { RegionFieldsEditor } from "@/components/region-fields-editor";
 import { Button } from "@/components/ui/button";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
@@ -214,6 +215,8 @@ function OcrWorkbenchBody({
 }) {
   const editor = usePageMetadataEditor({ folderPath, pageId: page.page_id!, initialArtifacts: artifacts, sourceLanguage });
   const [redetecting, setRedetecting] = useState(false);
+  const [landscape, setLandscape] = useState(false);
+  const [split, setSplit] = useState(0.66);
   const previewOptions = useMemo(
     () => buildPreviewOptions(editor.artifacts, ["source", "detect", "bubble-mask", "mask", "clean"]),
     [editor.artifacts],
@@ -246,12 +249,20 @@ function OcrWorkbenchBody({
   }
 
   return (
-    <div className="workbench-container min-h-0 flex-1 overflow-auto">
-      <div className="workbench-layout min-h-full">
-        <section className="flex min-h-0 flex-col overflow-hidden border-b border-border workbench-preview">
-          <PreviewTabs options={previewOptions} imageUrlFn={(path) => `${imageUrl(path)}&v=${editor.artifactVersion}`} emptyMessage="Không có ảnh OCR." />
-        </section>
-        <aside className="flex min-h-0 flex-col overflow-hidden bg-card/20 workbench-inspector">
+    <WorkbenchSplit
+      landscape={landscape}
+      split={split}
+      onSplitChange={setSplit}
+      preview={
+        <PreviewTabs
+          options={previewOptions}
+          imageUrlFn={(path) => `${imageUrl(path)}&v=${editor.artifactVersion}`}
+          emptyMessage="Không có ảnh OCR."
+          onAspectChange={(ratio) => setLandscape(ratio > 1)}
+        />
+      }
+      inspector={
+        <>
           <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
             <div><h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Vùng OCR</h2><p className="mt-1 text-xs text-muted-foreground">{editor.regions.length} vùng · dịch tay {targetLanguage.toUpperCase()}</p></div>
             <div className="flex flex-wrap gap-2">
@@ -285,9 +296,9 @@ function OcrWorkbenchBody({
               />
             </div>
           )}
-        </aside>
-      </div>
-    </div>
+        </>
+      }
+    />
   );
 }
 

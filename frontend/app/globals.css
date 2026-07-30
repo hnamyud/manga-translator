@@ -199,9 +199,10 @@ body::before {
   container-type: inline-size;
 }
 
-.workbench-layout {
+/* Split layout: canvas | 4px divider | panel. --split = tỉ lệ phần canvas (0..1). */
+.workbench-split {
   display: grid;
-  grid-template-rows: minmax(18rem, 1fr) minmax(30rem, 1.2fr);
+  grid-template-rows: minmax(14rem, calc(var(--split, 0.6) * 100%)) 4px minmax(12rem, 1fr);
   min-width: 0;
 }
 
@@ -218,9 +219,9 @@ body::before {
 }
 
 @container (min-width: 60rem) {
-  .workbench-layout {
+  .workbench-split {
     height: 100%;
-    grid-template-columns: minmax(0, 1fr) clamp(25rem, 34cqw, 30rem);
+    grid-template-columns: minmax(0, calc(var(--split, 0.66) * 100%)) 4px minmax(20rem, 1fr);
     grid-template-rows: minmax(0, 1fr);
     overflow: hidden;
   }
@@ -228,6 +229,17 @@ body::before {
   .workbench-preview {
     border-bottom: 0;
     border-right: 1px solid var(--border);
+  }
+
+  /* Trang ngang: canvas full-width trên, panel thành dải dưới bất kể chiều rộng. */
+  .workbench-landscape .workbench-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, calc(var(--split, 0.6) * 100%)) 4px minmax(8rem, 1fr);
+  }
+
+  .workbench-landscape .workbench-preview {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
   }
 }
 

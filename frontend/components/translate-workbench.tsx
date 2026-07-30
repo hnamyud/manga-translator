@@ -17,6 +17,7 @@ import {
   TargetLanguage,
 } from "@/lib/api-client";
 import { StageWorkbench } from "@/components/stage-workbench";
+import { WorkbenchSplit } from "@/components/workbench-split";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -170,6 +171,8 @@ function TranslateWorkbenchBody({
   const [regionFilter, setRegionFilter] = useState<RegionFilter>("all");
   const [approvalAction, setApprovalAction] = useState<string | null>(null);
   const [previewKey, setPreviewKey] = useState("final");
+  const [landscape, setLandscape] = useState(false);
+  const [split, setSplit] = useState(0.66);
   const [maskFocusRegion, setMaskFocusRegion] = useState<string | number | null>(null);
   const previewPanelRef = useRef<HTMLDivElement>(null);
   const filterCounts = useMemo<Record<RegionFilter, number>>(
@@ -512,44 +515,46 @@ function TranslateWorkbenchBody({
   const busy = saving || regenerating || approvalAction !== null || !metadata || hasJsonErrors;
 
   return (
-    <div className="workbench-container min-h-0 flex-1 overflow-auto">
-      <div className="workbench-layout min-h-full">
-      <div
-        ref={previewPanelRef}
-        className="workbench-preview flex min-h-0 flex-col overflow-hidden border-b border-border"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
-          <div>
-            <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Bản dịch</h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Provider `{provider}` · Style `{style}` · Model `{modelName || "-"}`
-            </p>
+    <WorkbenchSplit
+      landscape={landscape}
+      split={split}
+      onSplitChange={setSplit}
+      preview={
+        <div ref={previewPanelRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border bg-card px-4 py-3">
+            <div>
+              <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Bản dịch</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Provider `{provider}` · Style `{style}` · Model `{modelName || "-"}`
+              </p>
+            </div>
+            {effectivePreviewKey === "mask" ? (
+              <p className="max-w-sm text-right text-xs leading-5 text-amber-700 dark:text-amber-300">
+                {maskFocusRegion != null ? `Đang kiểm tra vùng #${maskFocusRegion}. ` : ""}
+                Màu trắng là pixel hệ thống đã thử xóa; so với “Nguồn” và “Sau xóa”
+                để thấy phần chữ còn sót hoặc nét vẽ bị ăn vào.
+              </p>
+            ) : (
+              <p className="max-w-xs text-right text-xs text-muted-foreground">
+                Lưu vào metadata rồi render lại để cập nhật ảnh final và export.
+              </p>
+            )}
           </div>
-          {effectivePreviewKey === "mask" ? (
-            <p className="max-w-sm text-right text-xs leading-5 text-amber-700 dark:text-amber-300">
-              {maskFocusRegion != null ? `Đang kiểm tra vùng #${maskFocusRegion}. ` : ""}
-              Màu trắng là pixel hệ thống đã thử xóa; so với “Nguồn” và “Sau xóa”
-              để thấy phần chữ còn sót hoặc nét vẽ bị ăn vào.
-            </p>
-          ) : (
-            <p className="max-w-xs text-right text-xs text-muted-foreground">
-              Lưu vào metadata rồi render lại để cập nhật ảnh final và export.
-            </p>
-          )}
-        </div>
 
-        <div className="min-h-0 flex-1 bg-muted/20">
-          <PreviewTabs
-            options={previewOptions}
-            value={effectivePreviewKey}
-            onValueChange={setPreviewKey}
-            imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
-            emptyMessage="Không có ảnh xem trước cho trang này."
-          />
+          <div className="min-h-0 flex-1">
+            <PreviewTabs
+              options={previewOptions}
+              value={effectivePreviewKey}
+              onValueChange={setPreviewKey}
+              imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
+              emptyMessage="Không có ảnh xem trước cho trang này."
+              onAspectChange={(ratio) => setLandscape(ratio > 1)}
+            />
+          </div>
         </div>
-      </div>
-
-      <div className="workbench-inspector flex min-h-0 flex-col overflow-hidden bg-card/20">
+      }
+      inspector={
+        <>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div>
             <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Danh sách vùng chữ</h2>
@@ -651,9 +656,9 @@ function TranslateWorkbenchBody({
             </div>
           </div>
         )}
-      </div>
-      </div>
-    </div>
+        </>
+      }
+    />
   );
 }
 
