@@ -360,6 +360,7 @@ export function WorkspaceSidebar({
                   key={`${page.page}-${page.name}`}
                   type="button"
                   onClick={() => onSelectPage(index)}
+                  style={{ contentVisibility: "auto", containIntrinsicSize: "auto 44px" }}
                   className={cn(
                     "group flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-colors duration-150",
                     isActive
