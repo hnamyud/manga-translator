@@ -39,6 +39,8 @@ type StageWorkbenchProps = {
   selectedPageIndex?: number | null;
   onSelectPage?: (index: number) => void;
   headerActions?: ReactNode;
+  /** Tắt page selector mặc định của header khi workbench tự render trong controls. */
+  hidePageSelector?: boolean;
   refreshKey?: string | number;
   loadingMessage?: string;
   emptyArtifactMessage?: string;
@@ -56,6 +58,7 @@ export function StageWorkbench({
   selectedPageIndex,
   onSelectPage,
   headerActions,
+  hidePageSelector,
   refreshKey,
   loadingMessage = "Đang tải dữ liệu trang.",
   emptyArtifactMessage,
@@ -87,29 +90,16 @@ export function StageWorkbench({
           </div>
           <div className="flex w-full flex-wrap items-end justify-end gap-3 xl:w-auto">
             {headerActions}
-            {pages && pages.length > 0 && onSelectPage ? (
+            {!hidePageSelector && pages && pages.length > 0 && onSelectPage ? (
               <label className="grid w-full min-w-48 max-w-xs gap-1.5">
                 <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
                   Trang đang sửa
                 </span>
-                <Select
-                  value={selectedPageIndex == null ? "" : String(selectedPageIndex)}
-                  onValueChange={(value) => onSelectPage(Number(value))}
-                >
-                  <SelectTrigger size="sm" className="w-full">
-                    <SelectValue placeholder="Chọn trang" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {pages.map((page, index) => (
-                      <SelectItem
-                        key={`${page.page}-${page.page_id ?? page.name}`}
-                        value={String(index)}
-                      >
-                        {page.name || `Trang ${page.page}`}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <PageSelector
+                  pages={pages}
+                  selectedPageIndex={selectedPageIndex ?? null}
+                  onSelectPage={onSelectPage}
+                />
               </label>
             ) : null}
           </div>
@@ -195,4 +185,37 @@ function StageWorkbenchFetcher({
   }, [folderPath, pageId, targetLanguage]);
 
   return children({ artifacts, loading, error });
+}
+
+export function PageSelector({
+  pages,
+  selectedPageIndex,
+  onSelectPage,
+  className = "w-full",
+}: {
+  pages: PageResult[];
+  selectedPageIndex: number | null;
+  onSelectPage: (index: number) => void;
+  className?: string;
+}) {
+  return (
+    <Select
+      value={selectedPageIndex == null ? "" : String(selectedPageIndex)}
+      onValueChange={(value) => onSelectPage(Number(value))}
+    >
+      <SelectTrigger size="sm" className={className} aria-label="Trang đang sửa">
+        <SelectValue placeholder="Chọn trang" />
+      </SelectTrigger>
+      <SelectContent>
+        {pages.map((page, index) => (
+          <SelectItem
+            key={`${page.page}-${page.page_id ?? page.name}`}
+            value={String(index)}
+          >
+            {page.name || `Trang ${page.page}`}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }

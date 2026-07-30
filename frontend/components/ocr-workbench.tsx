@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { FolderOpen, Play, RefreshCw, Square } from "lucide-react";
+import { FolderOpen, MoreHorizontal, Play, RefreshCw, Square } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { usePageMetadataEditor } from "@/hooks/use-page-metadata-editor";
 import {
   BubbleTranslation,
@@ -17,7 +18,7 @@ import {
   TargetLanguage,
   TargetLanguageOption,
 } from "@/lib/api-client";
-import { StageWorkbench, buildPreviewOptions } from "@/components/stage-workbench";
+import { StageWorkbench, buildPreviewOptions, PageSelector } from "@/components/stage-workbench";
 import { WorkbenchSplit } from "@/components/workbench-split";
 import { RegionFieldsEditor } from "@/components/region-fields-editor";
 import { Button } from "@/components/ui/button";
@@ -99,49 +100,103 @@ export function OcrWorkbench({
   }
 
   const controls = (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5 xl:flex-none">
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 xl:w-52 xl:flex-none">
-        <input
-          value={folderPath}
-          onChange={(event) => onFolderPathChange(event.target.value)}
-          disabled={running}
-          placeholder="Thư mục manga"
-          aria-label="Thư mục manga"
-          className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+    <div className="flex min-w-0 flex-1 flex-col items-stretch gap-2 xl:flex-none">
+      {/* Hàng 1: chọn nội dung nguồn — folder + trang đang sửa */}
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1 rounded-md border border-input bg-background pl-2 shadow-xs focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 xl:w-64 xl:flex-none">
+          <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <input
+            value={folderPath}
+            onChange={(event) => onFolderPathChange(event.target.value)}
+            disabled={running}
+            placeholder="Thư mục manga"
+            aria-label="Thư mục manga"
+            title={folderPath || "Thư mục manga"}
+            className="h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs text-foreground outline-none"
+          />
+          <Button type="button" size="icon-sm" variant="ghost" onClick={() => void pickFolder()} disabled={running} aria-label="Chọn thư mục">
+            <FolderOpen className="size-3.5" />
+          </Button>
+        </div>
+        <span className="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
+        <PageSelector
+          pages={pages}
+          selectedPageIndex={selectedPageIndex}
+          onSelectPage={onSelectPage}
+          className="w-44"
         />
-        <Button type="button" size="icon-sm" variant="outline" onClick={() => void pickFolder()} disabled={running} aria-label="Chọn thư mục">
-          <FolderOpen className="size-3.5" />
-        </Button>
       </div>
-      <Select value={sourceLanguage} onValueChange={(value) => onSourceLanguageChange(value as SourceLanguage)} disabled={running}>
-        <SelectTrigger size="sm" className="w-24" aria-label="Ngôn ngữ nguồn"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="ja">Nhật</SelectItem>
-          <SelectItem value="en">Anh</SelectItem>
-          <SelectItem value="ko">Hàn</SelectItem>
-          <SelectItem value="zh">Trung</SelectItem>
-        </SelectContent>
-      </Select>
-      <Select value={readingDirection} onValueChange={(value) => onReadingDirectionChange(value as ReadingDirection)} disabled={running}>
-        <SelectTrigger size="sm" className="w-20" aria-label="Chiều đọc"><SelectValue /></SelectTrigger>
-        <SelectContent><SelectItem value="rtl">P→T</SelectItem><SelectItem value="ltr">T→P</SelectItem></SelectContent>
-      </Select>
-      <Select value={targetLanguage} onValueChange={(value) => onTargetLanguageChange(value as TargetLanguage)} disabled={running}>
-        <SelectTrigger size="sm" className="w-28" aria-label="Ngôn ngữ dịch tay"><SelectValue /></SelectTrigger>
-        <SelectContent>{targetLanguageOptions.map((language) => <SelectItem key={language.code} value={language.code}>{language.label}</SelectItem>)}</SelectContent>
-      </Select>
-      <label
-        className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
-        title="Bỏ qua cảnh báo review khi chạy Phase A"
-      >
-        <input type="checkbox" checked={ignoreReviewWarnings} onChange={(event) => setIgnoreReviewWarnings(event.target.checked)} disabled={running} className="size-3.5 accent-amber-600" />
-        Bỏ qua review
-      </label>
-      {running ? (
-        <Button type="button" size="sm" variant="outline" onClick={onCancel}><Square className="size-3" />Hủy</Button>
-      ) : (
-        <Button type="button" size="sm" onClick={() => void start()}><Play className="size-3" />Chạy Phase A</Button>
-      )}
+
+      {/* Hàng 2: chạy pipeline — ngôn ngữ + tuỳ chọn + nút chạy */}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex items-center gap-1">
+          <Select value={sourceLanguage} onValueChange={(value) => onSourceLanguageChange(value as SourceLanguage)} disabled={running}>
+            <SelectTrigger size="sm" className="w-24" aria-label="Ngôn ngữ nguồn"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ja">Nhật</SelectItem>
+              <SelectItem value="en">Anh</SelectItem>
+              <SelectItem value="ko">Hàn</SelectItem>
+              <SelectItem value="zh">Trung</SelectItem>
+            </SelectContent>
+          </Select>
+          <span className="px-0.5 text-xs text-muted-foreground" aria-hidden="true">→</span>
+          <Select value={targetLanguage} onValueChange={(value) => onTargetLanguageChange(value as TargetLanguage)} disabled={running}>
+            <SelectTrigger size="sm" className="w-28" aria-label="Ngôn ngữ dịch tay"><SelectValue /></SelectTrigger>
+            <SelectContent>{targetLanguageOptions.map((language) => <SelectItem key={language.code} value={language.code}>{language.label}</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
+        <span className="min-w-4 flex-1" />
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <Button type="button" size="icon-sm" variant="outline" aria-label="Tuỳ chọn thêm">
+              <MoreHorizontal className="size-3.5" />
+            </Button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              align="end"
+              sideOffset={6}
+              className="z-50 min-w-52 rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-md"
+            >
+              <div className="px-2 py-1.5">
+                <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Chiều đọc</p>
+                <Select value={readingDirection} onValueChange={(value) => onReadingDirectionChange(value as ReadingDirection)} disabled={running}>
+                  <SelectTrigger size="sm" className="w-full" aria-label="Chiều đọc"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="rtl">Phải → trái (manga)</SelectItem>
+                    <SelectItem value="ltr">Trái → phải</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <DropdownMenu.Separator className="my-1 h-px bg-border" />
+              <DropdownMenu.Item
+                onSelect={(event) => {
+                  event.preventDefault();
+                  setIgnoreReviewWarnings((current) => !current);
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 outline-none hover:bg-muted data-highlighted:bg-muted"
+              >
+                <input
+                  type="checkbox"
+                  checked={ignoreReviewWarnings}
+                  readOnly
+                  disabled={running}
+                  className="size-3.5 accent-amber-600"
+                />
+                <span>
+                  Bỏ qua cảnh báo review khi chạy
+                  <span className="block text-[10px] text-muted-foreground">Có thể xóa nhầm nét vẽ — chỉ dùng khi chắc</span>
+                </span>
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+        {running ? (
+          <Button type="button" size="sm" variant="outline" onClick={onCancel}><Square className="size-3" />Hủy</Button>
+        ) : (
+          <Button type="button" size="sm" onClick={() => void start()}><Play className="size-3" />Chạy Phase A</Button>
+        )}
+      </div>
     </div>
   );
 
@@ -156,6 +211,7 @@ export function OcrWorkbench({
       selectedPageIndex={selectedPageIndex}
       onSelectPage={onSelectPage}
       headerActions={controls}
+      hidePageSelector
       refreshKey={artifactEpoch}
       loadingMessage="Đang tải dữ liệu OCR."
       emptyArtifactNode={<OcrEmptyState chapterState={chapterState} backupPath={backupPath} error={error} />}
