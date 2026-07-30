@@ -53,7 +53,8 @@ export function usePageMetadataEditor({
         setSelectedRegionId(firstRegionId(result));
         setJsonDrafts({});
         setJsonErrors({});
-        setArtifactVersion(Date.now());
+        // Không bump artifactVersion ở đây — chỉ regenerate mới đổi ảnh,
+        // bust khi load khiến preview refetch mỗi lần đổi trang.
       } catch (exc) {
         if (cancelled) return;
         setError(exc instanceof Error ? exc.message : String(exc));
