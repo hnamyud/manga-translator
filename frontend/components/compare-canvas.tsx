@@ -22,6 +22,7 @@ export function CompareCanvas({ page, sourceLanguage, targetLanguage }: Props) {
 
 function CompareCanvasBody({ page, sourceLanguage, targetLanguage }: Props) {
   const [split, setSplit] = useState(50);
+  const [ratio, setRatio] = useState<number | null>(null);
 
   if (!page || !page.image_path) {
     return (
@@ -47,7 +48,10 @@ function CompareCanvasBody({ page, sourceLanguage, targetLanguage }: Props) {
 
   return (
     <div className="relative flex h-full items-center justify-center overflow-hidden p-8">
-      <div className="relative aspect-[3/4] h-full max-h-full w-auto max-w-2xl overflow-hidden rounded-md border border-border bg-background shadow-[var(--shadow-page)]">
+      <div
+        className="relative h-full max-h-full max-w-full overflow-hidden rounded-md border border-border bg-background shadow-[var(--shadow-page)]"
+        style={{ aspectRatio: ratio != null ? `${ratio}` : "3 / 4", width: "auto" }}
+      >
         {originalUrl ? (
           <div className="absolute inset-0 opacity-40 grayscale contrast-125">
             <img
@@ -68,6 +72,10 @@ function CompareCanvasBody({ page, sourceLanguage, targetLanguage }: Props) {
             src={imageUrl(page.image_path)}
             alt={`Bản dịch ${page.name}`}
             className="h-full w-full object-contain"
+            onLoad={(event) => {
+              const img = event.currentTarget;
+              setRatio(img.naturalWidth / img.naturalHeight);
+            }}
           />
         </div>
 
@@ -95,31 +103,6 @@ function CompareCanvasBody({ page, sourceLanguage, targetLanguage }: Props) {
 
       </div>
 
-      <style>{`
-        .compare-canvas-slider::-webkit-slider-thumb {
-          -webkit-appearance: none;
-          appearance: none;
-          width: 4px;
-          height: 100%;
-          background: var(--foreground);
-          cursor: col-resize;
-          border-radius: 2px;
-        }
-        .compare-canvas-slider::-moz-range-thumb {
-          width: 4px;
-          height: 100%;
-          background: var(--foreground);
-          cursor: col-resize;
-          border: none;
-          border-radius: 2px;
-        }
-        .compare-canvas-slider::-webkit-slider-runnable-track {
-          background: transparent;
-        }
-        .compare-canvas-slider::-moz-range-track {
-          background: transparent;
-        }
-      `}</style>
     </div>
   );
 }
