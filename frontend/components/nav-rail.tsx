@@ -208,17 +208,18 @@ export function NavRail({
       ) : null}
       {/* Một trục dọc duy nhất: toggle + items; gap chung, không margin riêng */}
       <div className={cn("flex flex-col gap-1 px-3", collapsed ? "items-center" : "items-stretch")}>
-        <div className={cn("flex", collapsed ? "justify-center" : "justify-end")}>
-          <button
-            type="button"
-            onClick={() => setNavCollapsed(!collapsed)}
-            aria-expanded={!collapsed}
-            aria-label={collapsed ? t("app.expandNavigation") : t("app.collapseNavigation")}
-            className="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          >
-            <ToggleIcon className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setNavCollapsed(!collapsed)}
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? t("app.expandNavigation") : t("app.collapseNavigation")}
+          className={cn(
+            "flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground",
+            !collapsed && "self-end",
+          )}
+        >
+          <ToggleIcon className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
+        </button>
         {PIPELINE_ITEMS.map((item) => (
           <NavButton
             key={item.view}
