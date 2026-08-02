@@ -114,6 +114,17 @@ function NavButton({
             aria-hidden="true"
           />
         ) : null}
+        {/* Tooltip: neo vào icon (không phải button) để thẳng hàng với icon khi collapsed.
+            title native không delay được nên dùng span custom. */}
+        {collapsed ? (
+          <span
+            role="tooltip"
+            className="pointer-events-none absolute left-full top-1/2 z-50 ml-2.5 -translate-y-1/2 whitespace-nowrap rounded border border-border bg-popover px-2 py-1 text-[11px] font-medium text-popover-foreground opacity-0 shadow-md transition-opacity delay-300 duration-150 group-hover:opacity-100"
+          >
+            {label}
+            <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">{shortcut}</span>
+          </span>
+        ) : null}
       </span>
       <span
         className={cn(
@@ -126,16 +137,6 @@ function NavButton({
       {badgeCount > 0 && !collapsed ? (
         <span className="rounded border border-border/80 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
           {badgeCount}
-        </span>
-      ) : null}
-      {/* Tooltip khi collapsed (title native không delay được) */}
-      {collapsed ? (
-        <span
-          role="tooltip"
-          className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 -translate-y-1/2 whitespace-nowrap rounded border border-border bg-popover px-2 py-1 text-[11px] font-medium text-popover-foreground opacity-0 shadow-md transition-opacity delay-300 duration-150 group-hover:opacity-100"
-        >
-          {label}
-          <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">{shortcut}</span>
         </span>
       ) : null}
     </button>
