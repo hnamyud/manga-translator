@@ -96,7 +96,7 @@ function NavButton({
       aria-current={isActive ? "page" : undefined}
       className={cn(
         "group relative flex items-center rounded-md text-left transition-all duration-[180ms] ease-out",
-        collapsed ? "size-8 justify-center" : "w-full gap-2.5 px-2.5 py-2",
+        collapsed ? "size-8 justify-center" : "w-full gap-2.5 pl-[11.5px] pr-2.5 py-2",
         isActive
           ? "bg-muted/60 text-foreground"
           : "text-muted-foreground hover:bg-muted/55 hover:text-foreground",
@@ -216,7 +216,7 @@ export function NavRail({
             aria-label={collapsed ? t("app.expandNavigation") : t("app.collapseNavigation")}
             className="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
-            <ToggleIcon className="size-4" strokeWidth={1.75} aria-hidden="true" />
+            <ToggleIcon className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
         {PIPELINE_ITEMS.map((item) => (
