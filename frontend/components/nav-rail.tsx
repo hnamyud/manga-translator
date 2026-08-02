@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { NAV_ITEMS, View } from "@/components/views";
 import { VIEW_SHORTCUTS } from "@/hooks/use-keyboard-shortcuts";
+import { useI18n } from "@/components/i18n-provider";
 
 const ICONS: Record<string, typeof FolderOpen> = {
   FolderOpen,
@@ -79,7 +80,9 @@ function NavButton({
   buttonRef?: (el: HTMLButtonElement | null) => void;
   onChange: (view: View) => void;
 }) {
+  const { t } = useI18n();
   const Icon = ICONS[item.icon];
+  const label = t(item.labelKey);
   const isActive = active === item.view;
   const shortcut = VIEW_SHORTCUTS[item.view];
   return (
@@ -87,7 +90,9 @@ function NavButton({
       ref={buttonRef}
       type="button"
       onClick={() => onChange(item.view)}
-      title={collapsed ? item.label : undefined}
+      // Không dùng title — tránh native tooltip chồng lên tooltip custom khi collapsed.
+      // a11y: aria-label luôn đủ; aria-current cho trạng thái active.
+      aria-label={collapsed ? label : undefined}
       aria-current={isActive ? "page" : undefined}
       className={cn(
         "group relative flex items-center rounded-md text-left transition-all duration-[180ms] ease-out",
@@ -116,7 +121,7 @@ function NavButton({
           collapsed ? "w-0 opacity-0" : "opacity-100",
         )}
       >
-        {item.label}
+        {label}
       </span>
       {badgeCount > 0 && !collapsed ? (
         <span className="rounded border border-border/80 bg-background/80 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
@@ -129,7 +134,7 @@ function NavButton({
           role="tooltip"
           className="pointer-events-none absolute left-full top-1/2 z-50 ml-2 -translate-y-1/2 whitespace-nowrap rounded border border-border bg-popover px-2 py-1 text-[11px] font-medium text-popover-foreground opacity-0 shadow-md transition-opacity delay-300 duration-150 group-hover:opacity-100"
         >
-          {item.label}
+          {label}
           <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">{shortcut}</span>
         </span>
       ) : null}
@@ -144,6 +149,7 @@ export function NavRail({
   active: View;
   onChange: (view: View) => void;
 }) {
+  const { t } = useI18n();
   const collapsed = useNavCollapsed();
   const ToggleIcon = collapsed ? ChevronsRight : ChevronsLeft;
   const railRef = useRef<HTMLElement>(null);
@@ -189,7 +195,7 @@ export function NavRail({
         "relative flex shrink-0 flex-col border-r border-border bg-card py-3 transition-[width] duration-[180ms] ease-out",
         collapsed ? "w-16" : "w-[248px]",
       )}
-      aria-label="Điều hướng chính"
+      aria-label={t("app.navigation")}
     >
       {/* Bar active: 1 dải duy nhất sát mép ngoài rail, nhô theo hàng đang chọn */}
       {bar ? (
@@ -206,7 +212,7 @@ export function NavRail({
             type="button"
             onClick={() => setNavCollapsed(!collapsed)}
             aria-expanded={!collapsed}
-            aria-label={collapsed ? "Mở rộng thanh điều hướng" : "Thu gọn thanh điều hướng"}
+            aria-label={collapsed ? t("app.expandNavigation") : t("app.collapseNavigation")}
             className="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <ToggleIcon className="size-4" strokeWidth={1.75} aria-hidden="true" />
