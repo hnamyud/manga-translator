@@ -129,7 +129,8 @@ function NavButton({
       <span
         className={cn(
           "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-[13px] font-medium tracking-tight transition-opacity duration-[180ms]",
-          collapsed ? "w-0 opacity-0" : "opacity-100",
+          // collapsed: hidden hoàn toàn — không dùng w-0 vì flex-1 vẫn giãn và đẩy icon lệch trái
+          collapsed ? "hidden" : "opacity-100",
         )}
       >
         {label}
