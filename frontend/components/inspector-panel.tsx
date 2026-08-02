@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { toast } from "sonner";
 import {
   bubbleSourceText,
@@ -20,6 +21,45 @@ import {
 } from "@/lib/apply-bubble-edits";
 import { Button } from "@/components/ui/button";
 import { ProgressLog } from "@/components/progress-log";
+import { useI18n } from "@/components/i18n-provider";
+import { cn } from "@/lib/utils";
+
+// Collapse state: session store + localStorage, pattern giống nav-rail.tsx.
+const INSPECTOR_KEY = "manga-translator-inspector-collapsed";
+let collapsedState = false;
+if (typeof window !== "undefined") {
+  try {
+    collapsedState = window.localStorage.getItem(INSPECTOR_KEY) === "1";
+  } catch {
+    collapsedState = false;
+  }
+}
+const collapseFollowers = new Set<() => void>();
+
+function subscribeCollapse(follower: () => void) {
+  collapseFollowers.add(follower);
+  return () => {
+    collapseFollowers.delete(follower);
+  };
+}
+
+function setInspectorCollapsed(next: boolean) {
+  collapsedState = next;
+  try {
+    window.localStorage.setItem(INSPECTOR_KEY, next ? "1" : "0");
+  } catch {
+    // storage bị chặn — vẫn giữ state trong session
+  }
+  collapseFollowers.forEach((follower) => follower());
+}
+
+function useInspectorCollapsed(): boolean {
+  return useSyncExternalStore(
+    subscribeCollapse,
+    () => collapsedState,
+    () => false,
+  );
+}
 
 type Props = {
   page: PageResult | null | undefined;
@@ -60,6 +100,7 @@ export function InspectorPanel({
   onPageBubblesChange,
   onClearTargetEdits,
 }: Props) {
+  const { t } = useI18n();
   const [format, setFormat] = useState<ExportFormat>("CBZ");
   const [exporting, setExporting] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -74,12 +115,12 @@ export function InspectorPanel({
 
   async function handleApplyEdits() {
     if (!folderPath.trim()) {
-      toast.error("Chọn thư mục trước");
+      toast.error(t("inspector.selectFolder"));
       return;
     }
     const pageEdits = editsByTarget[targetLanguage] ?? {};
     if (countEditsForTarget(editsByTarget, targetLanguage) === 0) {
-      toast.error("Không có chỉnh sửa nào để áp dụng");
+      toast.error(t("inspector.noEdits"));
       return;
     }
     setApplying(true);
@@ -92,6 +133,14 @@ export function InspectorPanel({
         style,
         pages,
         pageEdits,
+        formatWarning: (kind, params) => {
+          const key = kind === "missingPageId"
+            ? "inspector.warningMissingPageId"
+            : kind === "missingBubbles"
+              ? "inspector.warningMissingBubbles"
+              : "inspector.warningNoEditsApplied";
+          return t(key, params);
+        },
       });
       for (const pageResult of result.pages) {
         // updatePageBubbles already drops edits for this pageNumber.
@@ -116,14 +165,14 @@ export function InspectorPanel({
       }
       if (result.totalApplied > 0) {
         toast.success(
-          `Đã áp dụng ${result.totalApplied} chỉnh sửa · ${result.pages.length} trang render lại`,
+          t("inspector.applied", { edits: result.totalApplied, pages: result.pages.length }),
         );
       }
       if (result.warnings.length > 0) {
         toast.warning(result.warnings.join(" "), { duration: 8000 });
       }
       if (result.totalApplied === 0 && result.warnings.length === 0) {
-        toast.error("Không áp dụng được chỉnh sửa nào");
+        toast.error(t("inspector.applyFailed"));
       }
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
@@ -134,12 +183,12 @@ export function InspectorPanel({
 
   async function handleExport() {
     if (!folderPath.trim()) {
-      toast.error("Chọn thư mục trước");
+      toast.error(t("inspector.selectFolder"));
       return;
     }
     if (totalEdits > 0) {
       toast.error(
-        `${totalEdits} chỉnh sửa chưa lưu. Áp dụng & render trước khi export.`,
+        t("inspector.unsavedBeforeExport", { count: totalEdits }),
       );
       return;
     }
@@ -151,7 +200,7 @@ export function InspectorPanel({
         target_lang: targetLanguage,
       });
       toast.success(
-        `Đã export: ${result.archive_path} · ${result.rendered_count ?? 0} render · ${result.preserved_count ?? 0} giữ gốc`,
+        t("inspector.exported", { path: result.archive_path, rendered: result.rendered_count ?? 0, preserved: result.preserved_count ?? 0 }),
       );
       const warnings = result.warnings ?? [];
       if (warnings.length > 0) {
@@ -164,25 +213,65 @@ export function InspectorPanel({
     }
   }
 
+  const collapsed = useInspectorCollapsed();
+  const CollapseIcon = collapsed ? PanelRightOpen : PanelRightClose;
+
   return (
     <aside
-      className="flex w-[360px] shrink-0 flex-col border-l border-border bg-card"
-      aria-label="So sánh bản dịch"
+      className={cn(
+        "flex shrink-0 flex-col overflow-hidden border-l border-border bg-card transition-[width] duration-[180ms] ease-out",
+        collapsed ? "w-12" : "w-[360px]",
+      )}
+      aria-label={t("inspector.title")}
     >
+      {collapsed ? (
+        <div className="flex flex-1 flex-col items-center gap-2 py-2">
+          <button
+            type="button"
+            onClick={() => setInspectorCollapsed(false)}
+            aria-label={t("inspector.expand")}
+            className="flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <CollapseIcon className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          {bubbles.length > 0 ? (
+            <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
+              {bubbles.length}
+            </span>
+          ) : null}
+          <span
+            className="mt-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground [writing-mode:vertical-rl]"
+            aria-hidden="true"
+          >
+            {t("inspector.title")}
+          </span>
+        </div>
+      ) : (
+        <>
       <header className="flex h-11 items-center justify-between border-b border-border bg-card px-4">
         <h2 className="text-[13px] font-semibold tracking-tight text-foreground">
-          So sánh bản dịch
+          {t("inspector.title")}
         </h2>
-        <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-          {bubbles.length} phân đoạn
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+            {t("inspector.segmentCount", { count: bubbles.length })}
+          </span>
+          <button
+            type="button"
+            onClick={() => setInspectorCollapsed(true)}
+            aria-label={t("inspector.collapse")}
+            className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <CollapseIcon className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       {showEditor ? (
         <>
           <div className="flex border-b border-border bg-muted/40 font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
-            <div className="w-1/2 border-r border-border px-3 py-2">Vùng / gốc</div>
-            <div className="w-1/2 px-3 py-2">Bản dịch ({targetLanguage.toUpperCase()})</div>
+            <div className="w-1/2 border-r border-border px-3 py-2">{t("inspector.sourceColumn")}</div>
+            <div className="w-1/2 px-3 py-2">{t("inspector.translationColumn", { language: targetLanguage.toUpperCase() })}</div>
           </div>
           <div className="flex-1 overflow-y-auto">
             {bubbles.map((bubble) => {
@@ -198,7 +287,7 @@ export function InspectorPanel({
                   </div>
                   <div className="w-1/2 p-3">
                     <textarea
-                      aria-label={`Bản dịch cho bubble ${bubble.id}`}
+                      aria-label={t("inspector.translationAria", { id: bubble.id })}
                       value={text}
                       disabled={busy}
                       onChange={(event) =>
@@ -229,10 +318,10 @@ export function InspectorPanel({
       <footer className="flex flex-col gap-2 border-t border-border p-4">
         <div className="flex items-center justify-between gap-2">
           <label className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
-            Định dạng
+            {t("inspector.format")}
           </label>
           <select
-            aria-label="Định dạng export"
+            aria-label={t("inspector.exportFormat")}
             value={format}
             onChange={(event) => setFormat(event.target.value as ExportFormat)}
             disabled={busy}
@@ -250,7 +339,7 @@ export function InspectorPanel({
             disabled={busy}
             className="w-full"
           >
-            {applying ? "Đang áp dụng…" : `Áp dụng & render (${totalEdits})`}
+            {applying ? t("inspector.applying") : t("inspector.apply", { count: totalEdits })}
           </Button>
         ) : null}
         <Button
@@ -260,17 +349,19 @@ export function InspectorPanel({
           disabled={busy}
           className="w-full"
         >
-          {exporting ? "Đang export…" : "Xuất file"}
+          {exporting ? t("inspector.exporting") : t("inspector.export")}
         </Button>
         {totalEdits > 0 ? (
           <p
             className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-700 dark:text-amber-400"
             role="status"
           >
-            {totalEdits} chỉnh sửa chưa lưu. Export bị chặn — bấm Áp dụng & render trước.
+            {t("inspector.exportBlocked", { count: totalEdits })}
           </p>
         ) : null}
       </footer>
+        </>
+      )}
     </aside>
   );
 }
