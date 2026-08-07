@@ -1,8 +1,12 @@
 # Manga Translator
 
-Desktop app + Python pipeline for translating Japanese or English manga pages
-to Vietnamese. Korean and Chinese OCR are also exposed as experimental source
-options.
+Desktop app + Python pipeline for translating **Japanese manga** to Vietnamese.
+Japanese is the primary, actively optimized path: its workflow uses Comic ONNX
+for text-region detection and MangaOCR for recognition.
+
+English is available only as a convenience, best-effort source option. It is
+not a primary target for OCR accuracy, reading-order handling, or translation
+quality. Korean and Simplified Chinese are likewise experimental OCR options.
 
 Pipeline: Phase A detect/OCR/inpaint once per source page → Phase B translate/render per target language → ZIP/CBZ export.
 
@@ -17,6 +21,17 @@ UI: Tauri 2 desktop shell hosting a Next.js + shadcn frontend. FastAPI backend s
   API calls. EasyOCR models for English, Korean, and Simplified Chinese are
   bundled for offline use.
 - API key from at least one LLM provider.
+
+## Translation scope
+
+The project is designed first and foremost for Japanese manga. For the most
+reliable results, select `Nguồn: Nhật` and the appropriate Japanese reading
+direction for the source chapter.
+
+`Nguồn: Anh` exists for occasional English pages, but should be treated as a
+secondary fallback rather than a fully tuned English-comics pipeline. It uses
+left-to-right ordering and EasyOCR-based recognition, so dense lettering,
+stylized fonts, and complex English layouts may require more manual review.
 
 ## Setup
 
@@ -119,12 +134,12 @@ The settings UI (Cài đặt tab) writes `config.json`. In dev mode this file li
 Translate cache (`translations.db`) and output images follow the same rule.
 
 Before starting a chapter, choose the source language and reading direction in
-the Workspace sidebar. English pages must use `Nguồn: Anh` + `Trái → phải` so
-Phase A uses left-to-right ordering. English, Korean, and Simplified Chinese
-use one full-page Comic ONNX pass, bounded multi-scale tiles, and a
-language-specific EasyOCR CRAFT pass fused as secondary evidence. EasyOCR also
-recognizes the resulting crops. Japanese keeps Comic ONNX detection and
-MangaOCR recognition.
+the Workspace sidebar. The primary Japanese path uses Comic ONNX detection and
+MangaOCR recognition. For occasional English pages, select `Nguồn: Anh` +
+`Trái → phải` so Phase A uses left-to-right ordering. English, Korean, and
+Simplified Chinese are secondary/experimental paths: they use one full-page
+Comic ONNX pass, bounded multi-scale tiles, and a language-specific EasyOCR
+CRAFT pass fused as secondary evidence. EasyOCR recognizes the resulting crops.
 
 The desktop shell reads the bundled models from its resource directory and
 passes that path to the sidecar as
