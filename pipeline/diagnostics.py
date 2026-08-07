@@ -66,12 +66,23 @@ def _validation_payload(structured_outcome: Any | None) -> dict[str, Any]:
             for region_id in (getattr(structured_outcome, "preserve_source", {}) or {})
         )
     errors = list(getattr(structured_outcome, "errors", ()) or ())
+    qa_results = getattr(structured_outcome, "qa_results", {}) or {}
+    qa_failed = sorted(
+        str(region_id)
+        for region_id, result in qa_results.items()
+        if str((result or {}).get("verdict", "")) != "pass"
+    )
     return {
         "status": str(getattr(structured_outcome, "status", "not_run")),
         "attempts": int(getattr(structured_outcome, "attempts", 0) or 0),
         "cache_hit": bool(getattr(structured_outcome, "cache_hit", False)),
         "error_codes": list(dict.fromkeys(str(error) for error in errors)),
         "affected_region_ids": affected,
+        "semantic_qa": {
+            "checked": len(qa_results),
+            "failed": len(qa_failed),
+            "failed_region_ids": qa_failed,
+        },
     }
 
 

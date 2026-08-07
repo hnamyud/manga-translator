@@ -358,13 +358,13 @@ for (const contract of [
   "metadataRefreshError",
   "reviewOverrideRegionIds",
   "FORCEABLE_REVIEW_REASONS",
-  "Duyệt & render",
-  "Duyệt tất cả & render",
+  't("regionCard.approve")',
+  't("translate.approveAll")',
   "matchFont",
   "withRegionFontOverride",
   "missing_glyphs",
   'font_source: "override"',
-  "Đổi font & render",
+  't("regionCard.changeFont")',
   "&v=${artifactVersion}",
 ]) {
   if (!translateSrc.includes(contract)) {

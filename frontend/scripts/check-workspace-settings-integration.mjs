@@ -54,7 +54,7 @@ if (!/onClick=\{handlePickFolder\}[\s\S]*?disabled=\{running\}/.test(sidebar)) {
   throw new Error("The native folder picker must not change chapters while a job is running.");
 }
 
-if (!sidebar.includes("Render lại trang") || !sidebar.includes("regeneratePage")) {
+if (!sidebar.includes("sidebar.rerender") || !sidebar.includes("regeneratePage")) {
   throw new Error("workspace sidebar must expose single-page regenerate");
 }
 

@@ -54,7 +54,7 @@ if (!inpaint.includes("usePageMetadataEditor") || !inpaint.includes("RegionField
   throw new Error("Inpaint workbench must use metadata-backed region editor.");
 }
 
-if (!inpaint.includes("Tạo lại từ metadata") || !(inpaint.includes("mask_debug_path") || (inpaint.includes("buildPreviewOptions") && stageWorkbench.includes("mask_debug_path")))) {
+if (!inpaint.includes('t("inpaint.regenerate")') || !(inpaint.includes("mask_debug_path") || (inpaint.includes("buildPreviewOptions") && stageWorkbench.includes("mask_debug_path")))) {
   throw new Error("Inpaint workbench must regenerate and preview mask artifacts.");
 }
 
@@ -66,7 +66,7 @@ if (!apiClient.includes("ApiError")) {
   throw new Error("API client must expose structured API failures for rerun confirmation.");
 }
 
-if (!ocr.includes("Chạy lại Phase A") || !ocr.includes("window.confirm")) {
+if (!ocr.includes('t("ocr.rerun")') || !ocr.includes("window.confirm")) {
   throw new Error("OCR workbench must expose a confirmed per-page Phase A re-run action.");
 }
 
@@ -74,7 +74,7 @@ if (!ocr.includes("onPageBubblesChange(") || !ocr.includes("result.bubbles")) {
   throw new Error("OCR re-detect must replace the parent PageResult bubble list.");
 }
 
-if (!ocr.includes("Bản dịch tay") || !ocr.includes("updateRegionTranslation")) {
+if (!ocr.includes('"ocr.manualTranslation"') || !ocr.includes("updateRegionTranslation")) {
   throw new Error("OCR workbench must save manual translations through metadata.");
 }
 
@@ -86,7 +86,7 @@ if (!translate.includes("usePageMetadataEditor") || !translate.includes("updateR
   throw new Error("Translate workbench must persist translations through metadata.");
 }
 
-if (!translate.includes("Save translations") || !translate.includes("Render lại") || !translate.includes("Dịch thiếu")) {
+if (!translate.includes('t("translate.save")') || !translate.includes('t("translate.render")') || !translate.includes('t("translate.translateMissing")')) {
   throw new Error("Translate workbench must expose save, render, and translate-missing actions.");
 }
 
@@ -94,7 +94,7 @@ if (translate.includes("Chỉnh sửa chỉ lưu local")) {
   throw new Error("Translate workbench must not claim edits are local-only.");
 }
 
-if (!regionEditor.includes("Review:") || !regionEditor.includes("processing_state")) {
+if (!regionEditor.includes('t("regionEditor.review"') || !regionEditor.includes("processing_state")) {
   throw new Error("Region editor must expose safe processing state and review reasons.");
 }
 

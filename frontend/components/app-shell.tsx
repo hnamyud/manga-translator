@@ -6,12 +6,14 @@ import { NavRail } from "@/components/nav-rail";
 import { View } from "@/components/views";
 import { CommandPalette } from "@/components/command-palette";
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts";
+import { useI18n } from "@/components/i18n-provider";
 
 export function AppShell({
   children,
 }: {
   children: (view: View, ui: { focusMode: boolean }) => ReactNode;
 }) {
+  const { t } = useI18n();
   const [view, setView] = useState<View>("workspace");
   const [focusMode, setFocusMode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -62,12 +64,12 @@ export function AppShell({
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         items={[
-          { id: "workspace", label: "Mở Tệp tin", hint: "1", run: () => setView("workspace") },
-          { id: "ocr", label: "Mở OCR", hint: "2", run: () => setView("ocr") },
-          { id: "inpaint", label: "Mở Inpaint", hint: "3", run: () => setView("inpaint") },
-          { id: "translate", label: "Mở Dịch", hint: "4", run: () => setView("translate") },
-          { id: "settings", label: "Mở Cài đặt", hint: "5", run: () => setView("settings") },
-          { id: "focus", label: "Bật/tắt tập trung", hint: "F", run: () => setFocusMode((v) => !v) },
+          { id: "workspace", label: t("command.openWorkspace"), hint: "1", run: () => setView("workspace") },
+          { id: "ocr", label: t("command.openOcr"), hint: "2", run: () => setView("ocr") },
+          { id: "inpaint", label: t("command.openInpaint"), hint: "3", run: () => setView("inpaint") },
+          { id: "translate", label: t("command.openTranslate"), hint: "4", run: () => setView("translate") },
+          { id: "settings", label: t("command.openSettings"), hint: "5", run: () => setView("settings") },
+          { id: "focus", label: t("command.toggleFocus"), hint: "F", run: () => setFocusMode((v) => !v) },
         ]}
       />
     </div>

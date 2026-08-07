@@ -4,6 +4,7 @@ export type ExportFormat = "ZIP" | "CBZ";
 export type SourceLanguage = "ja" | "en" | "ko" | "zh";
 export type TargetLanguage = "vi" | "en" | "es" | "fr" | "de" | "pt" | "id" | "it";
 export type ReadingDirection = "rtl" | "ltr";
+export type UiLanguage = "vi" | "en";
 
 export type EasyOcrSettings = {
   device: "cpu";
@@ -68,6 +69,16 @@ export type Settings = {
   default_provider: Provider;
   default_style: Style;
   default_target_language?: TargetLanguage;
+  ui_language?: UiLanguage;
+  context?: {
+    scene_persona_enabled?: boolean;
+    rolling_state_enabled?: boolean;
+  };
+  semantic_qa?: {
+    mode?: "off" | "risk_only" | "all";
+    fail_closed?: boolean;
+    sample_rate?: number;
+  };
 };
 
 export type FontProfile = {
@@ -116,7 +127,69 @@ export type ChapterContext = {
   canonical_names: ChapterTerm[];
   register: Record<string, string>;
   locked_register: string[];
+  persona_defaults?: Record<string, string>;
+  persona_cards?: PersonaCard[];
+  scenes?: SceneContext[];
+  rolling_checkpoints?: Record<string, RollingCheckpoint>;
+  term_drift?: TermDrift[];
+  persona_version?: number;
+  scene_version?: number;
+  rolling_state_version?: number;
   context_hash?: string;
+};
+
+export type PersonaRelationship = {
+  id: string;
+  listener_id: string | null;
+  from_scene_order: number;
+  to_scene_order: number | null;
+  self_reference: string;
+  address_term: string;
+  politeness: string;
+  tone: string;
+  confidence: number;
+  locked: boolean;
+};
+
+export type PersonaCard = {
+  id: string;
+  canonical_name: string;
+  aliases: string[];
+  default_voice: Record<string, string>;
+  locked: boolean;
+  legacy_review?: boolean;
+  relationships: PersonaRelationship[];
+};
+
+export type SceneContext = {
+  id: string;
+  order: number;
+  region_ids: string[];
+  participants: string[];
+  attributions: Array<{ region_id: string; speaker_id: string; listener_id: string | null; confidence: number; locked: boolean }>;
+  summary: string;
+  locked: boolean;
+};
+
+export type RollingCheckpoint = {
+  scene_id: string;
+  summary: string;
+  participants: string[];
+  active_speaker: string;
+  mood: string;
+  open_references: string[];
+  stale: boolean;
+};
+
+export type TermDrift = {
+  id: string;
+  kind: "glossary" | "canonical_names" | string;
+  source: string;
+  target: string;
+  conflicts_with: string[];
+  similarity: number;
+  reason: string;
+  status: "pending" | "merge_alias" | "keep_separate" | "replace" | "rejected";
 };
 
 export type BubbleTranslation = {
@@ -201,6 +274,12 @@ export type ProcessingSummary = {
   preserved_count?: number;
   review_count?: number;
   warnings?: string[];
+  warning_descriptors?: LocalizedMessage[];
+};
+
+export type LocalizedMessage = {
+  key: string;
+  params: Record<string, string | number | boolean>;
 };
 
 export type PageDiagnosticCounts = {
@@ -282,6 +361,7 @@ export type JobEvent = {
   page?: number | null;
   total?: number | null;
   message: string;
+  message_descriptor?: LocalizedMessage | null;
   image_path?: string | null;
   progress: number;
   page_name?: string | null;
@@ -289,6 +369,7 @@ export type JobEvent = {
   source_image_path?: string | null;
   bubbles?: BubbleTranslation[] | null;
   error?: string | null;
+  error_descriptor?: LocalizedMessage | null;
   diagnostics?: PageDiagnostics | null;
   target_language?: TargetLanguage | string | null;
   job_kind?: JobKind | null;
@@ -506,6 +587,7 @@ export async function saveChapterContext(
   sourceLang: SourceLanguage,
   targetLang: TargetLanguage,
   context: ChapterContext,
+  baseContextHash?: string,
 ): Promise<ChapterContext> {
   return requestJson<ChapterContext>("/api/chapters/context", {
     method: "PUT",
@@ -514,6 +596,7 @@ export async function saveChapterContext(
       source_lang: sourceLang,
       target_lang: targetLang,
       context,
+      base_context_hash: baseContextHash,
     }),
   });
 }

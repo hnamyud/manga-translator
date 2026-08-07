@@ -25,6 +25,9 @@ class SettingsResponse(BaseModel):
     default_provider: str
     default_style: str
     default_target_language: str = "vi"
+    ui_language: Literal["vi", "en"] = "vi"
+    context: dict = Field(default_factory=dict)
+    semantic_qa: dict = Field(default_factory=dict)
 
     @field_validator("default_target_language")
     @classmethod
@@ -43,6 +46,9 @@ class SaveSettingsRequest(BaseModel):
     default_provider: str = "anthropic"
     default_style: str = "scanlation"
     default_target_language: str = "vi"
+    ui_language: Literal["vi", "en"] = "vi"
+    context: dict = Field(default_factory=dict)
+    semantic_qa: dict = Field(default_factory=dict)
 
     @field_validator("default_target_language")
     @classmethod
@@ -183,14 +189,23 @@ class PageDiagnostics(BaseModel):
     )
 
 
+class LocalizedMessage(BaseModel):
+    """A stable client-side localization descriptor with a raw-text fallback."""
+
+    key: str
+    params: dict[str, str | int | float | bool] = Field(default_factory=dict)
+
+
 class JobEvent(BaseModel):
     type: str
     job_id: str
     page: int | None = None
     total: int | None = None
     message: str = ""
+    message_descriptor: LocalizedMessage | None = None
     image_path: str | None = None
     error: str | None = None
+    error_descriptor: LocalizedMessage | None = None
     progress: float = Field(default=0.0, ge=0.0, le=1.0)
     page_name: str | None = None
     source_image_path: str | None = None
@@ -206,6 +221,24 @@ class JobEvent(BaseModel):
     @classmethod
     def validate_target_language(cls, value: str | None) -> str | None:
         return None if value is None else canonical_target_language(value)
+
+    @model_validator(mode="after")
+    def supply_message_descriptor(self) -> JobEvent:
+        if self.message_descriptor is None:
+            params: dict[str, str | int | float | bool] = {}
+            if self.page is not None:
+                params["page"] = self.page
+            if self.total is not None:
+                params["total"] = self.total
+            if self.page_name:
+                params["pageName"] = self.page_name
+            if self.job_kind:
+                params["jobKind"] = self.job_kind
+            self.message_descriptor = LocalizedMessage(
+                key=f"job.{self.job_kind or 'generic'}.{self.type}",
+                params=params,
+            )
+        return self
 
 
 class ExportRequest(BaseModel):
@@ -225,6 +258,7 @@ class ExportResponse(BaseModel):
     preserved_count: int = 0
     review_count: int = 0
     warnings: list[str] = Field(default_factory=list)
+    warning_descriptors: list[LocalizedMessage] = Field(default_factory=list)
 
 
 class SavePageMetadataRequest(BaseModel):
@@ -282,6 +316,7 @@ class SaveChapterContextRequest(BaseModel):
     context: dict
     source_lang: Literal["ja", "en", "ko", "zh"] | None = None
     target_lang: str | None = None
+    base_context_hash: str | None = Field(default=None, min_length=8, max_length=128)
 
     @field_validator("target_lang")
     @classmethod

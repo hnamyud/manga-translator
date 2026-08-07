@@ -9,6 +9,7 @@ from pipeline.chapter_context import (
     chapter_sources,
     chunk_chapter_sources,
     context_window_hash,
+    scene_context_window_payload,
     page_source_from_metadata,
 )
 from pipeline.models import PageMetadata, Region
@@ -194,3 +195,49 @@ def test_entity_prompt_carries_chunk_limits_as_observable_payload():
     assert '"source_char_count": 3' in prompt
     assert '"page_ids": [' in prompt
     assert "TEXT-ONLY" in prompt
+
+
+def test_legacy_register_migrates_to_persona_and_scene_window_falls_back_safely():
+    context = ChapterContext.from_dict(
+        {
+            "schema_version": 1,
+            "source_language": "ja",
+            "target_language": "vi",
+            "canonical_names": {"ミカ": "Mika"},
+            "register": {"default": "thân mật", "ミカ": "cộc lốc"},
+        }
+    )
+    page = _page("001", "ミカだ")
+
+    assert context.schema_version == 2
+    assert context.persona_defaults["default_voice"] == "thân mật"
+    assert context.persona_cards
+    assert scene_context_window_payload(context, [page], page) is None
+
+
+def test_scene_persona_requires_confident_speaker_and_uses_relationship_timeline():
+    page = _page("001", "待って")
+    region_id = page.regions[0].id
+    context = ChapterContext(
+        persona_cards=[
+            {
+                "id": "mika",
+                "canonical_name": "Mika",
+                "aliases": ["ミカ"],
+                "relationships": [{"listener_id": None, "from_scene_order": 0, "address_term": "cậu", "locked": True}],
+            }
+        ],
+        scenes=[
+            {
+                "id": "scene_1",
+                "order": 0,
+                "region_ids": [region_id],
+                "attributions": [{"region_id": region_id, "speaker_id": "mika", "confidence": 0.9}],
+            }
+        ],
+    )
+
+    payload = scene_context_window_payload(context, [page], page)
+
+    assert payload is not None
+    assert payload["persona_by_region"][region_id]["register"]["address_term"] == "cậu"

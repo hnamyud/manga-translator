@@ -76,7 +76,7 @@ if (!ocrWorkbench.includes("usePageMetadataEditor")) {
   throw new Error("ocr-workbench must use the metadata-backed editor.");
 }
 
-if (!ocrWorkbench.includes("onStartOcr") || !ocrWorkbench.includes("Chạy Phase A")) {
+if (!ocrWorkbench.includes("onStartOcr") || !ocrWorkbench.includes('t("ocr.run")')) {
   throw new Error("ocr-workbench must expose the chapter Phase A action.");
 }
 
@@ -86,7 +86,7 @@ if (ocrWorkbench.includes("regeneratePage")) {
 
 const regionEditor = readFileSync(new URL("../components/region-fields-editor.tsx", import.meta.url), "utf8");
 
-if (!ocrWorkbench.includes("Bản dịch tay") || !(ocrWorkbench.includes("RegionFieldsEditor") && regionEditor.includes("source_text") && regionEditor.includes("Metadata nâng cao"))) {
+if (!ocrWorkbench.includes('"ocr.manualTranslation"') || !(ocrWorkbench.includes("RegionFieldsEditor") && regionEditor.includes("source_text") && regionEditor.includes('t("regionEditor.advanced")'))) {
   throw new Error("ocr-workbench must expose source text, manual translation, and advanced geometry editors (via RegionFieldsEditor).");
 }
 

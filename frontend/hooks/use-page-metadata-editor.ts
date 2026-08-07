@@ -13,6 +13,7 @@ import {
   Style,
   TargetLanguage,
 } from "@/lib/api-client";
+import { useI18n } from "@/components/i18n-provider";
 
 type JsonField = "bbox" | "bubble_bbox" | "render_polygon" | "text_boxes" | "render" | "translation_segments";
 
@@ -27,6 +28,7 @@ export function usePageMetadataEditor({
   initialArtifacts: PageArtifacts;
   sourceLanguage: SourceLanguage;
 }) {
+  const { t } = useI18n();
   const [metadata, setMetadata] = useState<PageMetadata | null>(null);
   const [artifacts, setArtifacts] = useState<PageArtifacts>(initialArtifacts);
   const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null);
@@ -125,7 +127,7 @@ export function usePageMetadataEditor({
     } catch {
       setJsonErrors((current) => ({
         ...current,
-        [`${regionId}:${field}`]: `${field} phải là JSON hợp lệ trước khi lưu.`,
+        [`${regionId}:${field}`]: t("metadata.invalidJsonField", { field }),
       }));
     }
   }
@@ -133,7 +135,7 @@ export function usePageMetadataEditor({
   async function saveMetadata() {
     if (!metadata) return null;
     if (hasJsonErrors) {
-      const message = "Sửa JSON không hợp lệ trước khi lưu.";
+      const message = t("metadata.fixJsonBeforeSave");
       setStatus(message);
       throw new Error(message);
     }
@@ -147,7 +149,7 @@ export function usePageMetadataEditor({
       setSelectedRegionId((current) => current ?? firstRegionId(saved));
       setJsonDrafts({});
       setJsonErrors({});
-      setStatus("Đã lưu metadata.");
+      setStatus(t("metadata.saved"));
       return saved;
     } finally {
       setSaving(false);
@@ -170,7 +172,7 @@ export function usePageMetadataEditor({
     reviewOverrideRegionIds?: Array<string | number>;
   }) {
     if (hasJsonErrors) {
-      const message = "Sửa JSON không hợp lệ trước khi regenerate.";
+      const message = t("metadata.fixJsonBeforeRender");
       setStatus(message);
       throw new Error(message);
     }
@@ -215,7 +217,7 @@ export function usePageMetadataEditor({
         setSelectedRegionId((current) => current ?? firstRegionId(fetched));
       } catch (exc) {
         const detail = exc instanceof Error ? exc.message : String(exc);
-        metadataRefreshError = `Đã render nhưng không tải lại được metadata: ${detail}`;
+        metadataRefreshError = t("metadata.refreshFailed", { error: detail });
       }
       setJsonDrafts({});
       setJsonErrors({});
@@ -223,16 +225,15 @@ export function usePageMetadataEditor({
       if (metadataRefreshError) {
         warnings.push(metadataRefreshError);
       }
-      setStatus(warnings.length > 0 ? warnings.join(" ") : "Đã tạo lại trang từ metadata.");
+      setStatus(warnings.length > 0 ? warnings.join(" ") : t("metadata.regenerated"));
 
       return { ...result, warnings, metadata: refreshed, metadataRefreshError };
     } catch (exc) {
       if (metadataOverridePersisted) {
         const detail = exc instanceof Error ? exc.message : String(exc);
-        throw new Error(
-          `Đã lưu metadata trước khi render, nhưng render thất bại: ${detail}`,
-          { cause: exc },
-        );
+        throw new Error(t("metadata.renderFailedAfterSave", { error: detail }), {
+          cause: exc,
+        });
       }
       throw exc;
     } finally {

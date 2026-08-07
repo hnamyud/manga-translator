@@ -3,7 +3,7 @@ import pytest
 from types import SimpleNamespace
 
 from backend.main import app, job_manager
-from backend.schemas import BubbleTranslation
+from backend.schemas import BubbleTranslation, JobEvent
 
 
 def test_health_returns_ok():
@@ -68,6 +68,84 @@ def test_settings_round_trip(monkeypatch):
     assert response.json()["default_style"] == "literal"
     assert saved["iopaint_port"] == 8082
     assert saved["default_target_language"] == "fr"
+
+
+def test_settings_ui_language_defaults_to_vietnamese_for_legacy_config(monkeypatch):
+    monkeypatch.setattr("backend.main.config.load", lambda: {
+        "providers": {"anthropic": {"api_key": "", "default_model": "claude-test"}},
+        "iopaint_port": 8081,
+        "default_provider": "anthropic",
+        "default_style": "scanlation",
+    })
+    monkeypatch.setattr("backend.main.resolve_font_profile", lambda *args, **kwargs: None)
+
+    response = TestClient(app).get("/api/settings")
+
+    assert response.status_code == 200
+    assert response.json()["ui_language"] == "vi"
+
+
+def test_settings_invalid_saved_ui_language_falls_back_to_vietnamese(monkeypatch):
+    monkeypatch.setattr("backend.main.config.load", lambda: {
+        "providers": {"anthropic": {"api_key": "", "default_model": "claude-test"}},
+        "iopaint_port": 8081,
+        "default_provider": "anthropic",
+        "default_style": "scanlation",
+        "ui_language": "fr",
+    })
+    monkeypatch.setattr("backend.main.resolve_font_profile", lambda *args, **kwargs: None)
+
+    response = TestClient(app).get("/api/settings")
+
+    assert response.status_code == 200
+    assert response.json()["ui_language"] == "vi"
+
+
+def test_settings_persists_english_ui_language(monkeypatch):
+    saved = {}
+    monkeypatch.setattr("backend.main.config.save", lambda cfg: saved.update(cfg))
+
+    response = TestClient(app).put("/api/settings", json={
+        "providers": {"anthropic": {"api_key": "", "default_model": "claude-test"}},
+        "iopaint_port": 8081,
+        "default_provider": "anthropic",
+        "default_style": "scanlation",
+        "default_target_language": "vi",
+        "ui_language": "en",
+    })
+
+    assert response.status_code == 200
+    assert response.json()["ui_language"] == "en"
+    assert saved["ui_language"] == "en"
+
+
+def test_settings_rejects_unknown_ui_language():
+    response = TestClient(app).put("/api/settings", json={
+        "providers": {"anthropic": {"api_key": "", "default_model": "claude-test"}},
+        "iopaint_port": 8081,
+        "default_provider": "anthropic",
+        "default_style": "scanlation",
+        "default_target_language": "vi",
+        "ui_language": "fr",
+    })
+
+    assert response.status_code == 422
+
+
+def test_job_event_includes_localization_descriptor_without_breaking_message():
+    event = JobEvent(
+        type="ocr_started",
+        job_id="job-1",
+        page=2,
+        total=5,
+        message="OCR ...",
+        job_kind="ocr",
+    )
+
+    assert event.message == "OCR ..."
+    assert event.message_descriptor is not None
+    assert event.message_descriptor.key == "job.ocr.ocr_started"
+    assert event.message_descriptor.params == {"page": 2, "total": 5, "jobKind": "ocr"}
 
 
 def test_target_preference_patch_preserves_newer_provider_and_render_settings(

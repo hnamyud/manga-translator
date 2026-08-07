@@ -9,6 +9,7 @@ import {
   setThemeMode,
   subscribeThemeMode,
 } from "@/lib/theme";
+import { useI18n } from "@/components/i18n-provider";
 
 const APP_VERSION = "v1.0";
 
@@ -19,6 +20,7 @@ export function TopAppBar({
   focusMode?: boolean;
   onToggleFocus?: () => void;
 }) {
+  const { t } = useI18n();
   const themeMode = useSyncExternalStore(
     subscribeThemeMode,
     getThemeMode,
@@ -27,10 +29,8 @@ export function TopAppBar({
 
   const isDark = themeMode === "dark";
   const Icon = isDark ? Sun : Moon;
-  const label = isDark
-    ? "Chuyển sang Light mode"
-    : "Chuyển sang Dark mode";
-  const focusLabel = focusMode ? "Thoát" : "Tập trung";
+  const label = isDark ? t("app.switchToLight") : t("app.switchToDark");
+  const focusLabel = focusMode ? t("app.exitFocus") : t("app.focus");
 
   return (
     <header className="flex h-11 shrink-0 items-center justify-between border-b border-border bg-card px-3">

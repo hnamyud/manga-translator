@@ -47,7 +47,40 @@ npm install
 
 ## Run (dev mode)
 
-Three terminals.
+### Start backend and frontend with the PowerShell script
+
+After completing the Python and frontend setup, run this command from the
+project root:
+
+```powershell
+.\run-dev.ps1
+```
+
+The script starts the FastAPI backend and Next.js frontend in two separate
+PowerShell windows. The default addresses are:
+
+- Frontend: `http://localhost:3000`
+- Backend API and Swagger: `http://127.0.0.1:8000/docs`
+
+If PowerShell blocks local scripts, run it for this invocation only:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run-dev.ps1
+```
+
+You can choose different ports when the defaults are already in use:
+
+```powershell
+.\run-dev.ps1 -BackendPort 8001 -FrontendPort 3001
+```
+
+The script requires `frontend\node_modules`; run `npm install` in `frontend`
+first if it reports that the directory is missing. It uses
+`.venv\Scripts\python.exe` when available, otherwise `py -3.11`.
+
+### Run services manually
+
+Use separate terminals for the following commands.
 
 ### Terminal 1 — Backend
 

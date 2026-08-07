@@ -1,5 +1,6 @@
 import { PageMetadata, Region } from "@/lib/api-client";
 import { effectiveReviewReasons, needsReview } from "@/lib/review-approval";
+import type { UiLanguage } from "@/lib/i18n";
 
 export type RegionFilter = "all" | "review" | "untranslated" | "translated" | "sfx";
 
@@ -50,6 +51,54 @@ export const QUALITY_LABELS: Record<string, string> = {
   review: "Cần review",
   preserved: "Giữ nguyên",
 };
+
+const EN_REGION_FILTER_LABELS: Record<RegionFilter, string> = {
+  all: "All", review: "Needs review", untranslated: "Untranslated", translated: "Translated", sfx: "SFX",
+};
+const EN_REGION_TYPE_LABELS: Record<string, string> = {
+  dialogue: "Dialogue", ambient: "Ambient text", sfx: "SFX",
+};
+const EN_REVIEW_REASON_LABELS: Record<string, string> = {
+  translation_invalid: "Translation failed validation",
+  translation_unverified: "Translation is not fully verified",
+  low_confidence: "Low region detection confidence",
+  missing_text_boxes: "No text boxes found",
+  bubble_unverified: "Speech bubble boundary is unverified",
+  fallback_only: "Detected only by the fallback detector",
+  fallback_detection: "Detected only by the fallback detector",
+  class_conflict: "Detectors disagree on classification",
+  ambient_sfx_ambiguous: "Could be ambient text or SFX",
+  ambiguous_owner: "Text region has no confirmed bubble owner",
+  mask_incomplete: "Text removal mask may be incomplete",
+  mask_invalid: "Text removal mask is invalid",
+  layout_unfit: "Translation does not fit the render region",
+  font_unavailable: "No suitable font is available",
+  rendered: "Rendered",
+};
+const EN_SKIP_REASON_LABELS: Record<string, string> = {
+  sfx_excluded: "SFX preserved",
+  empty_source: "OCR source text is empty",
+  translation_invalid: "Translation is invalid",
+  review_blocked: "Waiting for review",
+  translation_missing: "Translation missing",
+  render_failed: "Render failed",
+};
+const EN_QUALITY_LABELS: Record<string, string> = {
+  ok: "Complete", partial: "Partial", review: "Needs review", preserved: "Preserved",
+};
+
+export function regionFilterLabel(filter: RegionFilter, locale: UiLanguage): string {
+  return (locale === "en" ? EN_REGION_FILTER_LABELS : REGION_FILTER_LABELS)[filter];
+}
+export function regionTypeLabel(type: string, locale: UiLanguage): string {
+  return (locale === "en" ? EN_REGION_TYPE_LABELS : REGION_TYPE_LABELS)[type] ?? type;
+}
+export function skipReasonLabel(reason: string, locale: UiLanguage): string {
+  return (locale === "en" ? EN_SKIP_REASON_LABELS : SKIP_REASON_LABELS)[reason] ?? reason.replaceAll("_", " ");
+}
+export function qualityLabel(quality: string, locale: UiLanguage): string {
+  return (locale === "en" ? EN_QUALITY_LABELS : QUALITY_LABELS)[quality] ?? quality;
+}
 
 export const TRANSLATION_ONLY_REASONS = new Set([
   "translation_invalid",
@@ -136,17 +185,17 @@ export function matchesFilter(region: Region, filter: RegionFilter, targetLangua
   return true;
 }
 
-export function readableReason(reason: string): string {
-  return REVIEW_REASON_LABELS[reason] ?? reason.replaceAll("_", " ");
+export function readableReason(reason: string, locale: UiLanguage = "vi"): string {
+  return (locale === "en" ? EN_REVIEW_REASON_LABELS : REVIEW_REASON_LABELS)[reason] ?? reason.replaceAll("_", " ");
 }
 
-export function readableGlyphs(glyphs: string[]): string {
+export function readableGlyphs(glyphs: string[], locale: UiLanguage = "vi"): string {
   const visible = glyphs.slice(0, 8);
   const label = visible
     .map((glyph) => `“${glyph}” (U+${glyph.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")})`)
     .join(", ");
   return glyphs.length > visible.length
-    ? `${label} và ${glyphs.length - visible.length} ký tự khác`
+    ? locale === "en" ? `${label} and ${glyphs.length - visible.length} more characters` : `${label} và ${glyphs.length - visible.length} ký tự khác`
     : label;
 }
 

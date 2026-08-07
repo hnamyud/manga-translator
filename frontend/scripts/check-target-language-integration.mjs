@@ -74,7 +74,7 @@ for (const component of ["OcrWorkbench", "InpaintWorkbench", "TranslateWorkbench
   }
 }
 
-if (!sidebar.includes('aria-label="Dịch sang"') || !sidebar.includes("sameLanguage")) {
+if (!sidebar.includes('aria-label={t("sidebar.translateTo")}') || !sidebar.includes("sameLanguage")) {
   throw new Error("Sidebar must expose the target selector and block source=target.");
 }
 if (!sidebar.includes("disabled={running") || !sidebar.includes("font_support.ready")) {

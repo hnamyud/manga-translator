@@ -5,12 +5,15 @@ import { toast } from "sonner";
 import {
   ChapterContext,
   ChapterTerm,
+  PersonaCard,
+  SceneContext,
   getChapterContext,
   saveChapterContext,
   SourceLanguage,
-  SUPPORTED_TARGET_LANGUAGES,
   TargetLanguage,
 } from "@/lib/api-client";
+import { useI18n } from "@/components/i18n-provider";
+import { languageLabel } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -24,8 +27,12 @@ export function ChapterGlossaryEditor({
   sourceLanguage: SourceLanguage;
   targetLanguage: TargetLanguage;
 }) {
+  const { locale, t } = useI18n();
   const [context, setContext] = useState<ChapterContext | null>(null);
-  const [registerDraft, setRegisterDraft] = useState("{}");
+  const [activeTab, setActiveTab] = useState<"lexicon" | "persona" | "scenes" | "drift">("lexicon");
+  const [personaDefaultsDraft, setPersonaDefaultsDraft] = useState("{}");
+  const [personaCardsDraft, setPersonaCardsDraft] = useState("[]");
+  const [scenesDraft, setScenesDraft] = useState("[]");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -34,7 +41,9 @@ export function ChapterGlossaryEditor({
       .then((loaded) => {
         if (cancelled) return;
         setContext(loaded);
-        setRegisterDraft(JSON.stringify(loaded.register ?? {}, null, 2));
+        setPersonaDefaultsDraft(JSON.stringify(loaded.persona_defaults ?? {}, null, 2));
+        setPersonaCardsDraft(JSON.stringify(loaded.persona_cards ?? [], null, 2));
+        setScenesDraft(JSON.stringify(loaded.scenes ?? [], null, 2));
       })
       .catch((exc) => {
         if (!cancelled) toast.error(exc instanceof Error ? exc.message : String(exc));
@@ -55,17 +64,26 @@ export function ChapterGlossaryEditor({
 
   async function handleSave() {
     if (!context) return;
-    let register: Record<string, string>;
+    let personaDefaults: Record<string, string>;
+    let personaCards: PersonaCard[];
+    let scenes: SceneContext[];
     try {
-      const parsed: unknown = JSON.parse(registerDraft);
-      if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
-        throw new Error("register phải là JSON object");
+      const parsedDefaults: unknown = JSON.parse(personaDefaultsDraft);
+      const parsedCards: unknown = JSON.parse(personaCardsDraft);
+      const parsedScenes: unknown = JSON.parse(scenesDraft);
+      if (!parsedDefaults || Array.isArray(parsedDefaults) || typeof parsedDefaults !== "object") {
+        throw new Error(t("glossary.invalidRegisterObject"));
       }
-      register = Object.fromEntries(
-        Object.entries(parsed as Record<string, unknown>).map(([key, value]) => [key, String(value)]),
+      if (!Array.isArray(parsedCards) || !Array.isArray(parsedScenes)) {
+        throw new Error(t("glossary.invalidRegister"));
+      }
+      personaDefaults = Object.fromEntries(
+        Object.entries(parsedDefaults as Record<string, unknown>).map(([key, value]) => [key, String(value)]),
       );
+      personaCards = parsedCards as PersonaCard[];
+      scenes = parsedScenes as SceneContext[];
     } catch (exc) {
-      toast.error(exc instanceof Error ? exc.message : "Register JSON không hợp lệ");
+      toast.error(exc instanceof Error ? exc.message : t("glossary.invalidRegister"));
       return;
     }
     setSaving(true);
@@ -78,15 +96,20 @@ export function ChapterGlossaryEditor({
           ...context,
           source_language: sourceLanguage,
           target_language: targetLanguage,
-          register,
-          locked_register: Object.keys(register),
+          persona_defaults: personaDefaults,
+          persona_cards: personaCards,
+          scenes,
         },
+        context.context_hash,
       );
       setContext(saved);
-      setRegisterDraft(JSON.stringify(saved.register ?? {}, null, 2));
-      toast.success("Đã lưu glossary toàn chapter");
+      setPersonaDefaultsDraft(JSON.stringify(saved.persona_defaults ?? {}, null, 2));
+      setPersonaCardsDraft(JSON.stringify(saved.persona_cards ?? [], null, 2));
+      setScenesDraft(JSON.stringify(saved.scenes ?? [], null, 2));
+      toast.success(t("glossary.saved"));
     } catch (exc) {
-      toast.error(exc instanceof Error ? exc.message : String(exc));
+      const message = exc instanceof Error ? exc.message : String(exc);
+      toast.error(message.includes("409") ? t("glossary.contextChanged") : message);
     } finally {
       setSaving(false);
     }
@@ -95,37 +118,33 @@ export function ChapterGlossaryEditor({
   return (
     <details className="border-b border-border bg-background/60">
       <summary className="cursor-pointer px-4 py-3 font-mono text-[11px] uppercase tracking-widest text-foreground">
-        Chapter glossary {context ? `· v${context.glossary_version}` : "· đang tải"}
+        {t("glossary.title")} {context ? `· v${context.glossary_version}` : `· ${t("glossary.loading")}`}
       </summary>
       {context ? (
         <div className="space-y-5 border-t border-border p-4">
-          <TermTable
-            title="Thuật ngữ"
-            terms={context.glossary}
-            targetPlaceholder={targetLanguageLabel(targetLanguage)}
-            onChange={(updater) => updateTerms("glossary", updater)}
-          />
-          <TermTable
-            title="Tên chuẩn"
-            terms={context.canonical_names}
-            targetPlaceholder={targetLanguageLabel(targetLanguage)}
-            onChange={(updater) => updateTerms("canonical_names", updater)}
-          />
-          <label className="grid gap-2 text-xs text-muted-foreground">
-            <span>Register (JSON)</span>
-            <Textarea
-              value={registerDraft}
-              onChange={(event) => setRegisterDraft(event.target.value)}
-              className="min-h-20 font-mono text-[11px]"
-              spellCheck={false}
-            />
-          </label>
+          <div className="flex flex-wrap gap-1" role="tablist">
+            {(["lexicon", "persona", "scenes", "drift"] as const).map((tab) => (
+              <Button key={tab} type="button" size="sm" variant={activeTab === tab ? "default" : "outline"} onClick={() => setActiveTab(tab)}>
+                {t(`glossary.${tab}` as Parameters<typeof t>[0])}
+              </Button>
+            ))}
+          </div>
+          {activeTab === "lexicon" ? <>
+            <TermTable title={t("glossary.terms")} terms={context.glossary} targetPlaceholder={languageLabel(locale, targetLanguage)} onChange={(updater) => updateTerms("glossary", updater)} />
+            <TermTable title={t("glossary.canonicalNames")} terms={context.canonical_names} targetPlaceholder={languageLabel(locale, targetLanguage)} onChange={(updater) => updateTerms("canonical_names", updater)} />
+          </> : null}
+          {activeTab === "persona" ? <>
+            <JsonField label={t("glossary.personaDefaults")} value={personaDefaultsDraft} onChange={setPersonaDefaultsDraft} />
+            <JsonField label={t("glossary.personaCards")} value={personaCardsDraft} onChange={setPersonaCardsDraft} />
+          </> : null}
+          {activeTab === "scenes" ? <JsonField label={t("glossary.scenesData")} value={scenesDraft} onChange={setScenesDraft} /> : null}
+          {activeTab === "drift" ? <DriftPanel context={context} onChange={setContext} emptyLabel={t("glossary.driftNone")} /> : null}
           <div className="flex items-center justify-between gap-3">
             <p className="text-[11px] text-muted-foreground">
-              Mục đã khóa luôn thắng entity extraction tự động ở lần chạy sau.
+              {t("glossary.lockedHint")}
             </p>
             <Button size="sm" onClick={() => void handleSave()} disabled={saving}>
-              {saving ? "Đang lưu" : "Lưu glossary"}
+              {saving ? t("glossary.saving") : t("glossary.save")}
             </Button>
           </div>
         </div>
@@ -145,6 +164,7 @@ function TermTable({
   targetPlaceholder: string;
   onChange: (updater: (terms: ChapterTerm[]) => ChapterTerm[]) => void;
 }) {
+  const { t } = useI18n();
   return (
     <section className="space-y-2">
       <div className="flex items-center justify-between">
@@ -154,13 +174,13 @@ function TermTable({
           variant="outline"
           onClick={() => onChange((current) => [...current, { source: "", target: "", locked: true }])}
         >
-          Thêm
+          {t("glossary.add")}
         </Button>
       </div>
       {terms.map((term, index) => (
         <div key={`${index}:${term.source}`} className="grid grid-cols-[1fr_1fr_auto_auto] gap-2">
           <Input
-            aria-label={`${title} nguồn ${index + 1}`}
+            aria-label={t("glossary.sourceAria", { title, index: index + 1 })}
             value={term.source}
             placeholder="Source"
             onChange={(event) =>
@@ -170,7 +190,7 @@ function TermTable({
             }
           />
           <Input
-            aria-label={`${title} đích ${index + 1}`}
+            aria-label={t("glossary.targetAria", { title, index: index + 1 })}
             value={term.target}
             placeholder={targetPlaceholder}
             onChange={(event) =>
@@ -189,10 +209,10 @@ function TermTable({
                 ))
               }
             />
-            khóa
+            {t("glossary.locked")}
           </label>
           <Button size="sm" variant="ghost" onClick={() => onChange((current) => current.filter((_, itemIndex) => itemIndex !== index))}>
-            Xóa
+            {t("glossary.delete")}
           </Button>
         </div>
       ))}
@@ -200,7 +220,34 @@ function TermTable({
   );
 }
 
-function targetLanguageLabel(targetLanguage: TargetLanguage): string {
-  return SUPPORTED_TARGET_LANGUAGES.find((language) => language.code === targetLanguage)?.label
-    ?? targetLanguage.toUpperCase();
+function JsonField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <label className="grid gap-2 text-xs text-muted-foreground">
+      <span>{label}</span>
+      <Textarea value={value} onChange={(event) => onChange(event.target.value)} className="min-h-32 font-mono text-[11px]" spellCheck={false} />
+    </label>
+  );
+}
+
+function DriftPanel({ context, onChange, emptyLabel }: { context: ChapterContext; onChange: (value: ChapterContext | null) => void; emptyLabel: string }) {
+  const pending = (context.term_drift ?? []).filter((entry) => entry.status === "pending");
+  if (!pending.length) return <p className="text-xs text-muted-foreground">{emptyLabel}</p>;
+  return (
+    <div className="space-y-3">
+      {pending.map((entry) => (
+        <div key={entry.id} className="rounded border border-border p-3 text-xs">
+          <p className="font-medium text-foreground">{entry.source} → {entry.target}</p>
+          <p className="mt-1 text-muted-foreground">{entry.reason} · {(entry.similarity * 100).toFixed(0)}% · {entry.conflicts_with.join(", ")}</p>
+          <div className="mt-2 flex flex-wrap gap-1">
+            {(["merge_alias", "keep_separate", "replace", "rejected"] as const).map((status) => (
+              <Button key={status} type="button" size="sm" variant="outline" onClick={() => onChange({
+                ...context,
+                term_drift: (context.term_drift ?? []).map((candidate) => candidate.id === entry.id ? { ...candidate, status } : candidate),
+              })}>{status.replace("_", " ")}</Button>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }

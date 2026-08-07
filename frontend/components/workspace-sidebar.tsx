@@ -24,6 +24,8 @@ import {
   findNextAttentionIndex,
   pageNeedsAttention,
 } from "@/lib/page-diagnostics";
+import { useI18n } from "@/components/i18n-provider";
+import { languageLabel, sourceLanguageLabel, type TranslationKey } from "@/lib/i18n";
 
 type Props = {
   folderPath: string;
@@ -62,20 +64,21 @@ type DiagnosticBadge = {
   needsAttention: boolean;
 };
 
-const DIAGNOSTIC_QUALITY_LABELS: Record<string, string> = {
-  ok: "Đầy đủ",
-  partial: "Một phần",
-  review: "Review",
-  preserved: "Giữ gốc",
+const DIAGNOSTIC_QUALITY_LABELS: Record<string, TranslationKey> = {
+  ok: "quality.ok",
+  partial: "quality.partial",
+  review: "quality.review",
+  preserved: "quality.preserved",
 };
 
-function diagnosticBadge(page: PageResult): DiagnosticBadge | null {
+function diagnosticBadge(page: PageResult, t: ReturnType<typeof useI18n>["t"]): DiagnosticBadge | null {
   const diagnostics = page.diagnostics;
   if (!diagnostics) return null;
-  const label = DIAGNOSTIC_QUALITY_LABELS[diagnostics.quality] ?? diagnostics.quality;
+  const qualityKey = DIAGNOSTIC_QUALITY_LABELS[diagnostics.quality];
+  const label = qualityKey ? t(qualityKey) : diagnostics.quality;
   return {
     label,
-    title: `${label} · ${diagnostics.counts.translated}/${diagnostics.counts.eligible} dịch · ${diagnostics.counts.review} review · ${diagnostics.counts.preserved} giữ gốc`,
+    title: t("quality.summary", { label, ...diagnostics.counts }),
     needsAttention: diagnostics.quality !== "ok",
   };
 }
@@ -105,6 +108,7 @@ export function WorkspaceSidebar({
   onCancel,
   onPageRegenerated,
 }: Props) {
+  const { locale, t } = useI18n();
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [rerunning, setRerunning] = useState(false);
   const [ignoreReviewWarnings, setIgnoreReviewWarnings] = useState(false);
@@ -127,7 +131,7 @@ export function WorkspaceSidebar({
       const selected = await mod.open({
         directory: true,
         multiple: false,
-        title: "Chọn thư mục manga",
+        title: t("sidebar.pickFolderTitle"),
       });
       if (typeof selected === "string") {
         onFolderPathChange(selected);
@@ -139,7 +143,7 @@ export function WorkspaceSidebar({
 
   async function handleRerunSelected() {
     if (!selectedPage?.page_id || !folderPath.trim()) {
-      toast.error("Chọn trang đã có page_id");
+      toast.error(t("sidebar.selectPage"));
       return;
     }
     setRerunning(true);
@@ -159,7 +163,7 @@ export function WorkspaceSidebar({
         result.artifacts.final_image_path,
         result.diagnostics ?? null,
       );
-      toast.success(`Đã render lại trang ${selectedPage.page}`);
+      toast.success(t("sidebar.rerendered", { page: selectedPage.page }));
       if (result.warnings?.length) toast.warning(result.warnings.join(" "));
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
@@ -178,7 +182,7 @@ export function WorkspaceSidebar({
   return (
     <aside
       className="flex w-[280px] shrink-0 flex-col border-r border-border bg-card"
-      aria-label="Tệp tin workspace"
+      aria-label={t("sidebar.workspaceFiles")}
     >
       <div className="flex flex-col gap-3 p-4">
         <Button
@@ -188,10 +192,10 @@ export function WorkspaceSidebar({
           disabled={running}
           className="w-full"
         >
-          Chọn thư mục
+          {t("sidebar.pickFolder")}
         </Button>
         <Input
-          aria-label="Đường dẫn thư mục"
+          aria-label={t("sidebar.folderPath")}
           value={folderPath}
           onChange={(event) => onFolderPathChange(event.target.value)}
           placeholder="D:\\Manga\\Chapter01"
@@ -210,7 +214,7 @@ export function WorkspaceSidebar({
             </SelectContent>
           </Select>
           <Select value={style} onValueChange={(value) => onStyleChange(value as Style)} disabled={running || !initializationSettled}>
-            <SelectTrigger size="sm" className="w-full" aria-label="Phong cách">
+            <SelectTrigger size="sm" className="w-full" aria-label={t("sidebar.style")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -223,14 +227,14 @@ export function WorkspaceSidebar({
         </div>
         <label className="grid gap-1.5">
           <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-            Dịch sang
+            {t("sidebar.translateTo")}
           </span>
           <Select
             value={targetLanguage}
             onValueChange={(value) => onTargetLanguageChange(value as TargetLanguage)}
             disabled={running || !initializationSettled}
           >
-            <SelectTrigger size="sm" className="w-full" aria-label="Dịch sang">
+            <SelectTrigger size="sm" className="w-full" aria-label={t("sidebar.translateTo")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -240,19 +244,19 @@ export function WorkspaceSidebar({
                   value={language.code}
                   disabled={language.code === sourceLanguage || !language.font_support.ready}
                 >
-                  {language.label}
-                  {!language.font_support.ready ? " · thiếu font" : ""}
+                  {languageLabel(locale, language.code)}
+                  {!language.font_support.ready ? t("sidebar.fontMissing") : ""}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
           {sameLanguage ? (
             <span className="text-[11px] text-destructive" role="alert">
-              Ngôn ngữ nguồn và đích phải khác nhau.
+              {t("sidebar.languagePairInvalid")}
             </span>
           ) : targetUnavailable ? (
             <span className="text-[11px] text-destructive" role="alert">
-              Font dialogue/narration hiện tại chưa hỗ trợ ngôn ngữ này.
+              {t("sidebar.fontUnsupported")}
             </span>
           ) : null}
         </label>
@@ -262,14 +266,14 @@ export function WorkspaceSidebar({
             onValueChange={(value) => onSourceLanguageChange(value as SourceLanguage)}
             disabled={running || !initializationSettled}
           >
-            <SelectTrigger size="sm" className="w-full" aria-label="Ngôn ngữ nguồn">
+            <SelectTrigger size="sm" className="w-full" aria-label={t("sidebar.sourceLanguage")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="ja">Nguồn: Nhật</SelectItem>
-              <SelectItem value="en">Nguồn: Anh</SelectItem>
-              <SelectItem value="ko">Nguồn: Hàn (thử nghiệm)</SelectItem>
-              <SelectItem value="zh">Nguồn: Trung (thử nghiệm)</SelectItem>
+              <SelectItem value="ja">{sourceLanguageLabel(locale, "ja")}</SelectItem>
+              <SelectItem value="en">{sourceLanguageLabel(locale, "en")}</SelectItem>
+              <SelectItem value="ko">{sourceLanguageLabel(locale, "ko")}</SelectItem>
+              <SelectItem value="zh">{sourceLanguageLabel(locale, "zh")}</SelectItem>
             </SelectContent>
           </Select>
           <Select
@@ -277,12 +281,12 @@ export function WorkspaceSidebar({
             onValueChange={(value) => onReadingDirectionChange(value as ReadingDirection)}
             disabled={running || !initializationSettled}
           >
-            <SelectTrigger size="sm" className="w-full" aria-label="Chiều đọc">
+            <SelectTrigger size="sm" className="w-full" aria-label={t("sidebar.readingDirection")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="rtl">Phải → trái</SelectItem>
-              <SelectItem value="ltr">Trái → phải</SelectItem>
+              <SelectItem value="rtl">{t("sidebar.rtl")}</SelectItem>
+              <SelectItem value="ltr">{t("sidebar.ltr")}</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -300,7 +304,7 @@ export function WorkspaceSidebar({
 
       <div className="flex-1 overflow-y-auto px-2 pb-4">
         <h3 className="mb-2 px-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
-          Tệp tin Workspace
+          {t("sidebar.workspaceFiles")}
         </h3>
         <div className="mb-2 flex items-center gap-1 px-2">
           <button
@@ -314,14 +318,14 @@ export function WorkspaceSidebar({
             )}
             aria-pressed={attentionOnly}
           >
-            Cần chú ý · {attentionCount}
+            {t("sidebar.attention", { count: attentionCount })}
           </button>
           <Button
             type="button"
             variant="ghost"
             size="icon-sm"
             className="size-6"
-            aria-label="Trang cần chú ý trước"
+            aria-label={t("sidebar.previousAttention")}
             disabled={attentionCount === 0}
             onClick={() => {
               const idx = findNextAttentionIndex(pages, selectedPageIndex, -1);
@@ -335,7 +339,7 @@ export function WorkspaceSidebar({
             variant="ghost"
             size="icon-sm"
             className="size-6"
-            aria-label="Trang cần chú ý sau"
+            aria-label={t("sidebar.nextAttention")}
             disabled={attentionCount === 0}
             onClick={() => {
               const idx = findNextAttentionIndex(pages, selectedPageIndex, 1);
@@ -348,12 +352,12 @@ export function WorkspaceSidebar({
         <div className="space-y-px">
           {listEntries.length === 0 ? (
             <div className="px-2 py-2 text-xs text-muted-foreground">
-              {attentionOnly ? "Không có trang cần chú ý." : "Chưa có trang nào."}
+              {attentionOnly ? t("sidebar.noAttention") : t("sidebar.noPages")}
             </div>
           ) : (
             listEntries.map(({ page, index }) => {
               const isActive = index === selectedPageIndex;
-              const diagnosticLabel = diagnosticBadge(page);
+              const diagnosticLabel = diagnosticBadge(page, t);
               const thumbPath = page.source_image_path ?? page.image_path ?? null;
               return (
                 <button
@@ -380,7 +384,7 @@ export function WorkspaceSidebar({
                     <ImageIcon className="size-4 shrink-0" aria-hidden="true" />
                   )}
                   <span className="flex-1 truncate font-mono text-xs">
-                    {page.name || `Trang ${page.page}`}
+                    {page.name || t("sidebar.page", { page: page.page })}
                   </span>
                   {page.status === "done" && diagnosticLabel ? (
                     <Badge
@@ -402,19 +406,19 @@ export function WorkspaceSidebar({
                   ) : page.status === "done" ? (
                     <CheckCircle
                       className="size-3.5 text-foreground"
-                      aria-label="Hoàn tất"
+                      aria-label={t("sidebar.done")}
                     />
                   ) : null}
                   {page.status === "running" && (
                     <span
                       className="size-2 animate-pulse rounded-full bg-foreground"
-                      aria-label="Đang xử lý"
+                      aria-label={t("sidebar.processing")}
                     />
                   )}
                   {page.status === "failed" && (
                     <span
                       className="size-2 rounded-full bg-destructive"
-                      aria-label="Lỗi"
+                      aria-label={t("common.error")}
                     />
                   )}
                 </button>
@@ -443,12 +447,10 @@ export function WorkspaceSidebar({
           />
           <span className="min-w-0">
             <span className="block text-xs font-medium text-foreground">
-              Bỏ qua cảnh báo review khi chạy
+              {t("sidebar.ignoreReview")}
             </span>
             <span className="mt-1 block text-[10px] leading-4 text-muted-foreground">
-              Chỉ cưỡng chế cảnh báo nhận diện/mask cho phép trong một lần chạy.
-              Có thể xóa nhầm nét vẽ; SFX, thiếu hộp chữ, bản dịch lỗi và lỗi
-              font/layout không bị bỏ qua.
+              {t("sidebar.ignoreReviewHint")}
             </span>
           </span>
         </label>
@@ -460,7 +462,7 @@ export function WorkspaceSidebar({
           className="w-full text-xs"
         >
           <RefreshCw className={cn("size-3.5", rerunning && "animate-spin")} aria-hidden="true" />
-          {rerunning ? "Đang render…" : "Render lại trang"}
+          {rerunning ? t("sidebar.rerendering") : t("sidebar.rerender")}
         </Button>
         <div className="grid grid-cols-[minmax(0,1fr)_72px] gap-2">
           <Button
@@ -474,8 +476,8 @@ export function WorkspaceSidebar({
           >
             <Languages className="size-3.5" aria-hidden="true" />
             {initializationSettled
-              ? `Dịch sang ${selectedTarget?.label.replace(/^Tiếng\s+/u, "") ?? targetLanguage.toUpperCase()}`
-              : "Đang tải cấu hình…"}
+              ? t("sidebar.translateToLanguage", { language: languageLabel(locale, targetLanguage) })
+              : t("sidebar.loadingConfiguration")}
           </Button>
           <Button
             type="button"
@@ -484,7 +486,7 @@ export function WorkspaceSidebar({
             disabled={!running}
             className="w-full"
           >
-            Hủy
+            {t("common.cancel")}
           </Button>
         </div>
         {error && (

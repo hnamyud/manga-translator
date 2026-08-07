@@ -116,6 +116,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "default_provider": "anthropic",
     "default_style": "scanlation",
     "default_target_language": "vi",
+    "ui_language": "vi",
+    "context": {
+        "scene_persona_enabled": True,
+        "rolling_state_enabled": True,
+    },
+    "semantic_qa": {
+        "mode": "risk_only",
+        "fail_closed": True,
+        "sample_rate": 0.05,
+    },
 }
 
 

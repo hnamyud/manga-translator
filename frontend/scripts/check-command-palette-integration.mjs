@@ -12,7 +12,7 @@ if (!shell.includes("CommandPalette")) {
 if (!shell.includes('key.toLowerCase() === "k"') && !shell.includes("key.toLowerCase() === 'k'")) {
   throw new Error("shell must open palette on Ctrl/Cmd+K");
 }
-if (!shell.includes("Mở Tệp tin") || !shell.includes("Bật/tắt tập trung")) {
+if (!shell.includes("command.openWorkspace") || !shell.includes("command.toggleFocus")) {
   throw new Error("palette items must include view and focus commands");
 }
 

@@ -1274,6 +1274,7 @@ def run_translation_job(
     ignore_review_warnings: bool = False,
 ) -> None:
     from pipeline import phase_b
+    from pipeline import config as pipeline_config
     from pipeline.chapter_context import (
         ChapterContext,
         build_chapter_context,
@@ -1402,6 +1403,13 @@ def run_translation_job(
         _write_page_manifest(out_dir, folder_path, manifest_pages)
 
         event_total = len(prepared)
+        context_settings = dict(pipeline_config.load().get("context") or {})
+        qa_settings = dict(pipeline_config.load().get("semantic_qa") or {})
+        scene_persona_enabled = bool(context_settings.get("scene_persona_enabled", True))
+        rolling_state_enabled = bool(context_settings.get("rolling_state_enabled", True)) and scene_persona_enabled
+        semantic_qa_mode = str(qa_settings.get("mode", "risk_only"))
+        semantic_qa_sample_rate = float(qa_settings.get("sample_rate", 0.05) or 0.05)
+        semantic_qa_fail_closed = bool(qa_settings.get("fail_closed", True))
         structured_enabled = _supports_chapter_context(
             phase_b.run_phase_b_for_page
         )
@@ -1435,17 +1443,22 @@ def run_translation_job(
             has_context_text = any(page.source_char_count for page in sources)
             job.events.put(JobEvent(type="context_started", job_id=job.job_id, total=event_total, message="Xây dựng chapter context (text-only)", progress=0.45, target_language=target_lang, job_kind="translate", chapter_state="running"))
             if has_context_text:
-                requester = create_structured_text_requester(
-                    provider,
-                    style,
-                    source_lang=source_lang,
-                    target_lang=target_lang,
-                )
-                chapter_context = build_chapter_context(
-                    sources,
-                    requester,
-                    user_context=existing_context,
-                )
+                try:
+                    requester = create_structured_text_requester(
+                        provider,
+                        style,
+                        source_lang=source_lang,
+                        target_lang=target_lang,
+                    )
+                    chapter_context = build_chapter_context(
+                        sources,
+                        requester,
+                        user_context=existing_context,
+                        scene_persona_enabled=scene_persona_enabled,
+                    )
+                except Exception as context_exc:
+                    chapter_context = existing_context
+                    job.events.put(JobEvent(type="context_degraded", job_id=job.job_id, total=event_total, message=f"Context analysis fallback: {context_exc}", progress=0.48, target_language=target_lang, job_kind="translate", chapter_state="running"))
             else:
                 chapter_context = existing_context
             chapter_context.write_json(context_path)
@@ -1469,6 +1482,18 @@ def run_translation_job(
                     "previous_page": previous_page,
                     "next_page": next_page,
                 }
+                if _supports_parameter(phase_b.run_phase_b_for_page, "chapter_pages"):
+                    phase_b_kwargs["chapter_pages"] = [entry.metadata for entry in prepared]
+                if _supports_parameter(phase_b.run_phase_b_for_page, "scene_persona_enabled"):
+                    phase_b_kwargs["scene_persona_enabled"] = scene_persona_enabled
+                if _supports_parameter(phase_b.run_phase_b_for_page, "rolling_state_enabled"):
+                    phase_b_kwargs["rolling_state_enabled"] = rolling_state_enabled
+                if _supports_parameter(phase_b.run_phase_b_for_page, "semantic_qa_mode"):
+                    phase_b_kwargs["semantic_qa_mode"] = semantic_qa_mode
+                if _supports_parameter(phase_b.run_phase_b_for_page, "semantic_qa_sample_rate"):
+                    phase_b_kwargs["semantic_qa_sample_rate"] = semantic_qa_sample_rate
+                if _supports_parameter(phase_b.run_phase_b_for_page, "semantic_qa_fail_closed"):
+                    phase_b_kwargs["semantic_qa_fail_closed"] = semantic_qa_fail_closed
                 if _supports_parameter(
                     phase_b.run_phase_b_for_page, "source_lang"
                 ):
@@ -1487,6 +1512,8 @@ def run_translation_job(
                     provider,
                     **phase_b_kwargs,
                 )
+                if chapter_context is not None and rolling_state_enabled:
+                    chapter_context.write_json(context_path)
             else:
                 # Compatibility for third-party/test Phase B adapters.
                 phase_b_kwargs = {}

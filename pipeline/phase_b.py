@@ -4,6 +4,7 @@ import copy
 import inspect
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Sequence
 from uuid import uuid4
 
 import cv2
@@ -342,6 +343,12 @@ def run_phase_b_for_page(
     chapter_context=None,
     previous_page: PageMetadata | None = None,
     next_page: PageMetadata | None = None,
+    chapter_pages: Sequence[PageMetadata] | None = None,
+    scene_persona_enabled: bool = True,
+    rolling_state_enabled: bool = True,
+    semantic_qa_mode: str = "off",
+    semantic_qa_sample_rate: float = 0.05,
+    semantic_qa_fail_closed: bool = True,
     source_lang: str | None = None,
     ignore_review_warnings: bool = False,
 ) -> PhaseBResult:
@@ -419,8 +426,20 @@ def run_phase_b_for_page(
             style,
             previous_page=previous_page,
             next_page=next_page,
+            chapter_pages=chapter_pages,
+            scene_persona_enabled=scene_persona_enabled,
+            rolling_state_enabled=rolling_state_enabled,
+            semantic_qa_mode=semantic_qa_mode,
+            semantic_qa_sample_rate=semantic_qa_sample_rate,
+            semantic_qa_fail_closed=semantic_qa_fail_closed,
             provider=provider,
         )
+        if rolling_state_enabled:
+            for update in structured_outcome.state_updates:
+                chapter_context.update_rolling_checkpoint(
+                    metadata.page_id,
+                    update,
+                )
         apply_structured_outcome(metadata, structured_outcome, target_lang)
         translations = structured_outcome.translations
     else:

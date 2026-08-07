@@ -28,6 +28,10 @@ export type PersistBubbleEditsInput = {
   pages: PageResult[];
   /** pageNumber → bubbleId → text */
   pageEdits: Record<number, Record<number, string>>;
+  formatWarning?: (
+    kind: "missingPageId" | "missingBubbles" | "noEditsApplied",
+    params: { page: number; ids?: string },
+  ) => string;
 };
 
 export type PersistBubbleEditsPageResult = {
@@ -130,6 +134,11 @@ export async function persistAndRenderBubbleEdits(
   const warnings: string[] = [];
   const results: PersistBubbleEditsPageResult[] = [];
   let totalApplied = 0;
+  const formatWarning = input.formatWarning ?? ((kind, params) => {
+    if (kind === "missingPageId") return `Page ${params.page}: missing page_id; skipped.`;
+    if (kind === "missingBubbles") return `Page ${params.page}: bubbles ${params.ids ?? ""} were not found.`;
+    return `Page ${params.page}: no edits were applied.`;
+  });
 
   const pageNumbers = Object.keys(input.pageEdits)
     .map(Number)
@@ -142,7 +151,7 @@ export async function persistAndRenderBubbleEdits(
 
     const page = input.pages.find((p) => p.page === pageNumber);
     if (!page?.page_id) {
-      warnings.push(`Trang ${pageNumber}: thiếu page_id, bỏ qua.`);
+      warnings.push(formatWarning("missingPageId", { page: pageNumber }));
       continue;
     }
 
@@ -152,12 +161,13 @@ export async function persistAndRenderBubbleEdits(
     });
     const merged = applyBubbleEditsToMetadata(metadata, input.targetLanguage, edits);
     if (merged.missingIds.length > 0) {
-      warnings.push(
-        `Trang ${pageNumber}: không tìm thấy bubble ${merged.missingIds.join(", ")}.`,
-      );
+      warnings.push(formatWarning("missingBubbles", {
+        page: pageNumber,
+        ids: merged.missingIds.join(", "),
+      }));
     }
     if (merged.applied === 0) {
-      warnings.push(`Trang ${pageNumber}: không áp dụng edit nào.`);
+      warnings.push(formatWarning("noEditsApplied", { page: pageNumber }));
       continue;
     }
 

@@ -38,6 +38,7 @@ Read-Host
 
 $FrontendCommand = @"
 Set-Location -LiteralPath '$FrontendRoot'
+`$env:NEXT_PUBLIC_API_URL = 'http://127.0.0.1:$BackendPort'
 Write-Host 'Starting MangaTranslator frontend on http://localhost:$FrontendPort ...' -ForegroundColor Green
 npm run dev -- --hostname localhost --port $FrontendPort
 Write-Host 'Frontend stopped. Press Enter to close this window.' -ForegroundColor Yellow

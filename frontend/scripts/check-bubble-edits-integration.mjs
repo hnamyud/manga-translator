@@ -60,7 +60,7 @@ assert.equal(result.metadata.regions[0].translations.vi, "mới");
 assert.equal(result.metadata.regions[1].translations.vi, "hai");
 
 // Task 3: apply UI always required
-if (!inspectorSrc.includes("Áp dụng & render") && !inspectorSrc.includes("persistAndRenderBubbleEdits")) {
+if (!inspectorSrc.includes('t("inspector.apply"') && !inspectorSrc.includes("persistAndRenderBubbleEdits")) {
   throw new Error("inspector-panel must wire apply & render");
 }
 if (!inspectorSrc.includes("persistAndRenderBubbleEdits")) {
@@ -69,7 +69,7 @@ if (!inspectorSrc.includes("persistAndRenderBubbleEdits")) {
 if (!pageSrc.includes("onClearTargetEdits") && !pageSrc.includes("clearEdits")) {
   throw new Error("page.tsx must clear edits after apply");
 }
-if (!inspectorSrc.includes("chưa áp dụng") && !inspectorSrc.includes("chưa lưu")) {
+if (!inspectorSrc.includes('t("inspector.unsavedBeforeExport"')) {
   throw new Error("export must warn/block when unsaved edits exist");
 }
 

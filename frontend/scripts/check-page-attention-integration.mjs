@@ -84,7 +84,7 @@ assert.equal(findNextAttentionIndex(pages, 2, -1), 1);
 const sidebarSrc = readFileSync(new URL("../components/workspace-sidebar.tsx", import.meta.url), "utf8");
 const pageSrc = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 
-if (!sidebarSrc.includes("Cần chú ý")) {
+if (!sidebarSrc.includes("sidebar.attention")) {
   throw new Error("sidebar must show attention filter chip");
 }
 if (!sidebarSrc.includes("findNextAttentionIndex") || !sidebarSrc.includes("pageNeedsAttention")) {

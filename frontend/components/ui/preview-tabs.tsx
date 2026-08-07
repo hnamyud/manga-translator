@@ -5,6 +5,7 @@ import * as React from "react"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { WorkbenchMessage } from "@/components/ui/empty-state"
 import { cn } from "@/lib/utils"
+import { useI18n } from "@/components/i18n-provider"
 
 export type PreviewCategory = "input" | "intermediate" | "output"
 
@@ -24,7 +25,7 @@ const categoryDotClass: Record<PreviewCategory, string> = {
 export function PreviewTabs({
   options,
   imageUrlFn,
-  emptyMessage = "Không có ảnh xem trước.",
+  emptyMessage,
   value,
   onValueChange,
   onAspectChange,
@@ -37,13 +38,15 @@ export function PreviewTabs({
   /** Gọi với naturalWidth/naturalHeight của ảnh đang active khi load xong. */
   onAspectChange?: (ratio: number) => void
 }) {
+  const { t } = useI18n()
+  const resolvedEmptyMessage = emptyMessage ?? t("preview.empty")
   const valid = options.filter(
     (option): option is PreviewOption & { path: string } => Boolean(option.path)
   )
   const [internalActive, setInternalActive] = React.useState(valid[0]?.key)
 
   if (valid.length === 0) {
-    return <WorkbenchMessage message={emptyMessage} />
+    return <WorkbenchMessage message={resolvedEmptyMessage} />
   }
 
   const requestedActive = value ?? internalActive

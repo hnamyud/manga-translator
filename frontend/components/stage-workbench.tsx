@@ -11,20 +11,22 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useI18n } from "@/components/i18n-provider";
 
 export type PreviewKey = "source" | "detect" | "bubble-mask" | "mask" | "clean" | "final";
 
 export function buildPreviewOptions(
   artifacts: PageArtifacts,
   keys: PreviewKey[],
+  labels?: Partial<Record<PreviewKey, string>>,
 ): PreviewOption[] {
   const all: Record<PreviewKey, PreviewOption> = {
-    source: { key: "source", label: "Source", path: artifacts.source_image_path, category: "input" },
-    detect: { key: "detect", label: "Detect", path: artifacts.detect_debug_path, category: "intermediate" },
-    "bubble-mask": { key: "bubble-mask", label: "Bubble mask", path: artifacts.bubble_mask_debug_path, category: "intermediate" },
-    mask: { key: "mask", label: "Mask", path: artifacts.mask_debug_path, category: "intermediate" },
-    clean: { key: "clean", label: "Clean", path: artifacts.clean_image_path, category: "output" },
-    final: { key: "final", label: "Final", path: artifacts.final_image_path, category: "output" },
+    source: { key: "source", label: labels?.source ?? "Source", path: artifacts.source_image_path, category: "input" },
+    detect: { key: "detect", label: labels?.detect ?? "Detect", path: artifacts.detect_debug_path, category: "intermediate" },
+    "bubble-mask": { key: "bubble-mask", label: labels?.["bubble-mask"] ?? "Bubble mask", path: artifacts.bubble_mask_debug_path, category: "intermediate" },
+    mask: { key: "mask", label: labels?.mask ?? "Mask", path: artifacts.mask_debug_path, category: "intermediate" },
+    clean: { key: "clean", label: labels?.clean ?? "Clean", path: artifacts.clean_image_path, category: "output" },
+    final: { key: "final", label: labels?.final ?? "Final", path: artifacts.final_image_path, category: "output" },
   };
   return keys.map((key) => all[key]).filter((option) => Boolean(option.path));
 }
@@ -60,17 +62,19 @@ export function StageWorkbench({
   headerActions,
   hidePageSelector,
   refreshKey,
-  loadingMessage = "Đang tải dữ liệu trang.",
+  loadingMessage,
   emptyArtifactMessage,
   emptyArtifactNode,
   children,
 }: StageWorkbenchProps) {
+  const { t } = useI18n();
+  const resolvedLoadingMessage = loadingMessage ?? t("stage.loading");
   const emptyMessage = !folderPath.trim()
-    ? "Chưa chọn thư mục."
+    ? t("stage.noFolder")
     : !selectedPage
-      ? "Chọn trang trong tab Tệp tin."
+      ? t("stage.noPage")
       : !selectedPage.page_id
-        ? "Trang chưa có dữ liệu Phase A."
+        ? t("stage.noPhaseA")
         : null;
 
   return (
@@ -79,7 +83,7 @@ export function StageWorkbench({
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="min-w-0">
             <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-              Workbench
+              {t("stage.workbench")}
             </p>
             <h1 className="mt-0.5 text-base font-semibold tracking-tight text-foreground">
               {title}
@@ -93,7 +97,7 @@ export function StageWorkbench({
             {!hidePageSelector && pages && pages.length > 0 && onSelectPage ? (
               <label className="grid w-full min-w-48 max-w-xs gap-1.5">
                 <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
-                  Trang đang sửa
+                  {t("stage.editingPage")}
                 </span>
                 <PageSelector
                   pages={pages}
@@ -118,13 +122,13 @@ export function StageWorkbench({
               targetLanguage={targetLanguage}
             >
               {({ artifacts, loading, error }) => {
-                if (loading) return <WorkbenchMessage message={loadingMessage} />;
+                if (loading) return <WorkbenchMessage message={resolvedLoadingMessage} />;
                 if (error) return <WorkbenchMessage message={error} tone="error" />;
                 if (!artifacts) {
                   return (
                     emptyArtifactNode ?? (
                       <WorkbenchMessage
-                        message={emptyArtifactMessage ?? "Không có dữ liệu artifact cho trang này."}
+                        message={emptyArtifactMessage ?? t("stage.noArtifact")}
                       />
                     )
                   );
@@ -198,13 +202,14 @@ export function PageSelector({
   onSelectPage: (index: number) => void;
   className?: string;
 }) {
+  const { t } = useI18n();
   return (
     <Select
       value={selectedPageIndex == null ? "" : String(selectedPageIndex)}
       onValueChange={(value) => onSelectPage(Number(value))}
     >
-      <SelectTrigger size="sm" className={className} aria-label="Trang đang sửa">
-        <SelectValue placeholder="Chọn trang" />
+      <SelectTrigger size="sm" className={className} aria-label={t("stage.editingPage")}>
+        <SelectValue placeholder={t("stage.selectPage")} />
       </SelectTrigger>
       <SelectContent>
         {pages.map((page, index) => (
@@ -212,7 +217,7 @@ export function PageSelector({
             key={`${page.page}-${page.page_id ?? page.name}`}
             value={String(index)}
           >
-            {page.name || `Trang ${page.page}`}
+            {page.name || t("sidebar.page", { page: page.page })}
           </SelectItem>
         ))}
       </SelectContent>

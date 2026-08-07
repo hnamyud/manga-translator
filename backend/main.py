@@ -338,6 +338,29 @@ def _adjacent_metadata(
     )
 
 
+def _chapter_metadata_pages(chapter_dir: Path) -> list[PageMetadata]:
+    """Load ordered metadata safely for scene context and checkpoint invalidation."""
+    metadata_dir = chapter_dir / "metadata"
+    if not metadata_dir.is_dir():
+        return []
+    try:
+        manifest_entries = _manifest_export_entries(chapter_dir)
+    except ValueError:
+        manifest_entries = []
+    paths = (
+        [metadata_dir / f"{entry['page_id']}.json" for entry in manifest_entries]
+        if manifest_entries is not None
+        else sorted(metadata_dir.glob("*.json"), key=lambda item: (_natural_name_key(item), item.name.casefold()))
+    )
+    pages: list[PageMetadata] = []
+    for path in paths:
+        try:
+            pages.append(PageMetadata.read_json(path))
+        except (OSError, TypeError, ValueError):
+            continue
+    return pages
+
+
 def _read_page_metadata(chapter_dir: Path, page_id: str) -> PageMetadata:
     metadata_path = _metadata_path(chapter_dir, page_id)
     if not metadata_path.is_file():
@@ -694,6 +717,8 @@ def meta() -> dict[str, list[str]]:
 @app.get("/api/settings", response_model=SettingsResponse)
 def get_settings() -> dict:
     cfg = config.load()
+    if cfg.get("ui_language") not in {"vi", "en"}:
+        cfg["ui_language"] = "vi"
     try:
         cfg["default_target_language"] = canonical_target_language(
             cfg.get("default_target_language", "vi")
@@ -713,6 +738,17 @@ def get_settings() -> dict:
 @app.put("/api/settings", response_model=SettingsResponse)
 def save_settings(request: SaveSettingsRequest) -> dict:
     cfg = request.model_dump()
+    context_settings = cfg.setdefault("context", {})
+    for key in ("scene_persona_enabled", "rolling_state_enabled"):
+        context_settings[key] = bool(context_settings.get(key, True))
+    qa_settings = cfg.setdefault("semantic_qa", {})
+    if qa_settings.get("mode", "risk_only") not in {"off", "risk_only", "all"}:
+        raise HTTPException(status_code=422, detail="semantic_qa.mode must be off, risk_only or all")
+    qa_settings["fail_closed"] = bool(qa_settings.get("fail_closed", True))
+    try:
+        qa_settings["sample_rate"] = min(1.0, max(0.0, float(qa_settings.get("sample_rate", 0.05))))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="semantic_qa.sample_rate must be numeric") from exc
     rendering = cfg.setdefault("rendering", {})
     available_ids = {font.id for font in discover_fonts()}
     for field_name in ("dialogue_font_id", "narration_font_id"):
@@ -912,10 +948,19 @@ def save_chapter_context(request: SaveChapterContextRequest) -> dict:
         payload["source_language"] = source_lang
         payload["target_language"] = target_lang
         context = ChapterContext.from_dict(payload)
+        context.resolve_term_drift()
 
         existing, context_path = _load_chapter_context_for_pair(
             chapter_dir, source_lang, target_lang
         )
+        if (
+            request.base_context_hash
+            and request.base_context_hash != existing.context_hash
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Chapter context changed in another editor; reload before saving.",
+            )
         legacy_path = _ensure_within(
             chapter_dir, chapter_dir / "chapter_context.json"
         )
@@ -933,6 +978,15 @@ def save_chapter_context(request: SaveChapterContextRequest) -> dict:
             before.pop("glossary_version", None)
             after.pop("glossary_version", None)
             if before != after:
+                semantic_before = dict(before)
+                semantic_after = dict(after)
+                semantic_before.pop("rolling_checkpoints", None)
+                semantic_after.pop("rolling_checkpoints", None)
+                if semantic_before != semantic_after:
+                    context.mark_downstream_checkpoints_stale(
+                        checkpoint_id.split(":", 1)[0]
+                        for checkpoint_id in existing.rolling_checkpoints
+                    )
                 context.glossary_version = max(
                     context.glossary_version,
                     existing.glossary_version + 1,
@@ -1411,6 +1465,9 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
                 status_code=422, detail=f"Invalid chapter context: {exc}"
             ) from exc
         previous_page, next_page = _adjacent_metadata(chapter_dir, page_id)
+        chapter_pages = _chapter_metadata_pages(chapter_dir)
+        context_settings = dict(config.load().get("context") or {})
+        qa_settings = dict(config.load().get("semantic_qa") or {})
         result = run_phase_b_for_page(
             metadata,
             chapter_dir,
@@ -1420,8 +1477,20 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
             chapter_context=chapter_context,
             previous_page=previous_page,
             next_page=next_page,
+            chapter_pages=chapter_pages,
+            scene_persona_enabled=bool(context_settings.get("scene_persona_enabled", True)),
+            rolling_state_enabled=bool(context_settings.get("rolling_state_enabled", True)),
+            semantic_qa_mode=str(qa_settings.get("mode", "risk_only")),
+            semantic_qa_sample_rate=float(qa_settings.get("sample_rate", 0.05) or 0.05),
+            semantic_qa_fail_closed=bool(qa_settings.get("fail_closed", True)),
             source_lang=request.source_lang,
         )
+        current_index = next((index for index, page in enumerate(chapter_pages) if page.page_id == page_id), None)
+        if current_index is not None:
+            chapter_context.mark_downstream_checkpoints_stale(
+                page.page_id for page in chapter_pages[current_index + 1:]
+            )
+        chapter_context.write_json(_context_path)
         rendered_count, preserved_count, review_count, warnings = _processing_summary(
             metadata, target_lang
         )

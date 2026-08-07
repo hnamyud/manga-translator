@@ -27,6 +27,8 @@ import { PreviewTabs } from "@/components/ui/preview-tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/components/i18n-provider";
+import { languageLabel, sourceLanguageLabel } from "@/lib/i18n";
 
 type OcrWorkbenchProps = {
   folderPath: string;
@@ -73,13 +75,14 @@ export function OcrWorkbench({
   onCancel,
   onPageBubblesChange,
 }: OcrWorkbenchProps) {
+  const { locale, t } = useI18n();
   const [ignoreReviewWarnings, setIgnoreReviewWarnings] = useState(false);
   const [artifactEpoch, setArtifactEpoch] = useState(0);
 
   async function pickFolder() {
     try {
       const mod = await import("@tauri-apps/plugin-dialog");
-      const selected = await mod.open({ directory: true, multiple: false, title: "Chọn thư mục manga" });
+      const selected = await mod.open({ directory: true, multiple: false, title: t("ocr.pickFolder") });
       if (typeof selected === "string") onFolderPathChange(selected);
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
@@ -88,11 +91,11 @@ export function OcrWorkbench({
 
   async function start() {
     if (!folderPath.trim()) {
-      toast.error("Chọn thư mục manga trước khi chạy OCR.");
+      toast.error(t("ocr.empty"));
       return;
     }
     const replacing = chapterState !== "none";
-    if (replacing && !window.confirm("Chạy lại Phase A sẽ sao lưu metadata hiện tại, xóa bản dịch tay và ẩn các ảnh dịch cũ. Tiếp tục?")) {
+    if (replacing && !window.confirm(t("ocr.rerunConfirm"))) {
       return;
     }
     const started = await onStartOcr(replacing, ignoreReviewWarnings);
@@ -109,12 +112,12 @@ export function OcrWorkbench({
             value={folderPath}
             onChange={(event) => onFolderPathChange(event.target.value)}
             disabled={running}
-            placeholder="Thư mục manga"
-            aria-label="Thư mục manga"
-            title={folderPath || "Thư mục manga"}
+            placeholder={t("ocr.folder")}
+            aria-label={t("ocr.folder")}
+            title={folderPath || t("ocr.folder")}
             className="h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs text-foreground outline-none"
           />
-          <Button type="button" size="icon-sm" variant="ghost" onClick={() => void pickFolder()} disabled={running} aria-label="Chọn thư mục">
+          <Button type="button" size="icon-sm" variant="ghost" onClick={() => void pickFolder()} disabled={running} aria-label={t("ocr.pickFolder")}>
             <FolderOpen className="size-3.5" />
           </Button>
         </div>
@@ -131,24 +134,24 @@ export function OcrWorkbench({
       <div className="flex min-w-0 items-center gap-1.5">
         <div className="flex items-center gap-1">
           <Select value={sourceLanguage} onValueChange={(value) => onSourceLanguageChange(value as SourceLanguage)} disabled={running}>
-            <SelectTrigger size="sm" className="w-24" aria-label="Ngôn ngữ nguồn"><SelectValue /></SelectTrigger>
+            <SelectTrigger size="sm" className="w-24" aria-label={t("ocr.sourceLanguage")}><SelectValue /></SelectTrigger>
             <SelectContent>
-              <SelectItem value="ja">Nhật</SelectItem>
-              <SelectItem value="en">Anh</SelectItem>
-              <SelectItem value="ko">Hàn</SelectItem>
-              <SelectItem value="zh">Trung</SelectItem>
+              <SelectItem value="ja">{sourceLanguageLabel(locale, "ja")}</SelectItem>
+              <SelectItem value="en">{sourceLanguageLabel(locale, "en")}</SelectItem>
+              <SelectItem value="ko">{sourceLanguageLabel(locale, "ko")}</SelectItem>
+              <SelectItem value="zh">{sourceLanguageLabel(locale, "zh")}</SelectItem>
             </SelectContent>
           </Select>
           <span className="px-0.5 text-xs text-muted-foreground" aria-hidden="true">→</span>
           <Select value={targetLanguage} onValueChange={(value) => onTargetLanguageChange(value as TargetLanguage)} disabled={running}>
-            <SelectTrigger size="sm" className="w-28" aria-label="Ngôn ngữ dịch tay"><SelectValue /></SelectTrigger>
-            <SelectContent>{targetLanguageOptions.map((language) => <SelectItem key={language.code} value={language.code}>{language.label}</SelectItem>)}</SelectContent>
+            <SelectTrigger size="sm" className="w-28" aria-label={t("ocr.manualLanguage")}><SelectValue /></SelectTrigger>
+            <SelectContent>{targetLanguageOptions.map((language) => <SelectItem key={language.code} value={language.code}>{languageLabel(locale, language.code)}</SelectItem>)}</SelectContent>
           </Select>
         </div>
         <span className="min-w-4 flex-1" />
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
-            <Button type="button" size="icon-sm" variant="outline" aria-label="Tuỳ chọn thêm">
+            <Button type="button" size="icon-sm" variant="outline" aria-label={t("ocr.moreOptions")}>
               <MoreHorizontal className="size-3.5" />
             </Button>
           </DropdownMenu.Trigger>
@@ -159,12 +162,12 @@ export function OcrWorkbench({
               className="z-50 min-w-52 rounded-md border border-border bg-popover p-1.5 text-xs text-popover-foreground shadow-md"
             >
               <div className="px-2 py-1.5">
-                <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Chiều đọc</p>
+                <p className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{t("ocr.readingDirection")}</p>
                 <Select value={readingDirection} onValueChange={(value) => onReadingDirectionChange(value as ReadingDirection)} disabled={running}>
-                  <SelectTrigger size="sm" className="w-full" aria-label="Chiều đọc"><SelectValue /></SelectTrigger>
+                  <SelectTrigger size="sm" className="w-full" aria-label={t("ocr.readingDirection")}><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="rtl">Phải → trái (manga)</SelectItem>
-                    <SelectItem value="ltr">Trái → phải</SelectItem>
+                    <SelectItem value="rtl">{t("ocr.rtl")}</SelectItem>
+                    <SelectItem value="ltr">{t("ocr.ltr")}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -184,17 +187,17 @@ export function OcrWorkbench({
                   className="size-3.5 accent-amber-600"
                 />
                 <span>
-                  Bỏ qua cảnh báo review khi chạy
-                  <span className="block text-[10px] text-muted-foreground">Có thể xóa nhầm nét vẽ — chỉ dùng khi chắc</span>
+                  {t("ocr.ignoreReview")}
+                  <span className="block text-[10px] text-muted-foreground">{t("ocr.ignoreReviewHint")}</span>
                 </span>
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
         {running ? (
-          <Button type="button" size="sm" variant="outline" onClick={onCancel}><Square className="size-3" />Hủy</Button>
+          <Button type="button" size="sm" variant="outline" onClick={onCancel}><Square className="size-3" />{t("common.cancel")}</Button>
         ) : (
-          <Button type="button" size="sm" onClick={() => void start()}><Play className="size-3" />Chạy Phase A</Button>
+          <Button type="button" size="sm" onClick={() => void start()}><Play className="size-3" />{t("ocr.run")}</Button>
         )}
       </div>
     </div>
@@ -202,8 +205,8 @@ export function OcrWorkbench({
 
   return (
     <StageWorkbench
-      title="Quy trình OCR"
-      description="Chạy Phase A (detect, OCR, mask và inpaint), sau đó rà soát OCR hoặc nhập bản dịch tay trước khi render ở tab Dịch thuật."
+      title={t("ocr.title")}
+      description={t("ocr.description")}
       folderPath={folderPath}
       targetLanguage={targetLanguage}
       selectedPage={selectedPage}
@@ -213,7 +216,7 @@ export function OcrWorkbench({
       headerActions={controls}
       hidePageSelector
       refreshKey={artifactEpoch}
-      loadingMessage="Đang tải dữ liệu OCR."
+      loadingMessage={t("ocr.loading")}
       emptyArtifactNode={<OcrEmptyState chapterState={chapterState} backupPath={backupPath} error={error} />}
     >
       {({ artifacts }) => {
@@ -237,11 +240,12 @@ export function OcrWorkbench({
 }
 
 function OcrEmptyState({ chapterState, backupPath, error }: { chapterState: ChapterState; backupPath: string | null; error: string | null }) {
+  const { t } = useI18n();
   return (
     <div className="flex h-full min-h-0 flex-1 items-center justify-center p-6">
       <div className="max-w-md rounded-md border border-dashed border-border bg-background/60 px-6 py-5 text-center">
         <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">Phase A · {chapterState}</p>
-        <p className="mt-2 text-sm text-foreground">Chọn thư mục và chạy Phase A để bắt đầu OCR.</p>
+        <p className="mt-2 text-sm text-foreground">{t("ocr.empty")}</p>
         {error ? <p className="mt-2 text-xs text-destructive">{error}</p> : null}
         {backupPath ? <p className="mt-2 break-all text-[11px] text-muted-foreground">Backup: {backupPath}</p> : null}
       </div>
@@ -270,13 +274,24 @@ function OcrWorkbenchBody({
   onPageBubblesChange: OcrWorkbenchProps["onPageBubblesChange"];
   onRedetected: () => void;
 }) {
+  const { t } = useI18n();
   const editor = usePageMetadataEditor({ folderPath, pageId: page.page_id!, initialArtifacts: artifacts, sourceLanguage });
   const [redetecting, setRedetecting] = useState(false);
   const [landscape, setLandscape] = useState(false);
   const [split, setSplit] = useState(0.66);
   const previewOptions = useMemo(
-    () => buildPreviewOptions(editor.artifacts, ["source", "detect", "bubble-mask", "mask", "clean"]),
-    [editor.artifacts],
+    () => buildPreviewOptions(
+      editor.artifacts,
+      ["source", "detect", "bubble-mask", "mask", "clean"],
+      {
+        source: t("preview.source"),
+        detect: t("preview.detect"),
+        "bubble-mask": t("preview.bubbleMask"),
+        mask: t("preview.mask"),
+        clean: t("preview.clean"),
+      },
+    ),
+    [editor.artifacts, t],
   );
   const busy = editor.saving || editor.loadingMetadata || editor.hasJsonErrors || redetecting;
 
@@ -284,19 +299,19 @@ function OcrWorkbenchBody({
     try {
       const saved = await editor.saveMetadata();
       if (saved) onPageBubblesChange(page.page, metadataBubbles(saved.regions ?? [], sourceLanguage, targetLanguage), editor.artifacts.clean_image_path);
-      toast.success("Đã lưu OCR và bản dịch tay");
+      toast.success(t("ocr.saved"));
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
     }
   }
 
   async function rerunPhaseA() {
-    if (batchRunning || !window.confirm("Chạy lại Phase A cho trang này sẽ sao lưu metadata và xóa bản dịch tay. Tiếp tục?")) return;
+    if (batchRunning || !window.confirm(t("ocr.rerunPageConfirm"))) return;
     setRedetecting(true);
     try {
       const result = await redetectPage({ folder_path: folderPath, page_id: page.page_id!, source_lang: sourceLanguage, reading_direction: readingDirection, target_lang: targetLanguage });
       onPageBubblesChange(page.page, result.bubbles, result.artifacts.clean_image_path);
-      toast.success(`Đã chạy lại Phase A · ${result.ready_count} ready · ${result.review_count} review`);
+      toast.success(t("ocr.rerunSuccess", { ready: result.ready_count, review: result.review_count }));
       onRedetected();
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
@@ -314,21 +329,21 @@ function OcrWorkbenchBody({
         <PreviewTabs
           options={previewOptions}
           imageUrlFn={(path) => `${imageUrl(path)}&v=${editor.artifactVersion}`}
-          emptyMessage="Không có ảnh OCR."
+          emptyMessage={t("ocr.previewEmpty")}
           onAspectChange={(ratio) => setLandscape(ratio > 1)}
         />
       }
       inspector={
         <>
           <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-            <div><h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Vùng OCR</h2><p className="mt-1 text-xs text-muted-foreground">{editor.regions.length} vùng · dịch tay {targetLanguage.toUpperCase()}</p></div>
+            <div><h2 className="font-mono text-xs uppercase tracking-tight text-foreground">{t("ocr.regions")}</h2><p className="mt-1 text-xs text-muted-foreground">{t("ocr.regionSummary", { count: editor.regions.length, language: targetLanguage.toUpperCase() })}</p></div>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={() => void save()} disabled={busy}>{editor.saving ? "Đang lưu" : "Lưu metadata"}</Button>
-              <Button size="sm" variant="outline" onClick={() => void rerunPhaseA()} disabled={busy || batchRunning} title={batchRunning ? "Đợi job OCR toàn chapter hoàn tất" : undefined}><RefreshCw className={cn("size-3", redetecting && "animate-spin")} />Chạy lại Phase A</Button>
+              <Button size="sm" variant="outline" onClick={() => void save()} disabled={busy}>{editor.saving ? t("common.saving") : t("ocr.saveMetadata")}</Button>
+              <Button size="sm" variant="outline" onClick={() => void rerunPhaseA()} disabled={busy || batchRunning} title={batchRunning ? t("ocr.waitBatch") : undefined}><RefreshCw className={cn("size-3", redetecting && "animate-spin")} />{t("ocr.rerun")}</Button>
             </div>
           </header>
           {editor.status ? <p className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground">{editor.status}</p> : null}
-          {editor.loadingMetadata ? <WorkbenchMessage message="Đang tải metadata trang." /> : editor.error ? <WorkbenchMessage message={editor.error} tone="error" /> : editor.regions.length === 0 ? <WorkbenchMessage message="Trang này chưa có vùng OCR." /> : (
+          {editor.loadingMetadata ? <WorkbenchMessage message={t("ocr.loadingMetadata")} /> : editor.error ? <WorkbenchMessage message={editor.error} tone="error" /> : editor.regions.length === 0 ? <WorkbenchMessage message={t("ocr.noRegions")} /> : (
             <div className="grid min-h-0 flex-1 grid-rows-[minmax(9rem,2fr)_minmax(12rem,3fr)]">
               <RegionTable regions={editor.regions} selectedId={editor.selectedRegionId} onSelect={editor.setSelectedRegionId} targetLanguage={targetLanguage} />
               <RegionFieldsEditor
@@ -342,7 +357,7 @@ function OcrWorkbenchBody({
                 onJsonChange={(field, value) => editor.selectedRegion && editor.updateJsonField(editor.selectedRegion.id, field, value)}
                 extra={
                   <label className="grid gap-2 text-xs text-muted-foreground">
-                    <span>Bản dịch tay · {targetLanguage.toUpperCase()}</span>
+                    <span>{t("ocr.manualTranslation", { language: targetLanguage.toUpperCase() })}</span>
                     <Textarea
                       value={String(editor.selectedRegion?.translations?.[targetLanguage] ?? "")}
                       onChange={(event) => editor.selectedRegion && editor.updateRegionTranslation(editor.selectedRegion.id, targetLanguage, event.target.value)}
@@ -360,7 +375,8 @@ function OcrWorkbenchBody({
 }
 
 function RegionTable({ regions, selectedId, onSelect, targetLanguage }: { regions: Region[]; selectedId: string | null; onSelect: (id: string) => void; targetLanguage: TargetLanguage }) {
-  return <div className="min-h-0 overflow-auto border-b border-border"><table className="w-full table-fixed border-collapse text-left text-xs"><thead className="sticky top-0 bg-card"><tr className="border-b border-border font-mono uppercase tracking-wide text-muted-foreground"><th className="w-20 px-3 py-2">ID</th><th className="w-20 px-3 py-2">Loại</th><th className="w-20 px-3 py-2">State</th><th className="px-3 py-2">OCR</th><th className="w-16 px-3 py-2">Dịch</th></tr></thead><tbody>{regions.map((region, index) => <tr key={region.id} onClick={() => onSelect(String(region.id))} className={cn("cursor-pointer border-b border-border align-top hover:bg-muted/30", String(region.id) === String(selectedId) ? "bg-primary/10" : index % 2 === 0 ? "bg-background" : "bg-muted/10")}><td className="truncate px-3 py-2 font-mono text-[11px]">{region.id}</td><td className="px-3 py-2 text-muted-foreground">{region.type}</td><td className="px-3 py-2 text-muted-foreground">{region.processing_state ?? "ready"}</td><td className="truncate px-3 py-2">{region.source_text?.trim() || "-"}</td><td className="px-3 py-2">{String(region.translations?.[targetLanguage] ?? "").trim() ? "Có" : "-"}</td></tr>)}</tbody></table></div>;
+  const { t } = useI18n();
+  return <div className="min-h-0 overflow-auto border-b border-border"><table className="w-full table-fixed border-collapse text-left text-xs"><thead className="sticky top-0 bg-card"><tr className="border-b border-border font-mono uppercase tracking-wide text-muted-foreground"><th className="w-20 px-3 py-2">ID</th><th className="w-20 px-3 py-2">{t("ocr.tableType")}</th><th className="w-20 px-3 py-2">State</th><th className="px-3 py-2">OCR</th><th className="w-16 px-3 py-2">{t("ocr.tableTranslation")}</th></tr></thead><tbody>{regions.map((region, index) => <tr key={region.id} onClick={() => onSelect(String(region.id))} className={cn("cursor-pointer border-b border-border align-top hover:bg-muted/30", String(region.id) === String(selectedId) ? "bg-primary/10" : index % 2 === 0 ? "bg-background" : "bg-muted/10")}><td className="truncate px-3 py-2 font-mono text-[11px]">{region.id}</td><td className="px-3 py-2 text-muted-foreground">{region.type}</td><td className="px-3 py-2 text-muted-foreground">{region.processing_state ?? "ready"}</td><td className="truncate px-3 py-2">{region.source_text?.trim() || "-"}</td><td className="px-3 py-2">{String(region.translations?.[targetLanguage] ?? "").trim() ? t("common.yes") : "-"}</td></tr>)}</tbody></table></div>;
 }
 
 function metadataBubbles(regions: Region[], sourceLanguage: SourceLanguage, targetLanguage: TargetLanguage): BubbleTranslation[] {

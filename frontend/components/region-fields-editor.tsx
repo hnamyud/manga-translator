@@ -5,6 +5,7 @@ import { FontProfile, getFonts, Region } from "@/lib/api-client";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/components/i18n-provider";
 
 type JsonFieldName = "bbox" | "bubble_bbox" | "render_polygon" | "text_boxes" | "render" | "translation_segments";
 
@@ -30,6 +31,7 @@ export function RegionFieldsEditor({
   /** Slot chèn sau source_text (vd: ô dịch tay ở OCR workbench). */
   extra?: ReactNode;
 }) {
+  const { t } = useI18n();
   const [fonts, setFonts] = useState<FontProfile[]>([]);
 
   useEffect(() => {
@@ -48,10 +50,10 @@ export function RegionFieldsEditor({
       <div className="mb-3 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="truncate font-mono text-xs uppercase tracking-tight text-foreground">
-            Vùng {region.id}
+            {t("regionEditor.region", { id: region.id })}
           </h3>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            Sửa text, loại vùng, bbox, mask và vùng đặt bản dịch.
+            {t("regionEditor.description")}
           </p>
         </div>
         <div className="grid grid-cols-2 gap-2">
@@ -88,7 +90,7 @@ export function RegionFieldsEditor({
             className="field-sizing-fixed min-h-20 resize-y font-mono text-xs"
           />
           <span className="text-[11px]">
-            Review: {(region.review_reasons ?? []).join(", ") || "không"}.
+            {t("regionEditor.review", { reasons: (region.review_reasons ?? []).join(", ") || t("regionEditor.none") })}
           </span>
         </label>
 
@@ -110,7 +112,7 @@ export function RegionFieldsEditor({
               }}
               className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              <option value="default">Theo Settings</option>
+              <option value="default">{t("regionEditor.fromSettings")}</option>
               {fonts.map((font) => (
                 <option key={font.id} value={font.id}>{font.family} · {font.style}</option>
               ))}
@@ -123,7 +125,7 @@ export function RegionFieldsEditor({
               onChange={(event) => onRenderPatch({ mode: event.target.value === "auto" ? undefined : event.target.value, layout_engine: "v2" })}
               className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              <option value="auto">Tự động</option>
+              <option value="auto">{t("regionEditor.auto")}</option>
               <option value="horizontal_wide">horizontal_wide</option>
               <option value="horizontal_columnar">horizontal_columnar</option>
             </select>
@@ -135,16 +137,16 @@ export function RegionFieldsEditor({
               onChange={(event) => onRenderPatch({ case_mode: event.target.value === "default" ? undefined : event.target.value })}
               className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              <option value="default">Theo Settings</option>
-              <option value="preserve">Giữ nguyên</option>
-              <option value="uppercase">IN HOA</option>
-              <option value="lowercase">chữ thường</option>
+              <option value="default">{t("regionEditor.fromSettings")}</option>
+              <option value="preserve">{t("regionEditor.preserve")}</option>
+              <option value="uppercase">{t("regionEditor.uppercase")}</option>
+              <option value="lowercase">{t("regionEditor.lowercase")}</option>
             </select>
           </label>
         </div>
 
         <details className="rounded-md border border-border bg-card/40 p-3">
-          <summary className="cursor-pointer font-mono text-[11px] uppercase tracking-wide text-muted-foreground">Metadata nâng cao</summary>
+          <summary className="cursor-pointer font-mono text-[11px] uppercase tracking-wide text-muted-foreground">{t("regionEditor.advanced")}</summary>
           <div className="metadata-auto-grid mt-3">
             <JsonField field="bbox" value={region.bbox} draft={jsonDrafts[`${region.id}:bbox`]} error={jsonErrors[`${region.id}:bbox`]} onChange={onJsonChange} />
             <JsonField field="bubble_bbox" value={region.bubble_bbox} draft={jsonDrafts[`${region.id}:bubble_bbox`]} error={jsonErrors[`${region.id}:bubble_bbox`]} onChange={onJsonChange} />
@@ -154,7 +156,7 @@ export function RegionFieldsEditor({
             <JsonField field="translation_segments" value={region.translation_segments} draft={jsonDrafts[`${region.id}:translation_segments`]} error={jsonErrors[`${region.id}:translation_segments`]} onChange={onJsonChange} />
           </div>
           <p className="mt-3 text-[11px] text-muted-foreground">
-            Đặt <code>render.blocks[].locked=true</code> để khóa anchor/box, segmentation và <code>lines</code> để giữ xuống dòng tường minh khi regenerate.
+            {t("regionEditor.advancedHint")}
           </p>
         </details>
       </div>

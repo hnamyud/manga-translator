@@ -9,7 +9,7 @@ if (!sidebar.includes("imageUrl(") || !sidebar.includes("size-8")) {
 }
 
 if (!shell.includes("focusMode")) throw new Error("app-shell must support focusMode");
-if (!topBar.includes("Tập trung")) throw new Error("top bar must label focus toggle");
+if (!topBar.includes("app.focus")) throw new Error("top bar must localize the focus toggle");
 if (!shell.includes('event.key === "f"') && !shell.includes('event.key === "F"')) {
   throw new Error("focus mode must toggle on F");
 }

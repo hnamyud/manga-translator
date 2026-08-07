@@ -21,6 +21,7 @@ import {
   subscribeProgress,
   TargetLanguage,
 } from "@/lib/api-client";
+import { useI18n } from "@/components/i18n-provider";
 
 const STAGE_BY_TYPE: Record<string, Stage> = {
   ocr_started: "ocr",
@@ -33,6 +34,7 @@ const STAGE_BY_TYPE: Record<string, Stage> = {
 const WS_RETRY_DELAYS = [1000, 2000, 4000];
 
 export function useTranslationJob() {
+  const { t } = useI18n();
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobKind, setJobKind] = useState<JobKind | null>(null);
   const [chapterState, setChapterState] = useState<ChapterState>("none");
@@ -498,7 +500,7 @@ export function useTranslationJob() {
         },
         () => {
           if (!cancelled) {
-            setError("Mất kết nối tới backend");
+            setError(t("job.disconnected"));
           }
         },
         () => {
@@ -507,7 +509,7 @@ export function useTranslationJob() {
           }
 
           if (attempts >= WS_RETRY_DELAYS.length) {
-            setError("Mất kết nối tới backend");
+            setError(t("job.disconnected"));
             setRunning(false);
             return;
           }
@@ -531,7 +533,7 @@ export function useTranslationJob() {
           if (retryTimeoutRef.current) {
             clearTimeout(retryTimeoutRef.current);
           }
-          setError("Mất kết nối tới backend");
+          setError(t("job.disconnected"));
           retryTimeoutRef.current = setTimeout(() => {
             retryTimeoutRef.current = null;
             attempts += 1;
@@ -552,7 +554,7 @@ export function useTranslationJob() {
       }
       cleanupSocket();
     };
-  }, [jobId, running, jobKind]);
+  }, [jobId, running, jobKind, t]);
 
   useEffect(() => {
     return () => {

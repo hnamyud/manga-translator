@@ -43,13 +43,17 @@ from pipeline.chapter_context import (
     ChapterContext,
     context_window_hash,
     context_window_payload,
+    scene_context_window_hash,
+    scene_context_window_payload,
     source_spans_for_region,
 )
 from pipeline.text_normalization import canonicalize_decorative_symbols
 
 logger = logging.getLogger(__name__)
 
-TRANSLATION_PROMPT_VERSION = 3
+TRANSLATION_PROMPT_VERSION = 4
+STYLE_CONTRACT_VERSION = 1
+SEMANTIC_QA_PROMPT_VERSION = 1
 
 # Review reasons are deliberately split by semantic and destructive risk.
 # These reasons can prevent automatic pixel edits without making recognized
@@ -91,7 +95,12 @@ _RETRYABLE_RENDER_REVIEW_REASONS = frozenset(
 # Heuristic comparisons against the source can misfire on grammar the regexes do
 # not model.  Failing only these keeps the translation and flags it for review
 # instead of discarding it; every structural check stays hard.
-_SOFT_VALIDATION_ERROR_PREFIXES = ("negation_missing:", "number_missing:")
+_SOFT_VALIDATION_ERROR_PREFIXES = (
+    "negation_missing:",
+    "number_missing:",
+    "semantic_qa_failed:",
+    "semantic_qa_unavailable:",
+)
 _AMBIENT_CAPTION_WORDS = {
     "chapter",
     "episode",
@@ -134,6 +143,13 @@ STYLE_PROMPTS: dict[str, str] = {
     ),
 }
 
+STYLE_INTENSITY_CONTRACT = (
+    " Preserve the source's level of profanity, insults, sexual language, and "
+    "emotional intensity. Do not censor, soften, euphemize, or sanitize it; do "
+    "not add profanity, sexual content, hostility, or meaning that is absent "
+    "from the source."
+)
+
 _SOURCE_PROMPT_NAMES = {
     "ja": "Japanese",
     "en": "English",
@@ -167,6 +183,7 @@ def build_style_prompt(
         + " "
         + STYLE_PROMPTS[resolved_style]
         + honorifics
+        + STYLE_INTENSITY_CONTRACT
         + " Preserve the canonical ornamental punctuation ☆ and ♡ exactly, including "
         "its count; never translate it into words or replace it with another symbol. "
         "Never translate or emit true SFX. Do not add translator notes. Keep "
@@ -519,6 +536,16 @@ def render_processing_enabled_for_target(
 ) -> bool:
     """Return whether a destructive render attempt is safe for this target."""
 
+    diagnostic = (getattr(region, "translation_diagnostics", {}) or {}).get(target_lang)
+    if isinstance(diagnostic, Mapping) and any(
+        str(error).startswith(("semantic_qa_failed:", "semantic_qa_unavailable:"))
+        for error in diagnostic.get("errors", ()) or ()
+    ):
+        # ``translation_unverified`` remains retryable for OCR heuristics, but
+        # an explicit semantic QA failure is fail-closed unless the setting
+        # prevented that error from being attached in the first place.
+        return False
+
     if automatic_processing_enabled_for_target(region, target_lang):
         return True
     if region.type == "sfx" or not region.text_boxes:
@@ -832,6 +859,8 @@ class StructuredTranslationOutcome:
     warnings: tuple[str, ...] = ()
     provider: str = ""
     model: str = ""
+    state_updates: tuple[dict[str, Any], ...] = ()
+    qa_results: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def valid(self) -> bool:
@@ -907,6 +936,253 @@ def _strip_json_fence(raw: str) -> str:
     if value.endswith("```"):
         value = value.rsplit("```", 1)[0]
     return value.strip()
+
+
+def _parse_state_updates(raw: str | Mapping[str, Any] | Sequence[Any]) -> tuple[dict[str, Any], ...]:
+    """Parse optional rolling state without allowing it to poison translations."""
+    if isinstance(raw, str):
+        try:
+            value: Any = json.loads(_strip_json_fence(raw))
+        except json.JSONDecodeError:
+            return ()
+    else:
+        value = raw
+    if not isinstance(value, Mapping):
+        return ()
+    updates: list[dict[str, Any]] = []
+    for item in value.get("state_updates", ()) or ():
+        if not isinstance(item, Mapping):
+            continue
+        scene_id = str(item.get("scene_id") or "").strip()
+        if not scene_id:
+            continue
+        summary = str(item.get("summary") or "").strip()
+        sentences = [sentence.strip() for sentence in re.split(r"(?<=[.!?])\s+", summary) if sentence.strip()]
+        updates.append(
+            {
+                "scene_id": scene_id,
+                "summary": " ".join(sentences[:3]),
+                "participants": [str(value).strip() for value in item.get("participants", ()) if str(value).strip()][:12],
+                "active_speaker": str(item.get("active_speaker") or "unknown").strip() or "unknown",
+                "mood": str(item.get("mood") or "").strip(),
+                "open_references": [str(value).strip() for value in item.get("open_references", ()) if str(value).strip()][:8],
+            }
+        )
+    return tuple(updates)
+
+
+def _semantic_qa_candidate(
+    region: Region,
+    translation: StructuredRegionTranslation,
+    context: ChapterContext,
+    result: StructuredRegionResult | None,
+    mode: str,
+    sample_rate: float,
+) -> bool:
+    if mode == "all":
+        return True
+    if mode != "risk_only":
+        return False
+    source = _source_text_for_region(region)
+    if (
+        _number_tokens(source)
+        or _has_source_negation(source, context.source_language)
+        or context.required_locked_targets(source)
+        or (0.0 < float(region.confidence or 0.0) < 0.80)
+        or (result is not None and (result.stage == "repair" or bool(result.errors)))
+    ):
+        return True
+    digest = int(hashlib.sha256(region.id.encode("utf-8")).hexdigest()[:8], 16)
+    return digest % 10_000 < int(max(0.0, min(1.0, sample_rate)) * 10_000)
+
+
+def _semantic_qa_prompt(
+    regions: Sequence[Region],
+    structured: Mapping[str, StructuredRegionTranslation],
+    context: ChapterContext,
+    target_lang: str,
+) -> str:
+    payload = {
+        "source_language": context.source_language,
+        "target_language": target_lang,
+        "checks": [
+            {
+                "id": region.id,
+                "source": _source_text_for_region(region),
+                "translation": structured[region.id].full_translation,
+                "locked_targets": list(context.required_locked_targets(_source_text_for_region(region))),
+            }
+            for region in regions
+            if region.id in structured
+        ],
+    }
+    return (
+        "Perform semantic QA for each translation. Back-translate the target into the source "
+        "language mentally, compare meaning, polarity, numbers, entities, and tone, then return JSON only: "
+        "{\"checks\":[{\"id\":str,\"back_translation\":str,\"verdict\":\"pass|fail|uncertain\","
+        "\"confidence\":number,\"error_codes\":[\"meaning|polarity|number|entity|tone\"]}]}. "
+        "Do not judge wording differences as failures; flag a failure only for meaningful loss, addition, "
+        "or contradiction.\n\n"
+        + json.dumps(payload, ensure_ascii=False, indent=2)
+    )
+
+
+def _parse_semantic_qa(raw: str | Mapping[str, Any], expected_ids: set[str]) -> dict[str, dict[str, Any]]:
+    try:
+        value: Any = json.loads(_strip_json_fence(raw)) if isinstance(raw, str) else raw
+    except json.JSONDecodeError:
+        return {
+            region_id: {"verdict": "uncertain", "error_codes": ["qa_invalid_json"]}
+            for region_id in expected_ids
+        }
+    if not isinstance(value, Mapping) or not isinstance(value.get("checks"), Sequence):
+        return {
+            region_id: {"verdict": "uncertain", "error_codes": ["qa_schema_error"]}
+            for region_id in expected_ids
+        }
+    parsed: dict[str, dict[str, Any]] = {}
+    for item in value["checks"]:
+        if not isinstance(item, Mapping):
+            continue
+        region_id = str(item.get("id") or "")
+        if region_id not in expected_ids or region_id in parsed:
+            continue
+        verdict = str(item.get("verdict") or "uncertain").lower()
+        parsed[region_id] = {
+            "back_translation": str(item.get("back_translation") or ""),
+            "verdict": verdict if verdict in {"pass", "fail", "uncertain"} else "uncertain",
+            "confidence": min(1.0, max(0.0, float(item.get("confidence", 0.0) or 0.0))),
+            "error_codes": [
+                str(code) for code in item.get("error_codes", ())
+                if str(code) in {"meaning", "polarity", "number", "entity", "tone"}
+            ],
+        }
+    for region_id in expected_ids - set(parsed):
+        parsed[region_id] = {"verdict": "uncertain", "error_codes": ["qa_missing"]}
+    return parsed
+
+
+def _semantic_qa_repair_prompt(
+    regions: Sequence[Region],
+    structured: Mapping[str, StructuredRegionTranslation],
+    qa_results: Mapping[str, Mapping[str, Any]],
+    context: ChapterContext,
+    target_lang: str,
+) -> str:
+    return (
+        "Rewrite only the listed translations to correct the semantic QA findings. Keep locked names, "
+        "numbers, negation, source-span coverage, and compact manga phrasing. Return the normal "
+        "structured translations JSON object only.\n\n"
+        + json.dumps(
+            {
+                "target_language": target_lang,
+                "chapter_context": context.prompt_payload(),
+                "regions": [
+                    {
+                        "region": _current_translation_payload([region])[0],
+                        "translation": structured[region.id].to_dict(),
+                        "qa": qa_results[region.id],
+                    }
+                    for region in regions
+                    if region.id in structured
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+def _apply_semantic_qa(
+    outcome: StructuredTranslationOutcome,
+    regions: Sequence[Region],
+    context: ChapterContext,
+    target_lang: str,
+    request: Callable[[str], str],
+    *,
+    mode: str,
+    sample_rate: float,
+    fail_closed: bool,
+    cached_results: Mapping[str, Mapping[str, Any]] | None = None,
+) -> StructuredTranslationOutcome:
+    if mode == "off" or not outcome.structured:
+        return outcome
+    candidates = [
+        region for region in regions
+        if region.id in outcome.structured
+        and _semantic_qa_candidate(
+            region, outcome.structured[region.id], context,
+            outcome.region_results.get(region.id), mode, sample_rate,
+        )
+    ]
+    if not candidates:
+        return outcome
+    expected_ids = {region.id for region in candidates}
+    reusable = {
+        region_id: dict(result)
+        for region_id, result in (cached_results or {}).items()
+        if region_id in expected_ids and isinstance(result, Mapping)
+    }
+    if expected_ids <= set(reusable):
+        qa_results = reusable
+    else:
+        try:
+            qa_results = _parse_semantic_qa(
+                request(_semantic_qa_prompt(candidates, outcome.structured, context, target_lang)),
+                expected_ids,
+            )
+        except Exception:
+            qa_results = {
+                region.id: {"verdict": "uncertain", "error_codes": ["qa_unavailable"]}
+                for region in candidates
+            }
+    failing_ids = {
+        region_id for region_id, result in qa_results.items()
+        if result["verdict"] != "pass"
+    }
+    if failing_ids:
+        selected = [region for region in candidates if region.id in failing_ids]
+        try:
+            repaired_raw = request(_semantic_qa_repair_prompt(selected, outcome.structured, qa_results, context, target_lang))
+            _parsed, validation = _parse_and_validate_structured_tolerant(
+                repaired_raw, selected, context, target_lang
+            )
+            if not validation.fatal_errors:
+                for region_id, item in validation.accepted.items():
+                    outcome.structured[region_id] = item
+                    outcome.translations[region_id] = item.full_translation.strip()
+                repaired_ids = set(validation.accepted)
+                if repaired_ids:
+                    qa_results.update(_parse_semantic_qa(
+                        request(_semantic_qa_prompt(
+                            [region for region in selected if region.id in repaired_ids],
+                            outcome.structured, context, target_lang,
+                        )),
+                        repaired_ids,
+                    ))
+        except Exception:
+            pass
+    outcome.qa_results.update(qa_results)
+    failures = [region_id for region_id, result in qa_results.items() if result["verdict"] != "pass"]
+    if not failures:
+        return outcome
+    if not fail_closed:
+        return outcome
+    outcome.errors = tuple(dict.fromkeys((*outcome.errors, *(f"semantic_qa_failed:{region_id}" for region_id in failures))))
+    outcome.status = "partial"
+    for region_id in failures:
+        previous = outcome.region_results.get(region_id)
+        if previous is None:
+            continue
+        outcome.region_results[region_id] = StructuredRegionResult(
+            region_id=region_id,
+            status="translated",
+            errors=tuple(dict.fromkeys((*previous.errors, f"semantic_qa_failed:{region_id}"))),
+            stage=previous.stage,
+            cache_hit=previous.cache_hit,
+            attempts=previous.attempts + 2,
+        )
+    return outcome
 
 
 def _parse_structured_region_response(raw: str | Mapping[str, Any] | Sequence[Any]) -> tuple[StructuredRegionTranslation, ...]:
@@ -1316,6 +1592,9 @@ def _build_structured_region_user_message(
     *,
     previous_page: PageMetadata | None = None,
     next_page: PageMetadata | None = None,
+    chapter_pages: Sequence[PageMetadata] | None = None,
+    scene_persona_enabled: bool = True,
+    rolling_state_enabled: bool = True,
     current_regions: Sequence[Region] | None = None,
     already_accepted_region_ids: Sequence[str] = (),
     validation_errors_by_region: Mapping[str, Sequence[str]] | None = None,
@@ -1327,11 +1606,19 @@ def _build_structured_region_user_message(
         if current_regions is not None
         else _translation_text_regions(metadata)
     )
+    scene_window = (
+        scene_context_window_payload(chapter_context, chapter_pages, metadata)
+        if scene_persona_enabled and chapter_pages
+        else None
+    )
+    if scene_window and not rolling_state_enabled:
+        for scene in scene_window.get("scenes", []):
+            scene["rolling_state"] = None
     payload = {
         "target_language": target_lang,
         "target_language_name": target.prompt_name,
         "chapter_context": chapter_context.prompt_payload(),
-        "text_context_window": context_window_payload(previous_page, metadata, next_page),
+        "text_context_window": scene_window or context_window_payload(previous_page, metadata, next_page),
         "current_page_id": metadata.page_id,
         "current_page_regions": _current_translation_payload(selected_regions),
     }
@@ -1342,16 +1629,20 @@ def _build_structured_region_user_message(
             region_id: list(errors)
             for region_id, errors in validation_errors_by_region.items()
         }
+    if scene_window and rolling_state_enabled:
+        payload["request_state_updates"] = True
     payload = _canonicalize_prompt_payload(payload)
     return (
-        "Translate only current_page_regions. Previous/current/next page source text is context only; "
+        "Translate only current_page_regions. All context source text is context only; "
         "never return an ID outside current_page_regions. Preserve every locked name, number, "
         "negation, and each canonical ornamental symbol ☆ or ♡ exactly. Return JSON only as "
         "{\"translations\":[{\"id\":str,"
         "\"full_translation\":str,\"segments\":[{\"text\":str,"
         "\"source_span_ids\":[str]}]}]}. Every current Region must occur exactly once and every "
         "source span ID must be covered exactly once. Concatenated segment text must equal "
-        "full_translation after whitespace/punctuation normalization. Do not translate or emit SFX.\n\n"
+        "full_translation after whitespace/punctuation normalization. Do not translate or emit SFX. "
+        "When request_state_updates is true, optionally include state_updates with scene_id, summary "
+        "(at most 3 sentences), participants, active_speaker, mood, and open_references.\n\n"
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
 
@@ -1381,9 +1672,28 @@ def structured_region_cache_key(
     *,
     previous_page: PageMetadata | None = None,
     next_page: PageMetadata | None = None,
+    chapter_pages: Sequence[PageMetadata] | None = None,
+    scene_persona_enabled: bool = True,
+    rolling_state_enabled: bool = True,
+    semantic_qa_mode: str = "off",
+    semantic_qa_sample_rate: float = 0.05,
+    semantic_qa_fail_closed: bool = True,
     candidate_regions: Sequence[Region] | None = None,
 ) -> str:
-    window_digest = context_window_hash(previous_page, metadata, next_page)
+    scene_digest = (
+        scene_context_window_hash(chapter_context, chapter_pages, metadata)
+        if scene_persona_enabled and chapter_pages
+        else None
+    )
+    window_digest = scene_digest or context_window_hash(previous_page, metadata, next_page)
+    cache_context_hash = chapter_context.lexicon_hash if scene_digest else chapter_context.context_hash
+    if scene_digest:
+        cache_context_hash = hashlib.sha256(
+            f"{cache_context_hash}:{chapter_context.persona_version}:{chapter_context.scene_version}".encode("utf-8")
+        ).hexdigest()
+    cache_context_hash = hashlib.sha256(
+        f"{cache_context_hash}:qa={semantic_qa_mode}:{semantic_qa_sample_rate:.4f}:{int(semantic_qa_fail_closed)}:{SEMANTIC_QA_PROMPT_VERSION}".encode("utf-8")
+    ).hexdigest()
     stable_regions = (
         list(candidate_regions)
         if candidate_regions is not None
@@ -1396,7 +1706,7 @@ def structured_region_cache_key(
         model,
         style,
         base_url,
-        chapter_context_hash=chapter_context.context_hash,
+        chapter_context_hash=cache_context_hash,
         glossary_version=chapter_context.glossary_version,
         context_window_digest=window_digest,
         candidate_regions=stable_regions,
@@ -2108,6 +2418,10 @@ def apply_structured_outcome(
                 "provider": outcome.provider,
                 "model": outcome.model,
             }
+            if region_id in outcome.qa_results:
+                region.translation_diagnostics[target_lang]["semantic_qa"] = dict(
+                    outcome.qa_results[region_id]
+                )
         if soft_errors:
             region.add_review_reason("translation_unverified")
         elif hasattr(region, "remove_review_reason"):
@@ -2367,6 +2681,12 @@ def translate_regions_structured(
     *,
     previous_page: PageMetadata | None = None,
     next_page: PageMetadata | None = None,
+    chapter_pages: Sequence[PageMetadata] | None = None,
+    scene_persona_enabled: bool = True,
+    rolling_state_enabled: bool = True,
+    semantic_qa_mode: str = "off",
+    semantic_qa_sample_rate: float = 0.05,
+    semantic_qa_fail_closed: bool = True,
     provider: str = "anthropic",
     api_key: str = "",
     model: str = "",
@@ -2418,6 +2738,31 @@ def translate_regions_structured(
         resolved_base_url = base_url.strip()
         request = requester
 
+    cached_qa_results: dict[str, dict[str, Any]] = {}
+    if semantic_qa_mode not in {"off", "risk_only", "all"}:
+        semantic_qa_mode = "off"
+
+    def finalize(outcome: StructuredTranslationOutcome) -> StructuredTranslationOutcome:
+        finalized = _apply_semantic_qa(
+            outcome,
+            regions,
+            chapter_context,
+            target_lang,
+            request,
+            mode=semantic_qa_mode,
+            sample_rate=semantic_qa_sample_rate,
+            fail_closed=semantic_qa_fail_closed,
+            cached_results=cached_qa_results,
+        )
+        if use_cache and finalized.structured:
+            cache_payload = _structured_cache_payload(
+                finalized.structured, source_region_ids
+            )
+            if cache_payload is not None and finalized.qa_results:
+                cache_payload["semantic_qa"] = finalized.qa_results
+                _cache_set(cache_key, cache_payload)
+        return finalized
+
     cache_key = structured_region_cache_key(
         metadata,
         target_lang,
@@ -2428,6 +2773,12 @@ def translate_regions_structured(
         chapter_context,
         previous_page=previous_page,
         next_page=next_page,
+        chapter_pages=chapter_pages,
+        scene_persona_enabled=scene_persona_enabled,
+        rolling_state_enabled=rolling_state_enabled,
+        semantic_qa_mode=semantic_qa_mode,
+        semantic_qa_sample_rate=semantic_qa_sample_rate,
+        semantic_qa_fail_closed=semantic_qa_fail_closed,
         candidate_regions=source_regions,
     )
     source_region_ids = {region.id for region in source_regions}
@@ -2439,6 +2790,13 @@ def translate_regions_structured(
     if use_cache:
         cached = _cache_get(cache_key)
         if isinstance(cached, Mapping):
+            raw_cached_qa = cached.get("semantic_qa")
+            if isinstance(raw_cached_qa, Mapping):
+                cached_qa_results = {
+                    str(region_id): dict(result)
+                    for region_id, result in raw_cached_qa.items()
+                    if isinstance(result, Mapping)
+                }
             schema = cached.get("schema")
             if schema == "structured-translation-v1":
                 parsed, validation = _parse_and_validate_structured(
@@ -2498,7 +2856,7 @@ def translate_regions_structured(
             payload = _structured_cache_payload(cache_accepted, source_region_ids)
             if payload is not None:
                 _cache_set(cache_key, payload)
-        return outcome
+        return finalize(outcome)
 
     prompt = _build_structured_region_user_message(
         metadata,
@@ -2506,10 +2864,14 @@ def translate_regions_structured(
         chapter_context,
         previous_page=previous_page,
         next_page=next_page,
+        chapter_pages=chapter_pages,
+        scene_persona_enabled=scene_persona_enabled,
+        rolling_state_enabled=rolling_state_enabled,
         current_regions=unresolved,
         already_accepted_region_ids=tuple(accepted),
     )
     raw = request(prompt)
+    state_updates = _parse_state_updates(raw) if rolling_state_enabled else ()
     _parsed, validation = _parse_and_validate_structured_tolerant(
         raw,
         unresolved,
@@ -2540,7 +2902,8 @@ def translate_regions_structured(
             provider=resolved_provider,
             model=resolved_model,
         )
-        return outcome
+        outcome.state_updates = state_updates
+        return finalize(outcome)
 
     cache_accepted.update(validation.accepted)
 
@@ -2561,7 +2924,8 @@ def translate_regions_structured(
             payload = _structured_cache_payload(cache_accepted, source_region_ids)
             if payload is not None:
                 _cache_set(cache_key, payload)
-        return outcome
+        outcome.state_updates = state_updates
+        return finalize(outcome)
 
     initial_errors = {
         region.id: validation.region_errors.get(
@@ -2576,6 +2940,9 @@ def translate_regions_structured(
         chapter_context,
         previous_page=previous_page,
         next_page=next_page,
+        chapter_pages=chapter_pages,
+        scene_persona_enabled=scene_persona_enabled,
+        rolling_state_enabled=rolling_state_enabled,
         current_regions=unresolved,
         already_accepted_region_ids=tuple(accepted),
         validation_errors_by_region=initial_errors,
@@ -2642,7 +3009,8 @@ def translate_regions_structured(
         payload = _structured_cache_payload(cache_accepted, source_region_ids)
         if payload is not None:
             _cache_set(cache_key, payload)
-    return outcome
+    outcome.state_updates = state_updates
+    return finalize(outcome)
 
 
 def compact_rewrite_regions(
@@ -2733,6 +3101,10 @@ def compact_rewrite_regions(
     payload = {
         "target_language": target_lang,
         "chapter_context": chapter_context.prompt_payload(),
+        "persona_by_region": {
+            region.id: chapter_context.persona_payload_for_region(region.id)
+            for region in selected
+        },
         "regions": [
             {
                 "region": _current_translation_payload([region])[0],

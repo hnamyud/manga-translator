@@ -153,6 +153,7 @@ def test_translation_prompt_requires_canonical_ornaments_to_be_preserved():
 
     assert "☆ and ♡ exactly" in system_prompt
     assert "never translate it into words" in system_prompt
+    assert "Do not censor, soften, euphemize, or sanitize" in system_prompt
 
 
 def test_build_region_user_message_canonicalizes_source_ornaments():

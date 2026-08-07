@@ -27,8 +27,8 @@ if (!sidebar.includes("useState(false)") || !sidebar.includes("ignoreReviewWarni
 }
 if (
   !sidebar.includes('type="checkbox"') ||
-  !sidebar.includes("Bỏ qua cảnh báo review khi chạy") ||
-  !sidebar.includes("Có thể xóa nhầm nét vẽ")
+  !sidebar.includes("sidebar.ignoreReview") ||
+  !sidebar.includes("sidebar.ignoreReviewHint")
 ) {
   throw new Error("Workspace must expose the one-job review override with a risk warning.");
 }
@@ -57,12 +57,12 @@ for (const contract of [
   'key: "clean"',
   "mask_debug_path",
   "clean_image_path",
-  "Xem mask",
-  "Chưa có ảnh mask",
-  "Màu trắng là pixel hệ thống đã thử xóa",
+  't("regionCard.viewMask")',
+  't("regionCard.noMask")',
+  't("translate.maskHint")',
   "effectivePreviewKey",
-  "Đã bỏ qua khi render",
-  "Cảnh báo được lưu trong lịch sử",
+  't("regionCard.forceRendered")',
+  't("regionCard.overrideDetail"',
   "&v=${artifactVersion}",
 ]) {
   if (!translate.includes(contract)) {

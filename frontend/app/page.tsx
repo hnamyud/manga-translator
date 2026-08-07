@@ -30,6 +30,8 @@ import {
   TargetLanguageOption,
 } from "@/lib/api-client";
 import { findNextAttentionIndex } from "@/lib/page-diagnostics";
+import { useI18n } from "@/components/i18n-provider";
+import { isUiLanguage } from "@/lib/i18n";
 
 type WorkspaceViewProps = {
   folderPath: string;
@@ -254,6 +256,7 @@ function WorkspaceView({
 }
 
 export default function Home() {
+  const { setLocale, t } = useI18n();
   const job = useTranslationJob();
   const hydratePhaseA = job.hydratePhaseA;
   const [folderPath, setFolderPath] = useState("");
@@ -310,6 +313,7 @@ export default function Home() {
         if (settingsResult.status === "fulfilled") {
           const loaded = settingsResult.value;
           setSettings(loaded);
+          if (isUiLanguage(loaded.ui_language)) setLocale(loaded.ui_language);
           setProvider(loaded.default_provider);
           setStyle(loaded.default_style);
           if (isTargetLanguage(loaded.default_target_language)) {
@@ -349,7 +353,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [setLocale]);
 
   useEffect(() => {
     // Hydrate only when no job is attached to this UI session. OCR jobs
@@ -394,26 +398,26 @@ export default function Home() {
     error: job.error,
     onStart: async (ignoreReviewWarnings) => {
       if (!initializationSettled || targetPreferenceSaving) {
-        toast.error("Đang tải cấu hình ngôn ngữ, vui lòng thử lại sau giây lát.");
+        toast.error(t("job.languageSettingsLoading"));
         return false;
       }
       if (sourceMatchesTarget) {
-        toast.error("Ngôn ngữ nguồn và ngôn ngữ đích phải khác nhau.");
+        toast.error(t("job.sameLanguages"));
         return false;
       }
       if (targetUnavailable) {
-        toast.error("Font hiện tại chưa hỗ trợ ngôn ngữ đích này.");
+        toast.error(t("job.targetFontUnavailable"));
         return false;
       }
       try {
         const chapter = await job.hydratePhaseA(folderPath.trim(), targetLanguage);
         if (chapter && chapter.state !== "none" && !window.confirm(
-          "Chapter đã có Phase A. Chạy A+B sẽ sao lưu metadata/bản dịch tay và output cũ trước khi thay thế. Tiếp tục?",
+          t("job.replaceFullConfirm"),
         )) {
           return false;
         }
       } catch {
-        toast.error("Không thể kiểm tra trạng thái Phase A hiện tại.");
+        toast.error(t("job.phaseACheckFailed"));
         return false;
       }
       return job.start({
@@ -428,7 +432,7 @@ export default function Home() {
     },
     onStartOcr: async (replaceExisting, ignoreReviewWarnings) => {
       if (!folderPath.trim()) {
-        toast.error("Chọn thư mục trước khi chạy OCR.");
+        toast.error(t("job.selectFolderForOcr"));
         return false;
       }
       let shouldReplace = replaceExisting;
@@ -437,12 +441,12 @@ export default function Home() {
           const chapter = await job.hydratePhaseA(folderPath.trim(), targetLanguage);
           if (chapter && chapter.state !== "none") {
             shouldReplace = window.confirm(
-              "Phase A hiện có sẽ được sao lưu; metadata mới sẽ bắt đầu với ô dịch tay trống. Tiếp tục chạy lại?",
+              t("job.replaceOcrConfirm"),
             );
             if (!shouldReplace) return false;
           }
         } catch {
-          toast.error("Không thể kiểm tra trạng thái Phase A hiện tại.");
+          toast.error(t("job.phaseACheckFailed"));
           return false;
         }
       }
@@ -479,6 +483,7 @@ export default function Home() {
 }
 
 function BackendWaitingView({ onRetry }: { onRetry: () => void }) {
+  const { t } = useI18n();
   return (
     <div className="flex h-full flex-1 items-center justify-center bg-background text-foreground">
       <div className="rounded-lg border border-border bg-card px-8 py-6 text-center shadow-[var(--shadow-panel)]">
@@ -486,10 +491,10 @@ function BackendWaitingView({ onRetry }: { onRetry: () => void }) {
           Backend
         </p>
         <p className="mt-2 text-sm font-medium text-foreground">
-          Đang chờ backend khởi động
+          {t("backend.waiting")}
         </p>
         <Button type="button" variant="outline" className="mt-4" onClick={onRetry}>
-          Thử lại
+          {t("common.retry")}
         </Button>
       </div>
     </div>

@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/components/i18n-provider";
 
 export type CommandItem = {
   id: string;
@@ -19,6 +20,7 @@ export function CommandPalette({
   onOpenChange: (open: boolean) => void;
   items: CommandItem[];
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
 
@@ -40,7 +42,7 @@ export function CommandPalette({
       className="fixed inset-0 z-50 flex items-start justify-center bg-foreground/20 p-4 pt-[15vh] backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
-      aria-label="Command palette"
+      aria-label={t("command.palette")}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onOpenChange(false);
       }}
@@ -68,12 +70,12 @@ export function CommandPalette({
               run(filtered[active]);
             }
           }}
-          placeholder="Gõ lệnh…"
+          placeholder={t("command.placeholder")}
           className="h-11 w-full border-b border-border bg-transparent px-3 text-sm outline-none"
         />
         <ul className="max-h-72 overflow-auto p-1">
           {filtered.length === 0 ? (
-            <li className="px-3 py-2 text-sm text-muted-foreground">Không có lệnh</li>
+            <li className="px-3 py-2 text-sm text-muted-foreground">{t("command.empty")}</li>
           ) : (
             filtered.map((item, index) => (
               <li key={item.id}>

@@ -20,6 +20,7 @@ import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { PreviewTabs } from "@/components/ui/preview-tabs";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/components/i18n-provider";
 
 type InpaintWorkbenchProps = {
   folderPath: string;
@@ -48,18 +49,19 @@ export function InpaintWorkbench({
   running,
   onPageBubblesChange,
 }: InpaintWorkbenchProps) {
+  const { t } = useI18n();
   return (
     <StageWorkbench
-      title="Quy trình Inpaint"
-      description="Xem ảnh debug detect, mask, clean và ảnh final cho trang đang chọn. Chỉnh sửa metadata vùng rồi tạo lại artifact an toàn."
+      title={t("inpaint.title")}
+      description={t("inpaint.description")}
       folderPath={folderPath}
       targetLanguage={targetLanguage}
       selectedPage={selectedPage}
       pages={pages}
       selectedPageIndex={selectedPageIndex}
       onSelectPage={onSelectPage}
-      loadingMessage="Đang tải dữ liệu inpaint."
-      emptyArtifactMessage="Không có ảnh debug inpaint cho trang này."
+      loadingMessage={t("inpaint.loading")}
+      emptyArtifactMessage={t("inpaint.emptyArtifact")}
     >
       {({ artifacts }) => {
         return (
@@ -105,6 +107,7 @@ function InpaintWorkbenchBody({
   running: boolean;
   onPageBubblesChange: (pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) => void;
 }) {
+  const { t } = useI18n();
   const editor = usePageMetadataEditor({
     folderPath,
     pageId,
@@ -141,12 +144,19 @@ function InpaintWorkbenchBody({
     "mask",
     "clean",
     "final",
-  ]);
+  ], {
+    source: t("preview.source"),
+    detect: t("preview.detect"),
+    "bubble-mask": t("preview.bubbleMask"),
+    mask: t("preview.mask"),
+    clean: t("preview.clean"),
+    final: t("preview.final"),
+  });
 
   async function handleSave() {
     try {
       await saveMetadata();
-      toast.success("Đã lưu metadata inpaint");
+      toast.success(t("inpaint.saved"));
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
     }
@@ -166,7 +176,7 @@ function InpaintWorkbenchBody({
       if (warnings.length > 0) {
         toast.warning(warnings.join(" "));
       } else {
-        toast.success("Đã tạo lại từ metadata");
+        toast.success(t("inpaint.regenerated"));
       }
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
@@ -184,7 +194,7 @@ function InpaintWorkbenchBody({
         <PreviewTabs
           options={previewOptions}
           imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
-          emptyMessage="Không có ảnh inpaint."
+          emptyMessage={t("inpaint.previewEmpty")}
           onAspectChange={(ratio) => setLandscape(ratio > 1)}
         />
       }
@@ -192,15 +202,15 @@ function InpaintWorkbenchBody({
         <>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div>
-            <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Vùng inpaint</h2>
-            <p className="mt-1 text-xs text-muted-foreground">{regions.length} vùng từ metadata.</p>
+            <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">{t("inpaint.regions")}</h2>
+            <p className="mt-1 text-xs text-muted-foreground">{t("inpaint.regionSummary", { count: regions.length })}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => void handleSave()} disabled={busy}>
-              {running ? "Batch đang chạy" : saving ? "Đang lưu" : "Save mask metadata"}
+              {running ? t("inpaint.batchRunning") : saving ? t("common.saving") : t("inpaint.saveMetadata")}
             </Button>
             <Button size="sm" onClick={() => void handleRegenerate()} disabled={busy}>
-              {running ? "Batch đang chạy" : regenerating ? "Đang chạy" : "Tạo lại từ metadata"}
+              {running ? t("inpaint.batchRunning") : regenerating ? t("common.loading") : t("inpaint.regenerate")}
             </Button>
           </div>
         </div>
@@ -210,11 +220,11 @@ function InpaintWorkbenchBody({
         ) : null}
 
         {loadingMetadata ? (
-          <WorkbenchMessage message="Đang tải metadata trang." />
+          <WorkbenchMessage message={t("inpaint.loadingMetadata")} />
         ) : error ? (
           <WorkbenchMessage message={error} tone="error" />
         ) : regions.length === 0 ? (
-          <WorkbenchMessage message="Metadata chưa có vùng nào." />
+          <WorkbenchMessage message={t("inpaint.noRegions")} />
         ) : (
           <div className="grid min-h-0 flex-1 grid-rows-[minmax(9rem,2fr)_minmax(12rem,3fr)]">
             <div className="min-h-0 overflow-auto">
@@ -222,9 +232,9 @@ function InpaintWorkbenchBody({
                 <thead className="sticky top-0 bg-card">
                   <tr className="border-b border-border font-mono uppercase tracking-wide text-muted-foreground">
                     <th className="px-4 py-3">ID</th>
-                    <th className="px-4 py-3">Loại</th>
+                    <th className="px-4 py-3">{t("inpaint.type")}</th>
                     <th className="px-4 py-3">State</th>
-                    <th className="px-4 py-3">Tham gia inpaint</th>
+                    <th className="px-4 py-3">{t("inpaint.participates")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -245,7 +255,7 @@ function InpaintWorkbenchBody({
                       <td className="px-4 py-3 text-muted-foreground">{region.type}</td>
                       <td className="px-4 py-3 text-muted-foreground">{region.processing_state ?? "ready"}</td>
                       <td className="px-4 py-3 text-muted-foreground">
-                        {participatesInInpaint(region) ? "Có" : "Không"}
+                        {participatesInInpaint(region) ? t("common.yes") : t("common.no")}
                       </td>
                     </tr>
                   ))}

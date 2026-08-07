@@ -38,14 +38,15 @@ import {
   hasTranslation,
   isTranslationEligible,
   matchesFilter,
-  QUALITY_LABELS,
+  qualityLabel,
   readableGlyphs,
   readableReason,
-  REGION_FILTER_LABELS,
+  regionFilterLabel,
   RegionFilter,
-  SKIP_REASON_LABELS,
+  skipReasonLabel,
   withRegionFontOverride,
 } from "@/lib/translate-review";
+import { useI18n } from "@/components/i18n-provider";
 
 
 type TranslateWorkbenchProps = {
@@ -85,18 +86,19 @@ export function TranslateWorkbench({
   modelName,
   onPageBubblesChange,
 }: TranslateWorkbenchProps) {
+  const { t } = useI18n();
   return (
     <StageWorkbench
-      title="Quy trình Dịch"
-      description="Xem ảnh final, đối chiếu hội thoại gốc, chỉnh sửa và lưu bản dịch qua metadata cho trang đang chọn."
+      title={t("translate.title")}
+      description={t("translate.description")}
       folderPath={folderPath}
       targetLanguage={targetLanguage}
       selectedPage={selectedPage}
       pages={pages}
       selectedPageIndex={selectedPageIndex}
       onSelectPage={onSelectPage}
-      loadingMessage="Đang tải dữ liệu dịch."
-      emptyArtifactMessage="Không tìm thấy artifact dịch."
+      loadingMessage={t("translate.loading")}
+      emptyArtifactMessage={t("translate.emptyArtifact")}
     >
       {({ artifacts }) => {
         return (
@@ -147,6 +149,7 @@ function TranslateWorkbenchBody({
     diagnostics?: PageDiagnostics | null,
   ) => void;
 }) {
+  const { locale, t } = useI18n();
   const editor = usePageMetadataEditor({
     folderPath,
     pageId,
@@ -201,7 +204,7 @@ function TranslateWorkbenchBody({
   async function handleSave() {
     try {
       await saveMetadata();
-      toast.success("Đã lưu bản dịch");
+      toast.success(t("translate.saved"));
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
     }
@@ -221,7 +224,7 @@ function TranslateWorkbenchBody({
       if (warnings.length > 0) {
         toast.warning(warnings.join(" "));
       } else {
-        toast.success(translateMissing ? "Đã dịch phần thiếu và render lại" : "Đã render lại trang");
+        toast.success(translateMissing ? t("translate.translatedAndRendered") : t("translate.rendered"));
       }
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
@@ -255,7 +258,7 @@ function TranslateWorkbenchBody({
           regionIds,
         );
     if (approval.approvedRegionIds.length === 0) {
-      toast.info("Không còn vùng phù hợp để duyệt.");
+      toast.info(t("translate.noEligibleReview"));
       return;
     }
     const reviewOverrideRegionIds = approval.approvedRegionIds.filter((id) => {
@@ -312,9 +315,7 @@ function TranslateWorkbenchBody({
       );
 
       if (result.metadataRefreshError) {
-        toast.warning(
-          "Trang đã render nhưng chưa thể xác nhận trạng thái review mới. Hãy tải lại metadata.",
-        );
+        toast.warning(t("translate.reviewRefreshFailed"));
         return;
       }
 
@@ -334,14 +335,14 @@ function TranslateWorkbenchBody({
           ),
         ));
         const reasonText = remainingReasons.length > 0
-          ? remainingReasons.map(readableReason).join(" · ")
-          : "Trạng thái review chưa có lý do";
+          ? remainingReasons.map((reason) => readableReason(reason, locale)).join(" · ")
+          : t("translate.reviewWithoutReason");
         const hasMaskWarning = remainingReasons.some(
           (reason) => reason === "mask_incomplete" || reason === "mask_invalid",
         );
         toast.warning(
-          `Vẫn cần review sau khi kiểm tra lại: ${reasonText}.` +
-          (hasMaskWarning ? " Bấm “Xem mask” để đối chiếu vùng đã thử xóa." : ""),
+          t("translate.stillNeedsReview", { reasons: reasonText }) +
+          (hasMaskWarning ? t("translate.inspectMaskAction") : ""),
         );
         return;
       }
@@ -349,8 +350,8 @@ function TranslateWorkbenchBody({
       const approvedCount = approval.approvedRegionIds.length;
       toast.success(options?.successMessage ?? (
         approvedCount === 1
-          ? "Đã duyệt vùng và render lại trang."
-          : `Đã duyệt ${approvedCount} vùng nhận diện độ tin cậy thấp và render lại trang.`
+          ? t("translate.approvedOne")
+          : t("translate.approvedMany", { count: approvedCount })
       ));
       const warnings = result.warnings ?? [];
       if (warnings.length > 0) {
@@ -369,7 +370,7 @@ function TranslateWorkbenchBody({
       translationInvalidForTarget(region, targetLanguage) &&
       !hasTranslation(region, targetLanguage)
     ) {
-      toast.error("Nhập bản dịch trước khi duyệt vùng này.");
+      toast.error(t("translate.enterBeforeApprove"));
       return;
     }
     const reasons = effectiveReviewReasons(region, targetLanguage);
@@ -392,26 +393,28 @@ function TranslateWorkbenchBody({
         );
         if (!recommended) {
           const missing = match.missing_glyphs.length > 0
-            ? ` Font hiện tại thiếu ${readableGlyphs(match.missing_glyphs)}.`
+            ? ` ${t("translate.currentFontMissing", { glyphs: readableGlyphs(match.missing_glyphs, locale) })}`
             : "";
-          toast.error(
-            `Không tìm thấy font cục bộ nào render được toàn bộ câu này.${missing} ` +
-            "Hãy đổi ký tự trang trí hoặc cài thêm font có đủ glyph.",
-          );
+          toast.error(t("translate.noLocalFont", { missing }));
           return;
         }
 
         const fontIssue = match.missing_glyphs.length > 0
-          ? `Font hiện tại thiếu ${readableGlyphs(match.missing_glyphs)}.`
-          : "Cảnh báo font cần được kiểm tra lại.";
+          ? t("translate.currentFontMissing", { glyphs: readableGlyphs(match.missing_glyphs, locale) })
+          : t("translate.fontNeedsReview");
         const otherReasons = reasons.filter((reason) => reason !== "font_unavailable");
         const otherWarning = otherReasons.length > 0
-          ? ` Các cảnh báo khác cũng sẽ được duyệt: ${otherReasons.map(readableReason).join(" · ")}.`
+          ? t("translate.otherWarnings", {
+              reasons: otherReasons.map((reason) => readableReason(reason, locale)).join(" · "),
+            })
           : "";
         const confirmed = window.confirm(
-          `${fontIssue} ` +
-          `Đổi riêng vùng này sang “${recommended.family} · ${recommended.style}” rồi render?` +
-          otherWarning,
+          t("translate.changeFontConfirm", {
+            issue: fontIssue,
+            family: recommended.family,
+            style: recommended.style,
+            other: otherWarning,
+          }),
         );
         if (!confirmed) return;
 
@@ -425,9 +428,9 @@ function TranslateWorkbenchBody({
         continueToRender = true;
       } catch (exc) {
         toast.error(
-          exc instanceof Error
-            ? `Không thể tìm font thay thế: ${exc.message}`
-            : `Không thể tìm font thay thế: ${String(exc)}`,
+          t("translate.fontMatchFailed", {
+            error: exc instanceof Error ? exc.message : String(exc),
+          }),
         );
         return;
       } finally {
@@ -437,11 +440,10 @@ function TranslateWorkbenchBody({
       }
     } else if (!isLowConfidenceOnlyReview(region, targetLanguage)) {
       const reasonText = reasons.length > 0
-        ? reasons.map(readableReason).join(" · ")
-        : "Trạng thái review chưa có lý do";
+        ? reasons.map((reason) => readableReason(reason, locale)).join(" · ")
+        : t("translate.reviewWithoutReason");
       const confirmed = window.confirm(
-        `Vùng này vẫn còn cảnh báo: ${reasonText}. ` +
-        "Duyệt sẽ xóa các nhãn review áp dụng cho ngôn ngữ hiện tại, lưu metadata và render lại trang. Tiếp tục?",
+        t("translate.regionWarningConfirm", { reasons: reasonText }),
       );
       if (!confirmed) return;
     }
@@ -452,7 +454,7 @@ function TranslateWorkbenchBody({
       reasons.length === 1 && reasons[0] === "font_unavailable"
         ? {
             retryWithoutApproval: true,
-            successMessage: "Đã đổi font riêng cho vùng và render lại trang.",
+            successMessage: t("translate.fontChanged"),
           }
         : undefined,
     );
@@ -461,17 +463,14 @@ function TranslateWorkbenchBody({
   async function handleBatchApproveLowConfidence() {
     const count = lowConfidenceReviewIds.length;
     if (count === 0) return;
-    const confirmed = window.confirm(
-      `Duyệt ${count} vùng trên trang này? ` +
-      "Chỉ các vùng có duy nhất cảnh báo “Độ tin cậy nhận diện vùng thấp” được duyệt; mọi cảnh báo khác được giữ nguyên.",
-    );
+    const confirmed = window.confirm(t("translate.batchApproveConfirm", { count }));
     if (!confirmed) return;
     await approveAndRender(lowConfidenceReviewIds, "batch:low-confidence");
   }
 
   function handleViewMask(region: Region) {
     if (!localArtifacts.mask_debug_path) {
-      toast.error("Trang này chưa có ảnh mask để xem. Hãy chạy lại pipeline trước.");
+      toast.error(t("translate.noMaskImage"));
       return;
     }
     setPreviewKey("mask");
@@ -490,19 +489,19 @@ function TranslateWorkbenchBody({
     },
     {
       key: "source",
-      label: "Nguồn",
+      label: t("preview.source"),
       path: localArtifacts.source_image_path ?? selectedPage.source_image_path ?? null,
       category: "input",
     },
     {
       key: "mask",
-      label: "Mask xóa",
+      label: t("preview.mask"),
       path: localArtifacts.mask_debug_path,
       category: "intermediate",
     },
     {
       key: "clean",
-      label: "Sau xóa",
+      label: t("preview.clean"),
       path: localArtifacts.clean_image_path,
       category: "intermediate",
     },
@@ -523,20 +522,19 @@ function TranslateWorkbenchBody({
         <div ref={previewPanelRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border bg-card px-4 py-3">
             <div>
-              <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Bản dịch</h2>
+              <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">{t("translate.panel")}</h2>
               <p className="mt-1 text-xs text-muted-foreground">
                 Provider `{provider}` · Style `{style}` · Model `{modelName || "-"}`
               </p>
             </div>
             {effectivePreviewKey === "mask" ? (
               <p className="max-w-sm text-right text-xs leading-5 text-amber-700 dark:text-amber-300">
-                {maskFocusRegion != null ? `Đang kiểm tra vùng #${maskFocusRegion}. ` : ""}
-                Màu trắng là pixel hệ thống đã thử xóa; so với “Nguồn” và “Sau xóa”
-                để thấy phần chữ còn sót hoặc nét vẽ bị ăn vào.
+                {maskFocusRegion != null ? t("translate.maskFocus", { id: maskFocusRegion }) : ""}
+                {t("translate.maskHint")}
               </p>
             ) : (
               <p className="max-w-xs text-right text-xs text-muted-foreground">
-                Lưu vào metadata rồi render lại để cập nhật ảnh final và export.
+                {t("translate.saveHint")}
               </p>
             )}
           </div>
@@ -547,7 +545,7 @@ function TranslateWorkbenchBody({
               value={effectivePreviewKey}
               onValueChange={setPreviewKey}
               imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
-              emptyMessage="Không có ảnh xem trước cho trang này."
+              emptyMessage={t("translate.previewEmpty")}
               onAspectChange={(ratio) => setLandscape(ratio > 1)}
             />
           </div>
@@ -557,20 +555,20 @@ function TranslateWorkbenchBody({
         <>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div>
-            <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">Danh sách vùng chữ</h2>
+            <h2 className="font-mono text-xs uppercase tracking-tight text-foreground">{t("translate.regions")}</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              {regions.length} vùng · hội thoại, chữ ngoài bóng và SFX.
+              {t("translate.regionSummary", { count: regions.length })}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => void handleSave()} disabled={busy}>
-              {saving ? "Đang lưu" : "Save translations"}
+              {saving ? t("common.saving") : t("translate.save")}
             </Button>
             <Button size="sm" onClick={() => void handleRegenerate(false)} disabled={busy}>
-              {regenerating ? "Đang chạy" : "Render lại"}
+              {regenerating ? t("common.loading") : t("translate.render")}
             </Button>
             <Button size="sm" variant="secondary" onClick={() => void handleRegenerate(true)} disabled={busy}>
-              {regenerating ? "Đang chạy" : "Dịch thiếu"}
+              {regenerating ? t("common.loading") : t("translate.translateMissing")}
             </Button>
           </div>
         </div>
@@ -590,11 +588,11 @@ function TranslateWorkbenchBody({
         ) : null}
 
         {regions.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2" aria-label="Bộ lọc vùng chữ">
+          <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-4 py-2" aria-label={t("translate.filter")}>
             <span className="mr-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-              Lọc
+              {t("translate.filterLabel")}
             </span>
-            {(Object.keys(REGION_FILTER_LABELS) as RegionFilter[]).map((filter) => (
+            {(["all", "review", "untranslated", "translated", "sfx"] as RegionFilter[]).map((filter) => (
               <Button
                 key={filter}
                 type="button"
@@ -604,7 +602,7 @@ function TranslateWorkbenchBody({
                 onClick={() => setRegionFilter(filter)}
                 className="h-6 px-2 text-[11px]"
               >
-                {REGION_FILTER_LABELS[filter]} {filterCounts[filter]}
+                {regionFilterLabel(filter, locale)} {filterCounts[filter]}
               </Button>
             ))}
           </div>
@@ -613,8 +611,7 @@ function TranslateWorkbenchBody({
         {lowConfidenceReviewIds.length > 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5">
             <p className="text-xs leading-5 text-amber-800 dark:text-amber-300">
-              Có {lowConfidenceReviewIds.length} vùng chỉ bị gắn “Độ tin cậy nhận diện vùng thấp”.
-              Các cảnh báo an toàn khác không nằm trong batch này.
+              {t("translate.lowConfidenceBatch", { count: lowConfidenceReviewIds.length })}
             </p>
             <Button
               type="button"
@@ -623,20 +620,20 @@ function TranslateWorkbenchBody({
               disabled={busy}
             >
               {approvalAction === "batch:low-confidence"
-                ? `Đang duyệt ${lowConfidenceReviewIds.length} vùng…`
-                : "Duyệt tất cả & render"}
+                ? t("translate.approvingBatch", { count: lowConfidenceReviewIds.length })
+                : t("translate.approveAll")}
             </Button>
           </div>
         ) : null}
 
         {loadingMetadata ? (
-          <WorkbenchMessage message="Đang tải metadata trang." />
+          <WorkbenchMessage message={t("translate.loadingMetadata")} />
         ) : error ? (
           <WorkbenchMessage message={error} tone="error" />
         ) : regions.length === 0 ? (
-          <WorkbenchMessage message="Trang này chưa có vùng nào trong metadata." />
+          <WorkbenchMessage message={t("translate.noRegions")} />
         ) : visibleRegions.length === 0 ? (
-          <WorkbenchMessage message={`Không có vùng nào trong bộ lọc “${REGION_FILTER_LABELS[regionFilter]}”.`} />
+          <WorkbenchMessage message={t("translate.emptyFilter", { filter: regionFilterLabel(regionFilter, locale) })} />
         ) : (
           <div className="min-h-0 flex-1 overflow-auto p-4">
             <div className="space-y-4">
@@ -663,6 +660,7 @@ function TranslateWorkbenchBody({
 }
 
 function PageDiagnosticsSummary({ diagnostics }: { diagnostics: PageDiagnostics }) {
+  const { locale, t } = useI18n();
   const { counts } = diagnostics;
   const errorCodes = diagnosticErrorCodes(diagnostics);
   const skipReasons = Object.entries(diagnostics.skip_reason_counts).filter(
@@ -674,7 +672,7 @@ function PageDiagnosticsSummary({ diagnostics }: { diagnostics: PageDiagnostics 
     <div className="border-b border-border bg-muted/20 px-4 py-2.5">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="mr-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-          Kết quả trang
+          {t("translate.pageResult")}
         </span>
         <Badge
           variant="outline"
@@ -683,30 +681,30 @@ function PageDiagnosticsSummary({ diagnostics }: { diagnostics: PageDiagnostics 
             needsAttention && "border-amber-500/50 text-amber-700 dark:text-amber-400",
           )}
         >
-          {QUALITY_LABELS[diagnostics.quality] ?? diagnostics.quality}
+          {qualityLabel(diagnostics.quality, locale)}
         </Badge>
         <Badge variant="secondary" className="font-mono text-[10px]">
-          {counts.translated} đã dịch · {counts.eligible} đủ điều kiện
+          {t("translate.translatedSummary", { translated: counts.translated, eligible: counts.eligible })}
         </Badge>
         <Badge variant="outline" className="font-mono text-[10px]">
-          {counts.rendered} render
+          {t("translate.renderedSummary", { count: counts.rendered })}
         </Badge>
         <Badge variant="outline" className="font-mono text-[10px]">
-          {counts.preserved} giữ gốc
+          {t("translate.preservedSummary", { count: counts.preserved })}
         </Badge>
         {counts.review > 0 ? (
           <Badge variant="destructive" className="font-mono text-[10px]">
-            {counts.review} review
+            {t("translate.reviewSummary", { count: counts.review })}
           </Badge>
         ) : null}
       </div>
       {skipReasons.length > 0 || errorCodes.length > 0 ? (
         <p className="mt-1.5 text-[11px] leading-5 text-muted-foreground">
           {skipReasons
-            .map(([reason, count]) => `${SKIP_REASON_LABELS[reason] ?? reason}: ${count}`)
+            .map(([reason, count]) => `${skipReasonLabel(reason, locale)}: ${count}`)
             .join(" · ")}
           {skipReasons.length > 0 && errorCodes.length > 0 ? " · " : ""}
-          {errorCodes.length > 0 ? `Kiểm tra dịch: ${errorCodes.join(", ")}` : ""}
+          {errorCodes.length > 0 ? t("translate.validation", { codes: errorCodes.join(", ") }) : ""}
         </p>
       ) : null}
     </div>

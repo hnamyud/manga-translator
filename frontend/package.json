@@ -19,6 +19,7 @@
     "test:page-attention": "node scripts/check-page-attention-integration.mjs",
     "test:focus-mode": "node scripts/check-focus-mode-integration.mjs",
     "test:command-palette": "node scripts/check-command-palette-integration.mjs"
+    ,"test:i18n": "node scripts/check-i18n.mjs"
   },
   "dependencies": {
     "@tauri-apps/plugin-dialog": "^2.7.1",

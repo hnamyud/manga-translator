@@ -11,12 +11,13 @@ import {
   hasTranslation,
   readableGlyphs,
   readableReason,
-  REGION_TYPE_LABELS,
+  regionTypeLabel,
 } from "@/lib/translate-review";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/components/i18n-provider";
 
 export function RegionCard({
   region,
@@ -37,9 +38,10 @@ export function RegionCard({
   approvalDisabled: boolean;
   approving: boolean;
 }) {
+  const { locale, t } = useI18n();
   const text = String(region.translations?.[targetLanguage] ?? "");
   const label = region.numeric_id ?? region.id;
-  const typeLabel = REGION_TYPE_LABELS[String(region.type ?? "")] ?? String(region.type ?? "Vùng chữ");
+  const typeLabel = regionTypeLabel(String(region.type ?? ""), locale) || t("regionCard.textRegion");
   const reviewReasons = effectiveReviewReasons(region, targetLanguage);
   const reviewRequired = needsReview(region, targetLanguage);
   const lowConfidenceOnly = isLowConfidenceOnlyReview(region, targetLanguage);
@@ -94,7 +96,7 @@ export function RegionCard({
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
-          Vùng #{label}
+          {t("regionCard.region", { id: label })}
         </span>
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           <Badge variant="outline" className="font-mono text-[10px]">
@@ -106,16 +108,16 @@ export function RegionCard({
             </Badge>
           ) : null}
           {hasTranslation(region, targetLanguage) ? (
-            <Badge variant="secondary" className="font-mono text-[10px]">Đã dịch</Badge>
+            <Badge variant="secondary" className="font-mono text-[10px]">{t("regionCard.translated")}</Badge>
           ) : (
-            <Badge variant="outline" className="font-mono text-[10px]">Chưa dịch</Badge>
+            <Badge variant="outline" className="font-mono text-[10px]">{t("regionCard.untranslated")}</Badge>
           )}
           {reviewRequired ? (
-            <Badge variant="destructive" className="font-mono text-[10px]">Cần review</Badge>
+            <Badge variant="destructive" className="font-mono text-[10px]">{t("regionCard.needsReview")}</Badge>
           ) : null}
           {forceRendered ? (
             <Badge variant="secondary" className="font-mono text-[10px]">
-              Đã bỏ qua khi render
+              {t("regionCard.forceRendered")}
             </Badge>
           ) : null}
         </div>
@@ -125,45 +127,41 @@ export function RegionCard({
         <div className="mb-3 rounded-md border border-border bg-muted/30 px-3 py-2 text-[11px] leading-5 text-muted-foreground">
           {reviewReasons.length > 0 ? (
             <p>
-              <span className="font-medium text-foreground">Lý do review:</span>{" "}
-              {reviewReasons.map(readableReason).join(" · ")}
+              <span className="font-medium text-foreground">{t("regionCard.reviewReasons")}</span>{" "}
+              {reviewReasons.map((reason) => readableReason(reason, locale)).join(" · ")}
             </p>
           ) : null}
           {translationDiagnostics ? (
             <p>
-              <span className="font-medium text-foreground">Dịch:</span>{" "}
-              {translationDiagnostics.status ?? "không rõ"}
-              {translationDiagnostics.stage ? ` · lượt ${translationDiagnostics.stage}` : ""}
+              <span className="font-medium text-foreground">{t("regionCard.translation")}</span>{" "}
+              {translationDiagnostics.status ?? t("regionCard.unknown")}
+              {translationDiagnostics.stage ? t("regionCard.stage", { stage: translationDiagnostics.stage }) : ""}
               {translationDiagnostics.attempts != null
-                ? ` · ${translationDiagnostics.attempts} lần gọi`
+                ? t("regionCard.attempts", { count: translationDiagnostics.attempts })
                 : ""}
-              {translationDiagnostics.cache_hit ? " · từ cache" : ""}
+              {translationDiagnostics.cache_hit ? t("regionCard.fromCache") : ""}
               {diagnosticErrors.length > 0 ? ` · ${diagnosticErrors.join(", ")}` : ""}
             </p>
           ) : null}
           {renderStatus ? (
             <p>
               <span className="font-medium text-foreground">Render:</span>{" "}
-              {readableReason(renderStatus)}
+              {readableReason(renderStatus, locale)}
             </p>
           ) : null}
           {fontUnavailable && (fontFile || missingGlyphs.length > 0) ? (
             <p>
               <span className="font-medium text-foreground">Font:</span>{" "}
-              {fontFile ?? "font hiện tại"}
+              {fontFile ?? t("regionCard.currentFont")}
               {missingGlyphs.length > 0
-                ? ` thiếu ${readableGlyphs(missingGlyphs)}`
-                : " không đủ glyph cho câu này"}
+                ? t("regionCard.missingGlyphs", { glyphs: readableGlyphs(missingGlyphs, locale) })
+                : t("regionCard.insufficientGlyphs")}
             </p>
           ) : null}
           {forceRendered ? (
             <p className="text-amber-700 dark:text-amber-300">
-              <span className="font-medium">Cưỡng chế:</span>{" "}
-              Đã render bằng mask dù còn cảnh báo
-              {forcedReviewReasons.length > 0
-                ? ` ${forcedReviewReasons.map(readableReason).join(" · ")}`
-                : ""}
-              . Cảnh báo được lưu trong lịch sử; vùng không còn chờ review.
+              <span className="font-medium">{t("regionCard.override")}</span>{" "}
+              {t("regionCard.overrideDetail", { reasons: forcedReviewReasons.map((reason) => readableReason(reason, locale)).join(" · ") })}
             </p>
           ) : null}
         </div>
@@ -171,7 +169,7 @@ export function RegionCard({
 
       <div className="space-y-3">
         <div className="space-y-1">
-          <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">Nguồn</p>
+          <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{t("regionCard.source")}</p>
           <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">
             {region.source_text?.trim() || "-"}
           </p>
@@ -182,7 +180,7 @@ export function RegionCard({
             {targetLanguage.toUpperCase()}
           </p>
           <Textarea
-            aria-label={`Bản dịch cho vùng ${label}`}
+            aria-label={t("regionCard.translationAria", { id: label })}
             value={text}
             onChange={(event) => onChange(event.target.value)}
             disabled={approvalDisabled}
@@ -196,14 +194,14 @@ export function RegionCard({
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
           <p className="max-w-md text-[11px] leading-5 text-muted-foreground">
             {requiresTranslationBeforeApproval
-              ? "Nhập bản dịch hợp lệ trước khi duyệt và render vùng này."
+              ? t("regionCard.enterTranslation")
               : fontUnavailable
-              ? "Hệ thống sẽ tìm font cục bộ có đủ glyph, đổi riêng vùng này rồi render lại."
+              ? t("regionCard.fontHint")
               : forceRendered
-              ? "Vùng đã được render bằng chế độ bỏ qua cảnh báo; mở mask để kiểm tra phần xóa trước khi duyệt hẳn."
+              ? t("regionCard.forceHint")
               : lowConfidenceOnly
-              ? "Bạn có thể duyệt trực tiếp nếu vùng nhận diện và nội dung OCR đã đúng."
-              : "Duyệt thủ công sẽ xóa các cảnh báo hiện tại; pipeline vẫn kiểm tra lại khi render."}
+              ? t("regionCard.lowConfidenceHint")
+              : t("regionCard.approvalHint")}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             {hasMaskWarning ? (
@@ -213,9 +211,9 @@ export function RegionCard({
                 variant="secondary"
                 onClick={onViewMask}
                 disabled={!maskAvailable}
-                title={maskAvailable ? "Xem mask xóa chữ của toàn trang" : "Chưa có ảnh mask"}
+                title={maskAvailable ? t("regionCard.viewMaskTitle") : t("regionCard.noMask")}
               >
-                {maskAvailable ? "Xem mask" : "Chưa có ảnh mask"}
+                {maskAvailable ? t("regionCard.viewMask") : t("regionCard.noMask")}
               </Button>
             ) : null}
             <Button
@@ -224,13 +222,13 @@ export function RegionCard({
               variant={lowConfidenceOnly ? "default" : "outline"}
               onClick={onApproveAndRender}
               disabled={approvalDisabled || requiresTranslationBeforeApproval}
-              aria-label={`Duyệt và render vùng ${label}`}
+              aria-label={t("regionCard.approveAria", { id: label })}
             >
               {approving
-                ? "Đang duyệt & render…"
+                ? t("regionCard.approving")
                 : fontUnavailable
-                ? "Đổi font & render"
-                : "Duyệt & render"}
+                ? t("regionCard.changeFont")
+                : t("regionCard.approve")}
             </Button>
           </div>
         </div>

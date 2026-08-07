@@ -25,15 +25,15 @@ if (!/event\.type === "page_done"[\s\S]*event\.diagnostics/.test(jobHook)) {
   throw new Error("Translation job hook must retain page_done diagnostics.");
 }
 
-if (!progressLog.includes("counts.preserved") || !progressLog.includes("counts.translation_invalid")) {
+if (!progressLog.includes("progress.diagnostics") || !progressLog.includes("counts.translation_invalid")) {
   throw new Error("Progress log must explain preserved and invalid translations.");
 }
 
-if (!sidebar.includes("diagnosticBadge") || !sidebar.includes('ok: "Đầy đủ"')) {
+if (!sidebar.includes("diagnosticBadge") || !sidebar.includes('ok: "quality.ok"')) {
   throw new Error("Workspace sidebar must show the page quality badge, including ok pages.");
 }
 
-if (!sidebar.includes("Cần chú ý")) {
+if (!sidebar.includes("sidebar.attention")) {
   throw new Error("Workspace sidebar must expose attention filter chip.");
 }
 
