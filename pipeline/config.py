@@ -61,11 +61,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     "iopaint_port": 8081,
-    "ocr": {
-        "easyocr": {
-            "device": "cpu",
-        },
-    },
     "text_detection": {
         "engine": "comic_onnx",
         "model_path": "",
@@ -145,22 +140,23 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 
 def _normalize_ocr_config(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Return the canonical fixed EasyOCR configuration.
+    """Retire the legacy OCR provider configuration.
 
-    Older releases exposed an English OCR provider switch.  Keep unrelated
-    settings intact, but discard those retired provider details so values such
-    as ``paddleocr`` or ``mit48px`` cannot reactivate removed runtime paths.
+    Older releases exposed an English OCR provider switch and an EasyOCR
+    device flag.  Device selection is now auto-detected (pipeline.device),
+    so keep unrelated settings but discard the retired sub-keys.
     """
 
     result = copy.deepcopy(cfg)
     raw_ocr = result.get("ocr")
-    ocr = dict(raw_ocr) if isinstance(raw_ocr, dict) else {}
-    ocr.pop("english", None)
-    easyocr = ocr.get("easyocr")
-    easyocr_settings = dict(easyocr) if isinstance(easyocr, dict) else {}
-    easyocr_settings["device"] = "cpu"
-    ocr["easyocr"] = easyocr_settings
-    result["ocr"] = ocr
+    if isinstance(raw_ocr, dict):
+        ocr = dict(raw_ocr)
+        ocr.pop("english", None)
+        ocr.pop("easyocr", None)
+        if ocr:
+            result["ocr"] = ocr
+        else:
+            result.pop("ocr", None)
 
     raw_detection = result.get("text_detection")
     if isinstance(raw_detection, dict):

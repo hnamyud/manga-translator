@@ -8,6 +8,7 @@ Fallback: simple white-fill using OpenCV — good enough for white bubbles.
 from __future__ import annotations
 
 import copy
+import base64
 import io
 import logging
 from collections.abc import Collection
@@ -131,15 +132,18 @@ def _iopaint_inpaint(img_bgr: np.ndarray, mask: np.ndarray,
     Returns the inpainted image (BGR numpy array), or None on failure.
     """
     try:
-        # Encode image & mask as PNG bytes
+        # Encode image & mask as PNG, then base64 — IOPaint 1.6.0's
+        # /api/v1/inpaint takes an InpaintRequest JSON body, not multipart.
         _, img_buf = cv2.imencode(".png", img_bgr)
         _, mask_buf = cv2.imencode(".png", mask)
 
         resp = requests.post(
             f"{base_url}/api/v1/inpaint",
-            files={
-                "image": ("image.png", img_buf.tobytes(), "image/png"),
-                "mask": ("mask.png", mask_buf.tobytes(), "image/png"),
+            json={
+                "image": "data:image/png;base64,"
+                + base64.b64encode(img_buf.tobytes()).decode("ascii"),
+                "mask": "data:image/png;base64,"
+                + base64.b64encode(mask_buf.tobytes()).decode("ascii"),
             },
             timeout=120,
         )

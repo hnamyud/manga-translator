@@ -60,6 +60,39 @@ cd frontend
 npm install
 ```
 
+### GPU acceleration (dev, NVIDIA only)
+
+Optional CUDA acceleration for the four local model stages — comic text detection (ONNX), MangaOcr, EasyOCR, and LaMa inpaint (IOPaint). Packaged builds stay CPU-only.
+
+Requirements:
+
+- NVIDIA GPU with a recent driver. ONNX Runtime 1.27 needs **CUDA 13** + cuDNN 9 — check yours with `nvidia-smi` (look for the `CUDA UMD Version` line). No CUDA Toolkit install is needed; all DLLs come from pip wheels.
+- ~3 GB of extra disk (the torch cu121 wheel is the bulk).
+
+Install (do NOT combine with `-r requirements.txt` in one pip command — the CPU lock is incremental and cannot be fully re-resolved; see the header of `requirements-gpu.txt`):
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m pip uninstall onnxruntime
+python -m pip install -r requirements-gpu.txt
+```
+
+Verify:
+
+```powershell
+python -c "import torch; print(torch.cuda.is_available())"
+python -c "import onnxruntime as ort; print(ort.get_available_providers())"
+```
+
+Both must report CUDA (`True` and `CUDAExecutionProvider`).
+
+Behavior at runtime:
+
+- Device selection is automatic and cached for the process; the backend logs one line at startup: `Device: cuda — <GPU name> (ONNX: CUDAExecutionProvider, CPUExecutionProvider)` or `Device: cpu — <reason>`.
+- Any CUDA failure (broken driver, OOM at model load, missing DLL) falls back to CPU automatically with a warning — the pipeline never crashes because of a device problem. EasyOCR and the ONNX detector cache the downgrade for the rest of the process.
+- Force CPU regardless of hardware with `MANGA_TRANSLATOR_DEVICE=cpu` (also excludes the CUDA ONNX provider).
+- Revert to CPU builds with the revert command in `requirements-gpu.txt`.
+
 ## Run (dev mode)
 
 ### Start backend and frontend with the PowerShell script

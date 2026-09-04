@@ -17,13 +17,17 @@ from pathlib import Path
 
 import requests
 
+from pipeline.device import resolve_device
+
 logger = logging.getLogger(__name__)
 
 # ──────────────────────────────────────────────
 # Singleton instances
 # ──────────────────────────────────────────────
 _manga_ocr_model = None
-_easyocr_readers: dict[tuple[str, bool, str], object] = {}
+_easyocr_readers: dict[tuple[str, bool, str, bool], object] = {}
+# Once a GPU reader init fails, later readers stay on CPU (mirrors ONNX).
+_easyocr_gpu_downgraded = False
 _iopaint_process: subprocess.Popen | None = None
 _iopaint_port: int | None = None
 
@@ -51,14 +55,25 @@ def get_ocr_model():
     """Return the cached MangaOcr instance (loads on first call, ~15 s)."""
     global _manga_ocr_model
     if _manga_ocr_model is None:
+        plan = resolve_device()
         logger.info("Loading manga-ocr model (first time may download ~400 MB) …")
         from manga_ocr import MangaOcr
-        _manga_ocr_model = MangaOcr()
-        logger.info("manga-ocr loaded ✓")
+        try:
+            _manga_ocr_model = MangaOcr(force_cpu=plan.manga_ocr_force_cpu)
+        except Exception:
+            if plan.manga_ocr_force_cpu:
+                raise
+            logger.warning(
+                "MangaOcr CUDA load failed — retrying with force_cpu=True. (%s)",
+                plan.detail,
+            )
+            _manga_ocr_model = MangaOcr(force_cpu=True)
+        logger.info("manga-ocr loaded ✓ (%s)", plan.detail)
     return _manga_ocr_model
 
 
 def get_easyocr_reader(lang: str = "ja", detector: bool = True):
+    global _easyocr_gpu_downgraded
     lang_map = {
         "ja": "ja",
         "ko": "ko",
@@ -72,7 +87,9 @@ def get_easyocr_reader(lang: str = "ja", detector: bool = True):
         if model_dir_value
         else None
     )
-    key = (mapped_lang, detector, os.path.normcase(str(model_dir or "")))
+    plan = resolve_device()
+    gpu = plan.easyocr_gpu and not _easyocr_gpu_downgraded
+    key = (mapped_lang, detector, os.path.normcase(str(model_dir or "")), gpu)
 
     if key not in _easyocr_readers:
         import easyocr
@@ -87,13 +104,31 @@ def get_easyocr_reader(lang: str = "ja", detector: bool = True):
                 model_storage_directory=str(model_dir),
                 download_enabled=False,
             )
-        _easyocr_readers[key] = easyocr.Reader(
-            [mapped_lang],
-            gpu=False,
-            detector=detector,
-            recognizer=True,
-            **reader_options,
-        )
+        try:
+            _easyocr_readers[key] = easyocr.Reader(
+                [mapped_lang],
+                gpu=gpu,
+                detector=detector,
+                recognizer=True,
+                **reader_options,
+            )
+        except Exception:
+            if not gpu:
+                raise
+            _easyocr_gpu_downgraded = True
+            logger.warning(
+                "EasyOCR gpu=True init failed — retrying on CPU. (%s)",
+                plan.detail,
+            )
+            key = (mapped_lang, detector,
+                   os.path.normcase(str(model_dir or "")), False)
+            _easyocr_readers[key] = easyocr.Reader(
+                [mapped_lang],
+                gpu=False,
+                detector=detector,
+                recognizer=True,
+                **reader_options,
+            )
     return _easyocr_readers[key]
 
 
@@ -102,7 +137,7 @@ def get_easyocr_reader(lang: str = "ja", detector: bool = True):
 # ──────────────────────────────────────────────
 def _wait_for_iopaint(port: int, timeout: int = 60) -> bool:
     """Block until IOPaint's health endpoint responds (or timeout)."""
-    url = f"http://127.0.0.1:{port}/api/v1/server_config"
+    url = f"http://127.0.0.1:{port}/api/v1/server-config"
     end = time.time() + timeout
     while time.time() < end:
         try:
@@ -133,13 +168,16 @@ def start_iopaint(preferred_port: int | None = None) -> int | None:
     port = preferred_port or int(os.getenv("IOPAINT_PORT", "8081"))
     port = _find_free_port(port)
 
-    logger.info("Starting IOPaint on port %d …", port)
+    plan = resolve_device()
+    logger.info("Starting IOPaint on port %d (%s) …", port, plan.iopaint_device)
     cmd = [
         sys.executable, "-m", "iopaint", "start",
         "--model", "lama",
         "--port", str(port),
         "--host", "127.0.0.1",
     ]
+    if plan.iopaint_device == "cuda":
+        cmd.extend(["--device", "cuda"])
     _iopaint_process = subprocess.Popen(
         cmd,
         stdout=subprocess.DEVNULL,

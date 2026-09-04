@@ -194,9 +194,15 @@ def ensure_comic_onnx_model(
 
 _session_lock = threading.Lock()
 _session_cache: dict[tuple[str, int, int], object] = {}
+# Downgrade flag: once a CUDA session create fails, later sessions stay CPU.
+_onnx_cuda_disabled = False
 
 
 def _create_onnx_session(model_path: Path):
+    global _onnx_cuda_disabled
+    from pipeline.device import ensure_nvidia_dll_dirs
+
+    ensure_nvidia_dll_dirs()
     try:
         import onnxruntime as ort
     except ImportError as exc:  # pragma: no cover - depends on installation
@@ -204,12 +210,21 @@ def _create_onnx_session(model_path: Path):
             "comic_onnx requires onnxruntime>=1.22.1,<2; install requirements.txt"
         ) from exc
 
+    from pipeline.device import resolve_device
+
     stat = model_path.stat()
     key = (str(model_path), stat.st_size, stat.st_mtime_ns)
     with _session_lock:
         cached = _session_cache.get(key)
         if cached is not None:
             return cached
+
+        plan = resolve_device()
+        providers: tuple[str, ...]
+        if _onnx_cuda_disabled:
+            providers = ("CPUExecutionProvider",)
+        else:
+            providers = plan.onnx_providers
 
         options = ort.SessionOptions()
         options.log_severity_level = 3
@@ -223,12 +238,39 @@ def _create_onnx_session(model_path: Path):
             session = ort.InferenceSession(
                 str(model_path),
                 sess_options=options,
-                providers=["CPUExecutionProvider"],
+                providers=list(providers),
             )
         except Exception as exc:
-            raise DetectorUnavailableError(
-                f"Could not load comic detector model at {model_path}: {exc}"
-            ) from exc
+            if providers == ("CPUExecutionProvider",):
+                raise DetectorUnavailableError(
+                    f"Could not load comic detector model at {model_path}: {exc}"
+                ) from exc
+            logger.warning(
+                "ONNX CUDA session failed (%s) — recreating on CPU. (%s)",
+                exc,
+                plan.detail,
+            )
+            _onnx_cuda_disabled = True
+            options = ort.SessionOptions()
+            options.log_severity_level = 3
+            options.intra_op_num_threads = 4
+            options.inter_op_num_threads = 1
+            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            options.graph_optimization_level = (
+                ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            )
+            options.enable_cpu_mem_arena = True
+            options.enable_mem_pattern = True
+            try:
+                session = ort.InferenceSession(
+                    str(model_path),
+                    sess_options=options,
+                    providers=["CPUExecutionProvider"],
+                )
+            except Exception as cpu_exc:
+                raise DetectorUnavailableError(
+                    f"Could not load comic detector model at {model_path}: {cpu_exc}"
+                ) from cpu_exc
         _session_cache.clear()
         _session_cache[key] = session
         return session

@@ -2,6 +2,7 @@ import numpy as np
 import cv2
 import pytest
 from pathlib import Path
+from PIL import Image
 
 import pipeline.inpaint as pipeline_inpaint
 from pipeline.inpaint import make_region_mask, remove_text_regions
@@ -978,3 +979,38 @@ def test_remove_text_regions_rolls_back_whole_overlapping_group(tmp_path, monkey
         first.render["inpaint_reject_reason"],
         second.render["inpaint_reject_reason"],
     } <= {"residual_glyph", "overlap_group_rollback"}
+
+
+def test_iopaint_inpaint_sends_json_base64(monkeypatch):
+    import base64
+    import io
+
+    captured: dict = {}
+
+    class FakeResp:
+        status_code = 200
+        content = b""
+
+    def fake_post(url, json=None, timeout=None):
+        captured["url"] = url
+        captured["body"] = json
+        buf = io.BytesIO()
+        Image.fromarray(np.zeros((2, 2, 3), dtype=np.uint8)).save(buf, format="PNG")
+        FakeResp.content = buf.getvalue()
+        return FakeResp
+
+    monkeypatch.setattr(pipeline_inpaint.requests, "post", fake_post)
+
+    img = np.full((4, 4, 3), 255, dtype=np.uint8)
+    mask = np.zeros((4, 4), dtype=np.uint8)
+    out = pipeline_inpaint._iopaint_inpaint(img, mask, "http://test")
+
+    assert out is not None
+    assert captured["url"] == "http://test/api/v1/inpaint"
+    body = captured["body"]
+    assert body["image"].startswith("data:image/png;base64,")
+    assert body["mask"].startswith("data:image/png;base64,")
+    # Payload decodes back to the exact PNG bytes we encoded.
+    img_b64 = body["image"].split(",", 1)[1]
+    _, png_buf = cv2.imencode(".png", img)
+    assert base64.b64decode(img_b64) == png_buf.tobytes()

@@ -1,4 +1,4 @@
-import hashlib
+﻿import hashlib
 from pathlib import Path
 import sys
 
@@ -316,7 +316,10 @@ def test_old_config_normalizes_retired_ocr_provider_settings():
     merged = pipeline_config._deep_merge(
         pipeline_config.DEFAULT_CONFIG,
         {
-            "ocr": {"english": {"provider": "paddleocr", "device": "cuda"}},
+            "ocr": {
+                "english": {"provider": "paddleocr", "device": "cuda"},
+                "easyocr": {"device": "cpu"},
+            },
             "text_detection": {
                 "confidence_threshold": 0.51,
                 "english_profile": "legacy",
@@ -325,8 +328,9 @@ def test_old_config_normalizes_retired_ocr_provider_settings():
     )
     normalized = pipeline_config._normalize_ocr_config(merged)
 
-    assert normalized["ocr"]["easyocr"] == {"device": "cpu"}
-    assert "english" not in normalized["ocr"]
+    # Device selection is auto-detected now (pipeline.device) â€” the retired
+    # easyocr sub-dict is stripped entirely.
+    assert "ocr" not in normalized
     assert "english_profile" not in normalized["text_detection"]
     assert normalized["text_detection"]["confidence_threshold"] == 0.51
 
@@ -1008,3 +1012,141 @@ def test_hybrid_easyocr_corroboration_uses_child_geometry_and_provenance():
     assert detection.text == "A GIVABLE!"
     assert "easyocr_secondary:easyocr" in detection.provenance
     assert dict(detection.evidence_scores)["easyocr"] == pytest.approx(0.90)
+
+
+# ──────────────────────────────────────────────
+# _create_onnx_session: provider selection + CUDA downgrade
+# ──────────────────────────────────────────────
+
+def _fake_plan(providers):
+    from pipeline.device import DevicePlan
+
+    cuda = "CUDAExecutionProvider" in providers
+    return DevicePlan(
+        torch_device="cuda" if cuda else "cpu",
+        easyocr_gpu=cuda,
+        manga_ocr_force_cpu=not cuda,
+        onnx_providers=tuple(providers) or ("CPUExecutionProvider",),
+        iopaint_device="cuda" if cuda else "cpu",
+        gpu_available=cuda,
+        detail="test",
+    )
+
+
+class _FakeOrtModule:
+    ExecutionMode = type("ExecutionMode", (), {"ORT_SEQUENTIAL": 0})
+    GraphOptimizationLevel = type(
+        "GraphOptimizationLevel", (), {"ORT_ENABLE_ALL": 0}
+    )
+
+    def __init__(self, providers, fail_cuda):
+        self._providers = list(providers)
+        self._fail_cuda = fail_cuda
+        self.provider_calls: list[list[str]] = []
+        module = self
+
+        class SessionOptions:
+            def __init__(self):
+                self.log_severity_level = 0
+                self.intra_op_num_threads = 0
+                self.inter_op_num_threads = 0
+                self.execution_mode = None
+                self.graph_optimization_level = None
+                self.enable_cpu_mem_arena = False
+                self.enable_mem_pattern = False
+
+        class InferenceSession:
+            def __init__(self, path, sess_options=None, providers=None):
+                chosen = list(providers or [])
+                module.provider_calls.append(chosen)
+                if module._fail_cuda and "CUDAExecutionProvider" in chosen:
+                    raise RuntimeError("CUDA failure")
+                self.path = path
+
+        self.SessionOptions = SessionOptions
+        self.InferenceSession = InferenceSession
+
+    def get_available_providers(self):
+        return list(self._providers)
+
+
+def _session_env(monkeypatch, tmp_path, providers, fail_cuda):
+    from pipeline import device, text_detection
+
+    model_path = tmp_path / "model.onnx"
+    model_path.write_bytes(b"fake-onnx")
+
+    fake_ort = _FakeOrtModule(providers, fail_cuda)
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+    monkeypatch.setattr(text_detection, "_onnx_cuda_disabled", False)
+    monkeypatch.setattr(text_detection, "_session_cache", {})
+    monkeypatch.setattr(device, "resolve_device", lambda: _fake_plan(providers))
+    return model_path, fake_ort.provider_calls
+
+
+def test_onnx_session_uses_providers_from_device_plan(monkeypatch, tmp_path):
+    from pipeline import text_detection
+
+    model_path, calls = _session_env(
+        monkeypatch,
+        tmp_path,
+        ("CUDAExecutionProvider", "CPUExecutionProvider"),
+        fail_cuda=False,
+    )
+
+    session = text_detection._create_onnx_session(model_path)
+
+    assert session is not None
+    assert calls == [["CUDAExecutionProvider", "CPUExecutionProvider"]]
+
+
+def test_onnx_session_cpu_plan_uses_cpu_provider_only(monkeypatch, tmp_path):
+    from pipeline import text_detection
+
+    model_path, calls = _session_env(
+        monkeypatch,
+        tmp_path,
+        ("CPUExecutionProvider",),
+        fail_cuda=False,
+    )
+
+    text_detection._create_onnx_session(model_path)
+
+    assert calls == [["CPUExecutionProvider"]]
+
+
+def test_onnx_session_downgrades_to_cpu_when_cuda_fails(monkeypatch, tmp_path):
+    from pipeline import text_detection
+
+    model_path, calls = _session_env(
+        monkeypatch,
+        tmp_path,
+        ("CUDAExecutionProvider", "CPUExecutionProvider"),
+        fail_cuda=True,
+    )
+
+    session = text_detection._create_onnx_session(model_path)
+
+    assert session is not None
+    assert calls == [
+        ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        ["CPUExecutionProvider"],
+    ]
+    assert text_detection._onnx_cuda_disabled is True
+
+
+def test_onnx_session_cuda_failure_caches_cpu_session(monkeypatch, tmp_path):
+    from pipeline import text_detection
+
+    model_path, calls = _session_env(
+        monkeypatch,
+        tmp_path,
+        ("CUDAExecutionProvider", "CPUExecutionProvider"),
+        fail_cuda=True,
+    )
+
+    first = text_detection._create_onnx_session(model_path)
+    second = text_detection._create_onnx_session(model_path)
+
+    assert first is second
+    assert len(calls) == 2  # CUDA attempt + CPU recreate; then cache hit

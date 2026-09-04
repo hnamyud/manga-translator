@@ -102,6 +102,18 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(_easyocr_smoke_payload(), ensure_ascii=True, sort_keys=True))
         return 0
 
+    import logging
+
+    from pipeline.device import resolve_device
+
+    logging.basicConfig(level=logging.INFO)
+    plan = resolve_device()
+    logging.getLogger(__name__).info(
+        "Device: %s (ONNX: %s)",
+        plan.detail,
+        ", ".join(plan.onnx_providers) or "none",
+    )
+
     import uvicorn
 
     port = int(os.getenv("MANGA_BACKEND_PORT", "8000"))

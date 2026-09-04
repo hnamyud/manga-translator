@@ -1,0 +1,32 @@
+# GPU overlay (dev only, NVIDIA CUDA).
+#
+# DO NOT combine with requirements.txt in one pip command — the CPU lock was
+# built incrementally and cannot be fully re-resolved (IOPaint 1.6.0 pins
+# fastapi==0.108.0 / gradio 4.21.0 whose metadata conflicts with google-genai).
+# The venv already has everything else; this file only swaps the GPU builds:
+#
+#   pip uninstall onnxruntime
+#   pip install -r requirements-gpu.txt
+#
+# Revert to CPU:
+#   pip uninstall onnxruntime-gpu nvidia-cudnn-cu13 nvidia-cublas nvidia-cuda-runtime nvidia-cufft nvidia-curand nvidia-cusolver nvidia-cusparse
+#   pip install torch==2.2.2 torchvision==0.17.2 onnxruntime==1.27.0
+#
+# Version numbers intentionally match the CPU lock — only the build changes.
+# torch cu121 bundles its own CUDA runtime libs; the nvidia-* wheels provide
+# the cudnn/cublas/cudart DLLs required by onnxruntime-gpu (no CUDA Toolkit
+# install needed). Only requires an up-to-date NVIDIA driver.
+--extra-index-url https://download.pytorch.org/whl/cu121
+torch==2.2.2+cu121
+torchvision==0.17.2+cu121
+onnxruntime-gpu==1.27.0
+# onnxruntime-gpu 1.27 requires CUDA 13 + cuDNN 9.  NVIDIA's CUDA 13 Windows
+# wheels use unsuffixed names (nvidia-cublas, nvidia-cuda-runtime, ...) with
+# DLLs under nvidia/cu13/bin/x86_64; cudnn keeps the -cu13 suffix.
+nvidia-cudnn-cu13==9.25.1.1
+nvidia-cublas==13.6.0.2
+nvidia-cuda-runtime==13.3.29
+nvidia-cufft==12.3.0.29
+nvidia-curand
+nvidia-cusolver
+nvidia-cusparse
