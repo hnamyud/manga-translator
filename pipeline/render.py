@@ -2589,13 +2589,23 @@ def render_regions(
     target_lang: str = "vi",
     *,
     obstacle_regions: list | None = None,
+    allow_smaller_font: bool = False,
 ) -> np.ndarray:
     """
-    Draw text from each region's translations metadata onto the inpainted image.
+    Draw translated text, optionally retrying down to half the configured
+    minimum font size without relaxing the fit or collision checks.
     """
     pil_img = Image.fromarray(cv2.cvtColor(inpainted_bgr, cv2.COLOR_BGR2RGB)).convert("RGBA")
 
-    settings = _config.load().get("rendering", {})
+    settings = dict(_config.load().get("rendering", {}) or {})
+    if allow_smaller_font:
+        try:
+            configured_min_ratio = float(settings.get("min_font_ratio", 0.0125))
+        except (TypeError, ValueError):
+            configured_min_ratio = 0.0125
+        if not np.isfinite(configured_min_ratio) or configured_min_ratio <= 0:
+            configured_min_ratio = 0.0125
+        settings["min_font_ratio"] = configured_min_ratio * 0.5
     case_mode = str(settings.get("case_mode") or "preserve")
     image_shape = inpainted_bgr.shape
     # Duplicate detections of one physical text box can survive as two Regions

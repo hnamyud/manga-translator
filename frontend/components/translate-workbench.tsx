@@ -22,19 +22,20 @@ import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PreviewTabs, PreviewOption } from "@/components/ui/preview-tabs";
+import { toggleArtworkHidden, useArtworkHidden } from "@/lib/artwork-visibility";
 import { ChapterGlossaryEditor } from "@/components/chapter-glossary-editor";
 import { RegionCard } from "@/components/region-card";
 import { cn } from "@/lib/utils";
 import {
   approveReviewRegionsForTarget,
   effectiveReviewReasons,
+  hasRenderInputs,
   isLowConfidenceOnlyReview,
   lowConfidenceOnlyRegionIds,
   needsReview,
   translationInvalidForTarget,
 } from "@/lib/review-approval";
 import {
-  FORCEABLE_REVIEW_REASONS,
   hasTranslation,
   isTranslationEligible,
   matchesFilter,
@@ -174,6 +175,7 @@ function TranslateWorkbenchBody({
   const [regionFilter, setRegionFilter] = useState<RegionFilter>("all");
   const [approvalAction, setApprovalAction] = useState<string | null>(null);
   const [previewKey, setPreviewKey] = useState("final");
+  const artworkHidden = useArtworkHidden();
   const [landscape, setLandscape] = useState(false);
   const [split, setSplit] = useState(0.66);
   const [maskFocusRegion, setMaskFocusRegion] = useState<string | number | null>(null);
@@ -213,7 +215,20 @@ function TranslateWorkbenchBody({
   async function handleRegenerate(translateMissing: boolean) {
     if (!selectedPage) return;
     try {
-      const result = await regenerate({ provider, style, translateMissing, targetLanguage });
+      const reviewOverrideRegionIds = translateMissing ? undefined : (metadata?.regions ?? [])
+        .filter((region) =>
+          hasRenderInputs(region, targetLanguage) &&
+          (
+            needsReview(region, targetLanguage) ||
+            (region.translation_diagnostics?.[targetLanguage]?.errors ?? []).some(
+              (error) => String(error).startsWith("semantic_qa_"),
+            )
+          ),
+        )
+        .map((region) => region.id);
+      const result = await regenerate({
+        provider, style, translateMissing, targetLanguage, reviewOverrideRegionIds,
+      });
       onPageBubblesChange(
         selectedPage.page,
         result.bubbles,
@@ -221,7 +236,38 @@ function TranslateWorkbenchBody({
         result.diagnostics,
       );
       const warnings = result.warnings ?? [];
-      if (warnings.length > 0) {
+      if (result.metadataRefreshError || !result.metadata) {
+        toast.warning(t("translate.reviewRefreshFailed"));
+        return;
+      }
+      const renderCandidates = (result.metadata.regions ?? []).filter((region) =>
+        hasRenderInputs(region, targetLanguage),
+      );
+      const notRendered = renderCandidates.filter((region) =>
+        region.render?.status !== "rendered",
+      );
+      const renderedCount = renderCandidates.length - notRendered.length;
+      if (renderedCount > 0) {
+        setPreviewKey("final");
+      }
+      if (notRendered.length > 0 && renderedCount === 0) {
+        const reasons = Array.from(new Set(notRendered.map((region) =>
+          readableReason(
+            String(region.render?.reject_reason ?? region.render?.status ?? "render_failed"),
+            locale,
+          ),
+        ))).join(" · ");
+        toast.warning(t("translate.applyNotRendered", {
+          count: notRendered.length,
+          reasons: reasons || readableReason("render_failed", locale),
+        }));
+        if (warnings.length > 0) toast.warning(warnings.join(" "));
+      } else if (notRendered.length > 0) {
+        toast.warning(t("translate.renderPartial", { count: notRendered.length }));
+        if (warnings.length > 0) toast.warning(warnings.join(" "));
+      } else if (renderCandidates.length === 0) {
+        toast.warning(t("translate.renderNone"));
+      } else if (warnings.length > 0) {
         toast.warning(warnings.join(" "));
       } else {
         toast.success(translateMissing ? t("translate.translatedAndRendered") : t("translate.rendered"));
@@ -266,11 +312,7 @@ function TranslateWorkbenchBody({
         (candidate) => String(candidate.id) === String(id),
       );
       if (!region) return false;
-      const reasons = effectiveReviewReasons(region, targetLanguage);
-      return (
-        reasons.length > 0 &&
-        reasons.every((reason) => FORCEABLE_REVIEW_REASONS.has(reason))
-      );
+      return hasRenderInputs(region, targetLanguage);
     });
     const reviewOverrideIdSet = new Set(
       reviewOverrideRegionIds.map((id) => String(id)),
@@ -322,6 +364,28 @@ function TranslateWorkbenchBody({
       const approvedIds = new Set(
         approval.approvedRegionIds.map((id) => String(id)),
       );
+      const approvedRegions = (result.metadata?.regions ?? []).filter(
+        (region) => approvedIds.has(String(region.id)),
+      );
+      if (approvedRegions.some((region) => region.render?.status === "rendered")) {
+        setPreviewKey("final");
+      }
+      const notRendered = approvedRegions.filter(
+        (region) => region.render?.status !== "rendered",
+      );
+      if (approvedRegions.length !== approvedIds.size || notRendered.length > 0) {
+        const reasons = Array.from(new Set(notRendered.map((region) =>
+          readableReason(
+            String(region.render?.reject_reason ?? region.render?.status ?? "render_failed"),
+            locale,
+          ),
+        ))).join(" · ");
+        toast.warning(t("translate.applyNotRendered", {
+          count: approvedIds.size - approvedRegions.length + notRendered.length,
+          reasons: reasons || readableReason("render_failed", locale),
+        }));
+        return;
+      }
       const remainingReviewRegions = (result.metadata?.regions ?? []).filter(
         (region) =>
           approvedIds.has(String(region.id)) &&
@@ -527,16 +591,27 @@ function TranslateWorkbenchBody({
                 Provider `{provider}` · Style `{style}` · Model `{modelName || "-"}`
               </p>
             </div>
-            {effectivePreviewKey === "mask" ? (
-              <p className="max-w-sm text-right text-xs leading-5 text-amber-700 dark:text-amber-300">
-                {maskFocusRegion != null ? t("translate.maskFocus", { id: maskFocusRegion }) : ""}
-                {t("translate.maskHint")}
-              </p>
-            ) : (
-              <p className="max-w-xs text-right text-xs text-muted-foreground">
-                {t("translate.saveHint")}
-              </p>
-            )}
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              {effectivePreviewKey === "mask" ? (
+                <p className="max-w-sm text-right text-xs leading-5 text-amber-700 dark:text-amber-300">
+                  {maskFocusRegion != null ? t("translate.maskFocus", { id: maskFocusRegion }) : ""}
+                  {t("translate.maskHint")}
+                </p>
+              ) : (
+                <p className="max-w-xs text-right text-xs text-muted-foreground">
+                  {t("translate.saveHint")}
+                </p>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                aria-pressed={artworkHidden}
+                onClick={toggleArtworkHidden}
+              >
+                {t(artworkHidden ? "preview.showArtwork" : "preview.hideArtwork")}
+              </Button>
+            </div>
           </div>
 
           <div className="min-h-0 flex-1">

@@ -79,16 +79,6 @@ export function OcrWorkbench({
   const [ignoreReviewWarnings, setIgnoreReviewWarnings] = useState(false);
   const [artifactEpoch, setArtifactEpoch] = useState(0);
 
-  async function pickFolder() {
-    try {
-      const mod = await import("@tauri-apps/plugin-dialog");
-      const selected = await mod.open({ directory: true, multiple: false, title: t("ocr.pickFolder") });
-      if (typeof selected === "string") onFolderPathChange(selected);
-    } catch (exc) {
-      toast.error(exc instanceof Error ? exc.message : String(exc));
-    }
-  }
-
   async function start() {
     if (!folderPath.trim()) {
       toast.error(t("ocr.empty"));
@@ -110,14 +100,14 @@ export function OcrWorkbench({
           <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <input
             value={folderPath}
-            onChange={(event) => onFolderPathChange(event.target.value)}
+            readOnly
             disabled={running}
             placeholder={t("ocr.folder")}
             aria-label={t("ocr.folder")}
             title={folderPath || t("ocr.folder")}
             className="h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs text-foreground outline-none"
           />
-          <Button type="button" size="icon-sm" variant="ghost" onClick={() => void pickFolder()} disabled={running} aria-label={t("ocr.pickFolder")}>
+          <Button type="button" size="icon-sm" variant="ghost" onClick={() => onFolderPathChange("")} disabled={running} aria-label={t("projects.back")}>
             <FolderOpen className="size-3.5" />
           </Button>
         </div>

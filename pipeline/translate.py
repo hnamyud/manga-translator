@@ -369,20 +369,16 @@ def record_forced_review_override(
     inpaint_committed: bool,
     validation_reason: str | None = None,
 ) -> None:
-    """Persist an auditable, fail-closed override of visual review warnings."""
+    """Persist reviewed warnings only after the erase mask is committed."""
 
     render = dict(region.render or {})
     existing = render.get(FORCED_REVIEW_OVERRIDE_KEY)
     payload = dict(existing) if isinstance(existing, Mapping) else {}
-    recorded_reasons = {
-        str(reason)
-        for reason in payload.get("reasons", ())
-        if str(reason) in IGNORABLE_VISUAL_REVIEW_REASONS
-    }
+    recorded_reasons = {str(reason) for reason in payload.get("reasons", ()) if str(reason)}
     recorded_reasons.update(
         str(reason)
         for reason in reasons
-        if str(reason) in IGNORABLE_VISUAL_REVIEW_REASONS
+        if str(reason)
     )
     payload.update(
         {
@@ -399,8 +395,29 @@ def record_forced_review_override(
     region.render = render
 
 
+def approve_review_for_render(region: Region, target_lang: str) -> None:
+    """Remember an explicit per-target decision while retaining QA diagnostics."""
+
+    render = dict(region.render or {})
+    targets = {str(value) for value in render.get("manual_review_approved_targets", ())}
+    targets.add(target_lang)
+    render["manual_review_approved_targets"] = sorted(targets)
+    region.render = render
+
+
+def revoke_review_approval(region: Region, target_lang: str) -> None:
+    """A changed translation must be reviewed again before bypassing QA."""
+
+    render = dict(region.render or {})
+    targets = {str(value) for value in render.get("manual_review_approved_targets", ())}
+    if target_lang in targets:
+        targets.remove(target_lang)
+        render["manual_review_approved_targets"] = sorted(targets)
+        region.render = render
+
+
 def visual_review_override_candidate(region: Region) -> bool:
-    """Return whether a Region has only explicitly overridable visual warnings."""
+    """Return whether an explicit run can attempt to erase this text Region."""
 
     reasons = set(region.review_reasons or ())
     return (
@@ -408,7 +425,6 @@ def visual_review_override_candidate(region: Region) -> bool:
         and bool(region.text_boxes)
         and bool((region.source_text or "").strip())
         and bool(reasons)
-        and reasons <= IGNORABLE_VISUAL_REVIEW_REASONS
     )
 
 
@@ -422,7 +438,6 @@ def forced_review_reasons_for_target(
         region.type == "sfx"
         or not region.text_boxes
         or not (region.source_text or "").strip()
-        or translation_invalid_for_target(region, target_lang)
     ):
         return set()
     render = region.render or {}
@@ -433,11 +448,7 @@ def forced_review_reasons_for_target(
         or override.get("inpaint_committed") is not True
     ):
         return set()
-    audited = {
-        str(reason)
-        for reason in override.get("reasons", ())
-        if str(reason) in IGNORABLE_VISUAL_REVIEW_REASONS
-    }
+    audited = {str(reason) for reason in override.get("reasons", ()) if str(reason)}
     return set(region.review_reasons or ()) & audited
 
 
@@ -456,11 +467,7 @@ def resolve_forced_review_override(
     render = dict(region.render or {})
     override = render.get(FORCED_REVIEW_OVERRIDE_KEY)
     payload = dict(override) if isinstance(override, Mapping) else {}
-    historical = {
-        str(reason)
-        for reason in payload.get("resolved_reasons", ())
-        if str(reason) in IGNORABLE_VISUAL_REVIEW_REASONS
-    }
+    historical = {str(reason) for reason in payload.get("resolved_reasons", ()) if str(reason)}
     historical.update(resolved)
     payload.update(
         {
@@ -479,16 +486,24 @@ def forced_render_processing_enabled_for_target(
     region: Region,
     target_lang: str,
 ) -> bool:
-    """Allow only committed, audited visual warnings for an explicit force run."""
+    """Allow committed regions to render during an explicit bypass run."""
 
     if render_processing_enabled_for_target(region, target_lang):
         return True
+    if (
+        region.type == "sfx"
+        or not region.text_boxes
+        or not (region.source_text or "").strip()
+        or not (region.translations.get(target_lang) or "").strip()
+    ):
+        return False
     reasons = effective_review_reasons_for_target(region, target_lang)
     audited = forced_review_reasons_for_target(region, target_lang)
+    approved_targets = (region.render or {}).get("manual_review_approved_targets", ())
     return (
-        bool(audited)
-        and bool(reasons)
+        bool((region.render or {}).get("inpaint_committed"))
         and reasons <= audited | _RETRYABLE_RENDER_REVIEW_REASONS
+        and (bool(audited) or target_lang in approved_targets)
     )
 
 
@@ -509,6 +524,17 @@ def effective_review_reasons_for_target(
         and not translation_invalid_for_target(region, target_lang)
     ):
         reasons.remove("translation_invalid")
+    diagnostic = (getattr(region, "translation_diagnostics", {}) or {}).get(target_lang)
+    approved_targets = (region.render or {}).get("manual_review_approved_targets", ())
+    if (
+        target_lang not in approved_targets
+        and isinstance(diagnostic, Mapping)
+        and any(
+            str(error).startswith(("semantic_qa_failed:", "semantic_qa_unavailable:"))
+            for error in diagnostic.get("errors", ()) or ()
+        )
+    ):
+        reasons.add("translation_unverified")
     return reasons
 
 
@@ -537,10 +563,12 @@ def render_processing_enabled_for_target(
     """Return whether a destructive render attempt is safe for this target."""
 
     diagnostic = (getattr(region, "translation_diagnostics", {}) or {}).get(target_lang)
-    if isinstance(diagnostic, Mapping) and any(
+    has_semantic_qa_failure = isinstance(diagnostic, Mapping) and any(
         str(error).startswith(("semantic_qa_failed:", "semantic_qa_unavailable:"))
         for error in diagnostic.get("errors", ()) or ()
-    ):
+    )
+    approved_targets = (region.render or {}).get("manual_review_approved_targets", ())
+    if has_semantic_qa_failure and target_lang not in approved_targets:
         # ``translation_unverified`` remains retryable for OCR heuristics, but
         # an explicit semantic QA failure is fail-closed unless the setting
         # prevented that error from being attached in the first place.
@@ -2373,6 +2401,8 @@ def apply_structured_outcome(
 
     for region_id, item in outcome.structured.items():
         region = by_id[region_id]
+        if region.translations.get(target_lang) != item.full_translation.strip():
+            revoke_review_approval(region, target_lang)
         region.translations[target_lang] = item.full_translation.strip()
         if (
             (region.render or {}).get("status") == "preserved"

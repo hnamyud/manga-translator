@@ -3,9 +3,9 @@
 import { Region } from "@/lib/api-client";
 import {
   effectiveReviewReasons,
+  hasRenderInputs,
   isLowConfidenceOnlyReview,
   needsReview,
-  translationInvalidForTarget,
 } from "@/lib/review-approval";
 import {
   hasTranslation,
@@ -45,9 +45,11 @@ export function RegionCard({
   const reviewReasons = effectiveReviewReasons(region, targetLanguage);
   const reviewRequired = needsReview(region, targetLanguage);
   const lowConfidenceOnly = isLowConfidenceOnlyReview(region, targetLanguage);
-  const requiresTranslationBeforeApproval =
-    translationInvalidForTarget(region, targetLanguage) &&
-    !hasTranslation(region, targetLanguage);
+  const requiresTranslationBeforeApproval = !hasTranslation(region, targetLanguage);
+  const missingRenderGeometry =
+    region.type === "sfx" ||
+    !Array.isArray(region.text_boxes) || region.text_boxes.length === 0 ||
+    !region.source_text?.trim();
   const translationDiagnostics = region.translation_diagnostics?.[targetLanguage];
   const diagnosticErrors = Array.isArray(translationDiagnostics?.errors)
     ? translationDiagnostics.errors
@@ -193,7 +195,9 @@ export function RegionCard({
       {reviewRequired ? (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
           <p className="max-w-md text-[11px] leading-5 text-muted-foreground">
-            {requiresTranslationBeforeApproval
+            {missingRenderGeometry
+              ? t("regionCard.missingRenderInputs")
+              : requiresTranslationBeforeApproval
               ? t("regionCard.enterTranslation")
               : fontUnavailable
               ? t("regionCard.fontHint")
@@ -221,7 +225,7 @@ export function RegionCard({
               size="sm"
               variant={lowConfidenceOnly ? "default" : "outline"}
               onClick={onApproveAndRender}
-              disabled={approvalDisabled || requiresTranslationBeforeApproval}
+              disabled={approvalDisabled || !hasRenderInputs(region, targetLanguage)}
               aria-label={t("regionCard.approveAria", { id: label })}
             >
               {approving

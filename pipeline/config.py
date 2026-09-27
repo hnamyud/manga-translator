@@ -17,17 +17,20 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Fallback used when MANGA_TRANSLATOR_DATA_DIR is unset (dev mode).
-# In Tauri builds, the env var points to the OS app-data directory.
+# Fallback used when MANGA_TRANSLATOR_DATA_DIR is unset.
 DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent
+
+# Selectable engine values.  ``auto`` keeps the historical behaviour
+# (manga-ocr for Japanese, EasyOCR for every other source language).
+OCR_ENGINES = ("auto", "easyocr", "hayai")
+INPAINT_ENGINES = ("iopaint_lama", "aot")
 
 
 def get_data_dir() -> Path:
     """Return the runtime data directory.
 
-    Honors $MANGA_TRANSLATOR_DATA_DIR (set by Tauri to the OS app-data path)
-    so production builds don't pollute the project tree. Falls back to the
-    project root when the env var is unset (dev mode).
+    Honors $MANGA_TRANSLATOR_DATA_DIR for a custom data directory. Falls back
+    to the project root when the env var is unset.
     """
     configured = os.getenv("MANGA_TRANSLATOR_DATA_DIR")
     if configured:
@@ -61,6 +64,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     "iopaint_port": 8081,
+    "ocr": {
+        "engine": "auto",
+    },
+    "inpaint": {
+        "engine": "iopaint_lama",
+    },
     "text_detection": {
         "engine": "comic_onnx",
         "model_path": "",
@@ -171,6 +180,22 @@ def _normalize_ocr_config(cfg: dict[str, Any]) -> dict[str, Any]:
         if str(detection.get("engine", "")).strip().lower() == "paddleocr":
             detection["engine"] = "comic_onnx"
         result["text_detection"] = detection
+
+    ocr_cfg = result.get("ocr")
+    if not isinstance(ocr_cfg, dict):
+        ocr_cfg = {}
+    ocr_engine = str(ocr_cfg.get("engine", "auto")).strip().lower()
+    ocr_cfg["engine"] = ocr_engine if ocr_engine in OCR_ENGINES else "auto"
+    result["ocr"] = ocr_cfg
+
+    inpaint_cfg = result.get("inpaint")
+    if not isinstance(inpaint_cfg, dict):
+        inpaint_cfg = {}
+    inpaint_engine = str(inpaint_cfg.get("engine", "iopaint_lama")).strip().lower()
+    inpaint_cfg["engine"] = (
+        inpaint_engine if inpaint_engine in INPAINT_ENGINES else "iopaint_lama"
+    )
+    result["inpaint"] = inpaint_cfg
     return result
 
 

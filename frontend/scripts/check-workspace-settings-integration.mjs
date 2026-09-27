@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const sidebar = readFileSync(new URL("../components/workspace-sidebar.tsx", import.meta.url), "utf8");
+const apiClient = readFileSync(new URL("../lib/api-client.ts", import.meta.url), "utf8");
 
 if (!page.includes("getSettings")) {
   throw new Error("Main workspace must load persisted settings.");
@@ -19,19 +20,15 @@ if (!sidebar.includes("modelName")) {
   throw new Error("Workspace sidebar must display the active provider model.");
 }
 
-if (!sidebar.includes("folderPath") || !sidebar.includes("onFolderPathChange")) {
-  throw new Error("Workspace sidebar must allow folder path editing when native dialog is unavailable.");
+if (!sidebar.includes("folderPath") || !sidebar.includes('onFolderPathChange("")')) {
+  throw new Error("Workspace sidebar must return to the Project Library for folder switching.");
 }
 
-if (!page.includes("Promise.allSettled([getSettings(), getTargetLanguages()])")) {
-  throw new Error("Workspace settings and language registry must settle before translation can start.");
+if (!page.includes("await getSettings(true)") || !page.includes("await getTargetLanguages()") || !page.includes("ready: false")) {
+  throw new Error("Provider settings must load early while translation waits for real font support.");
 }
-
-const settleCallback = page.match(
-  /Promise\.allSettled\(\[getSettings\(\), getTargetLanguages\(\)\]\)\.then\(\s*\([^)]*\) => \{([\s\S]*?)\n\s*\},\s*\n\s*\)/,
-);
-if (!settleCallback || settleCallback[1].includes("resetResultsForTarget")) {
-  throw new Error("Late initialization callbacks must not reset or orphan an active job.");
+if (!page.includes("if (cancelled) return;") || !page.includes("if (targetUnavailable)")) {
+  throw new Error("Late language loading must not orphan a job or enable unsupported translation.");
 }
 
 if (
@@ -42,16 +39,19 @@ if (
 }
 
 if (
-  !/function handleFolderPathChange\([\s\S]*?setFolderPath\(path\);[\s\S]*?job\.resetResultsForTarget\(targetLanguage\);/.test(
-    page,
-  ) ||
+  !page.includes('changeView("projects")') ||
+  !page.includes("job.resetResultsForTarget(targetLanguage)") ||
   !page.includes("onFolderPathChange: handleFolderPathChange")
 ) {
   throw new Error("Changing chapters must clear pages, selection, diagnostics, and edit state.");
 }
 
-if (!/onClick=\{handlePickFolder\}[\s\S]*?disabled=\{running\}/.test(sidebar)) {
-  throw new Error("The native folder picker must not change chapters while a job is running.");
+if (!sidebar.includes('onClick={() => onFolderPathChange("")}') || !sidebar.includes("disabled={running}")) {
+  throw new Error("Project switching must be blocked while a job is running.");
+}
+
+if (!apiClient.includes('"/api/system/pick-folder"') || !apiClient.includes('"X-Manga-UI": "1"')) {
+  throw new Error("The folder picker must call the local backend with the UI-only header.");
 }
 
 if (!sidebar.includes("sidebar.rerender") || !sidebar.includes("regeneratePage")) {

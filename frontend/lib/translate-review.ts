@@ -34,6 +34,7 @@ export const REVIEW_REASON_LABELS: Record<string, string> = {
   layout_unfit: "Bản dịch không vừa vùng render",
   font_unavailable: "Không có font phù hợp",
   rendered: "Đã render",
+  pending_render: "Chờ render bản dịch mới",
 };
 
 export const SKIP_REASON_LABELS: Record<string, string> = {
@@ -74,6 +75,7 @@ const EN_REVIEW_REASON_LABELS: Record<string, string> = {
   layout_unfit: "Translation does not fit the render region",
   font_unavailable: "No suitable font is available",
   rendered: "Rendered",
+  pending_render: "Awaiting render of the new translation",
 };
 const EN_SKIP_REASON_LABELS: Record<string, string> = {
   sfx_excluded: "SFX preserved",

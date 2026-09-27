@@ -7,6 +7,23 @@ import pytest
 from pipeline.models import PageMetadata, Region
 
 
+def test_phase_b_renderer_forwards_bypass_font_policy(monkeypatch):
+    from pipeline.phase_b import _render_with_obstacles
+
+    observed = []
+
+    def fake_render(image, regions, target_lang, *, obstacle_regions=None, allow_smaller_font=False):
+        observed.append((obstacle_regions, allow_smaller_font))
+        return image
+
+    monkeypatch.setattr("pipeline.phase_b.render_regions", fake_render)
+    image = np.full((8, 8, 3), 255, dtype=np.uint8)
+    _render_with_obstacles(image, [], "vi", [], ignore_review_warnings=False)
+    _render_with_obstacles(image, [], "vi", [], ignore_review_warnings=True)
+
+    assert observed == [([], False), ([], True)]
+
+
 def _write_test_image(path: Path, shape: tuple[int, int, int]) -> None:
     assert cv2.imwrite(str(path), np.full(shape, 255, dtype=np.uint8))
 
@@ -161,9 +178,8 @@ def test_phase_b_force_success_resolves_active_visual_review_with_audit(
     def render(image, regions, target_lang):
         render_calls["count"] += 1
         for rendered_region in regions:
-            assert rendered_region.processing_state == "review"
-            assert rendered_region.review_reasons == ["layout_unfit"]
-            rendered_region.remove_review_reason("layout_unfit")
+            assert rendered_region.processing_state == "ready"
+            assert rendered_region.review_reasons == []
             rendered_region.render["status"] = "rendered"
         return image
 
@@ -190,10 +206,60 @@ def test_phase_b_force_success_resolves_active_visual_review_with_audit(
     assert render_processing_enabled_for_target(region, "vi")
     override = region.render["forced_review_override"]
     assert override["resolved"] is True
-    assert override["resolved_reasons"] == ["low_confidence"]
+    assert override["resolved_reasons"] == ["layout_unfit", "low_confidence"]
     persisted = PageMetadata.read_json(metadata_path)
     assert persisted.regions[0].review_reasons == []
     assert persisted.regions[0].processing_state == "ready"
+
+
+def test_phase_b_ignore_review_warnings_applies_semantic_qa_translation(
+    tmp_path: Path,
+    monkeypatch,
+):
+    from pipeline.phase_b import run_phase_b_for_page
+
+    chapter_dir = tmp_path / "output" / "chapter"
+    clean_path = chapter_dir / "clean_pages" / "qa.png"
+    clean_path.parent.mkdir(parents=True)
+    source_path = _write_source(tmp_path, "qa.png", (80, 80, 3))
+    _write_test_image(clean_path, (80, 80, 3))
+    region = Region(
+        id="qa",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(10, 10, 60, 60),
+        text_boxes=((15, 15, 55, 55),),
+        source_text="待って",
+        render={"inpaint_committed": True},
+        translation_diagnostics={
+            "vi": {"status": "translated", "errors": ["semantic_qa_failed:qa"]}
+        },
+    )
+    metadata = PageMetadata(
+        page_id="qa", image_path=str(source_path),
+        clean_image_path=str(clean_path), regions=[region],
+    )
+    monkeypatch.setattr(
+        "pipeline.phase_b.translate_regions", lambda *_args, **_kwargs: {"qa": "Đợi đã"},
+    )
+
+    def fake_render(image, regions, _target_lang):
+        assert [item.id for item in regions] == ["qa"]
+        regions[0].render["status"] = "rendered"
+        return image
+
+    monkeypatch.setattr("pipeline.phase_b.render_regions", fake_render)
+    normal = run_phase_b_for_page(metadata, chapter_dir)
+    assert normal.rendered_count == 0
+    assert normal.review_count == 1
+
+    forced = run_phase_b_for_page(
+        metadata, chapter_dir, ignore_review_warnings=True,
+    )
+    assert forced.rendered_count == 1
+    assert forced.review_count == 0
+    assert region.render["manual_review_approved_targets"] == ["vi"]
+    assert region.translation_diagnostics["vi"]["errors"] == ["semantic_qa_failed:qa"]
 
 
 def test_phase_b_force_flag_cannot_render_uncommitted_override(
@@ -1125,3 +1191,98 @@ def test_invalid_compact_rewrite_updates_page_validation_diagnostics(
         "provider": "",
         "model": "",
     }
+
+
+def _focus_metadata(tmp_path: Path, region_ids: list[str]):
+    from pipeline.models import PageMetadata, Region
+
+    chapter_dir = tmp_path / "output" / "chapter"
+    clean_path = chapter_dir / "clean_pages" / "focus.png"
+    clean_path.parent.mkdir(parents=True)
+    source_path = _write_source(tmp_path, "focus.png", (80, 80, 3))
+    _write_test_image(clean_path, (80, 80, 3))
+    regions = [
+        Region(
+            id=region_id,
+            numeric_id=index + 1,
+            type="dialogue",
+            bbox=(x, 0, x + 30, 40),
+            text_boxes=((x, 0, x + 30, 40),),
+            source_text="待って",
+            confidence=1.0,
+            reading_order=index + 1,
+        )
+        for index, (region_id, x) in enumerate(zip(region_ids, (5, 45)))
+    ]
+    metadata = PageMetadata(
+        page_id="focus",
+        image_path=str(source_path),
+        clean_image_path=str(clean_path),
+        regions=regions,
+    )
+    return metadata, chapter_dir
+
+
+def test_focus_skips_page_without_matching_region(tmp_path: Path, monkeypatch):
+    from pipeline.phase_b import run_phase_b_for_page
+
+    metadata, chapter_dir = _focus_metadata(tmp_path, ["p001_b001", "p001_b002"])
+    called = {"translate": 0, "render": 0}
+
+    def fake_translate(*args, **kwargs):
+        called["translate"] += 1
+        return {}
+
+    def fake_render(image, regions, target_lang, *args, **kwargs):
+        called["render"] += 1
+        return np.zeros((80, 80, 3), dtype=np.uint8)
+
+    monkeypatch.setattr("pipeline.phase_b.translate_regions", fake_translate)
+    monkeypatch.setattr("pipeline.phase_b.render_regions", fake_render)
+
+    result = run_phase_b_for_page(
+        metadata,
+        chapter_dir,
+        "vi",
+        "scanlation",
+        "anthropic",
+        focus_region_ids={"p999_b999"},
+    )
+
+    assert result.rendered_count == 0
+    assert called == {"translate": 0, "render": 0}
+    written = cv2.imread(str(result.output_path))
+    assert np.all(written == 255)
+
+
+def test_focus_only_translates_and_renders_focused_regions(tmp_path: Path, monkeypatch):
+    from pipeline.phase_b import run_phase_b_for_page
+
+    metadata, chapter_dir = _focus_metadata(tmp_path, ["p001_b001", "p001_b002"])
+    translated_ids: list[str] = []
+    rendered_ids: list[list[str]] = []
+
+    def fake_translate(metadata_arg, target_lang, style, provider):
+        ids = {region.id for region in metadata_arg.regions}
+        translated_ids.extend(sorted(ids))
+        return {region_id: "text" for region_id in ids}
+
+    def fake_render(image, regions, target_lang, *args, **kwargs):
+        rendered_ids.append(sorted(region.id for region in regions))
+        return np.zeros((80, 80, 3), dtype=np.uint8)
+
+    monkeypatch.setattr("pipeline.phase_b.translate_regions", fake_translate)
+    monkeypatch.setattr("pipeline.phase_b.render_regions", fake_render)
+
+    run_phase_b_for_page(
+        metadata,
+        chapter_dir,
+        "vi",
+        "scanlation",
+        "anthropic",
+        focus_region_ids={"p001_b002"},
+    )
+
+    assert translated_ids == ["p001_b002"]
+    assert rendered_ids == [["p001_b002"]]
+    assert "vi" not in metadata.regions[0].translations

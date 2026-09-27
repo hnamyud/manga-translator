@@ -62,6 +62,7 @@ export function useTranslationJob() {
     targetLanguage: TargetLanguage;
   } | null>(null);
   const pagesRef = useRef<PageResult[]>([]);
+  const hydrationSequenceRef = useRef(0);
 
   useEffect(() => {
     pagesRef.current = pages;
@@ -72,6 +73,7 @@ export function useTranslationJob() {
   }
 
   const hydratePhaseA = useCallback(async (folderPath: string, targetLanguage: TargetLanguage) => {
+    const sequence = ++hydrationSequenceRef.current;
     if (!folderPath.trim()) {
       setChapterState("none");
       setBackupPath(null);
@@ -84,8 +86,10 @@ export function useTranslationJob() {
       folder_path: folderPath.trim(),
       target_lang: targetLanguage,
     });
+    if (sequence !== hydrationSequenceRef.current) return undefined;
     setChapterState(chapter.state);
     setBackupPath(chapter.backup_path);
+    setError(chapter.warning ?? null);
     setPages(chapter.pages);
     setSelectedPageIndex((current) => {
       if (chapter.pages.length === 0) return null;
@@ -129,6 +133,7 @@ export function useTranslationJob() {
               ...page,
               bubbles,
               image_path: imagePath ?? page.image_path ?? null,
+              preview_revision: imagePath ? String(Date.now()) : page.preview_revision,
               diagnostics: diagnostics === undefined ? page.diagnostics : diagnostics,
               target_language:
                 diagnostics?.target_language ??
@@ -167,6 +172,7 @@ export function useTranslationJob() {
   }
 
   function resetResultsForTarget(targetLanguage: TargetLanguage) {
+    hydrationSequenceRef.current += 1;
     activeTargetLanguageRef.current = targetLanguage;
     setJobId(null);
     setEvents([]);
@@ -187,6 +193,7 @@ export function useTranslationJob() {
     reading_direction: ReadingDirection;
     ignore_review_warnings: boolean;
   }) {
+    hydrationSequenceRef.current += 1;
     startControllerRef.current?.abort();
     cancelRequestedRef.current = false;
     terminalEventSeenRef.current = false;
@@ -231,6 +238,7 @@ export function useTranslationJob() {
     ignore_review_warnings?: boolean;
     replace_existing?: boolean;
   }) {
+    hydrationSequenceRef.current += 1;
     startControllerRef.current?.abort();
     cancelRequestedRef.current = false;
     terminalEventSeenRef.current = false;

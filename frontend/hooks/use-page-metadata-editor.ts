@@ -163,6 +163,7 @@ export function usePageMetadataEditor({
     targetLanguage,
     metadataOverride,
     reviewOverrideRegionIds,
+    focusRegionIds,
   }: {
     provider: Provider;
     style: Style;
@@ -170,6 +171,7 @@ export function usePageMetadataEditor({
     targetLanguage: TargetLanguage;
     metadataOverride?: PageMetadata;
     reviewOverrideRegionIds?: Array<string | number>;
+    focusRegionIds?: Array<string | number>;
   }) {
     if (hasJsonErrors) {
       const message = t("metadata.fixJsonBeforeRender");
@@ -204,6 +206,7 @@ export function usePageMetadataEditor({
         style,
         translate_missing: translateMissing,
         review_override_region_ids: reviewOverrideRegionIds?.map(String),
+        focus_region_ids: focusRegionIds?.map(String),
       });
 
       setArtifacts(result.artifacts);

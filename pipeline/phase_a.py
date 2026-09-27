@@ -17,7 +17,6 @@ from pipeline.ocr import classify_recognized_regions, recognize_regions
 from pipeline.preprocess import preprocess_image
 from pipeline.reading_order import apply_reading_order
 from pipeline.translate import (
-    IGNORABLE_VISUAL_REVIEW_REASONS,
     record_forced_review_override,
     visual_review_override_candidate,
 )
@@ -69,6 +68,7 @@ def run_phase_a_for_image(
     source_lang: str = "ja",
     reading_direction: Literal["rtl", "ltr"] = "rtl",
     ignore_review_warnings: bool = False,
+    focus_region_ids: set[str] | None = None,
 ) -> list[PageMetadata]:
     image_path = Path(image_path)
     chapter_dir = Path(chapter_dir)
@@ -114,12 +114,27 @@ def run_phase_a_for_image(
         ]
         ordered = apply_reading_order(reviewable, direction=reading_direction)
 
+        if focus_region_ids is not None:
+            page_focus_ids = [
+                region.id for region in ordered if region.id in focus_region_ids
+            ]
+            if not page_focus_ids:
+                # Focus excludes this whole page: keep source pixels untouched.
+                continue
+            # Only the focused Regions may be erased; everything else keeps its
+            # source pixels in the clean page.
+            inpaint_source = [
+                region for region in ordered if region.id in focus_region_ids
+            ]
+        else:
+            inpaint_source = ordered
+
         bubble_mask = make_bubble_mask(page_image, ordered)
         region_mask = make_region_mask(page_image, ordered)
         forced_candidates = (
             [
                 region
-                for region in ordered
+                for region in inpaint_source
                 if visual_review_override_candidate(region)
             ]
             if ignore_review_warnings
@@ -129,7 +144,7 @@ def run_phase_a_for_image(
         inpaint_regions = (
             [
                 region
-                for region in ordered
+                for region in inpaint_source
                 if (
                     region.automatic_processing_enabled
                     and not region.review_reasons
@@ -137,7 +152,7 @@ def run_phase_a_for_image(
                 or region.id in forced_candidate_ids
             ]
             if ignore_review_warnings
-            else ordered
+            else inpaint_source
         )
         inpaint_kwargs = {}
         if ignore_review_warnings:
@@ -163,10 +178,7 @@ def run_phase_a_for_image(
             succeeded_ids = set(inpaint_result.succeeded_region_ids)
             if ignore_review_warnings:
                 for region in forced_candidates:
-                    review_reasons = (
-                        set(region.review_reasons or ())
-                        & IGNORABLE_VISUAL_REVIEW_REASONS
-                    )
+                    review_reasons = set(region.review_reasons or ())
                     record_forced_review_override(
                         region,
                         review_reasons,
@@ -198,7 +210,7 @@ def run_phase_a_for_image(
                 if (
                     region.id in succeeded_ids
                     and review_reasons
-                    and review_reasons <= IGNORABLE_VISUAL_REVIEW_REASONS
+                    and visual_review_override_candidate(region)
                 ):
                     record_forced_review_override(
                         region,

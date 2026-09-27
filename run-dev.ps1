@@ -30,6 +30,7 @@ if (Test-Path $VenvPython) {
 $BackendCommand = @"
 Set-Location -LiteralPath '$ProjectRoot'
 `$env:MANGA_BACKEND_PORT = '$BackendPort'
+`$env:MANGA_FRONTEND_ORIGIN = 'http://localhost:$FrontendPort'
 Write-Host 'Starting MangaTranslator backend on http://127.0.0.1:$BackendPort ...' -ForegroundColor Cyan
 $PythonCommand --reload --host 127.0.0.1 --port $BackendPort
 Write-Host 'Backend stopped. Press Enter to close this window.' -ForegroundColor Yellow

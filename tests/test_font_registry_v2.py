@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 from pathlib import Path
 
 from backend.run_server import _font_smoke_payload
@@ -12,10 +14,12 @@ def test_bundled_manifest_is_hash_locked_licensed_and_has_text_and_symbol_fonts(
     tmp_path,
 ):
     monkeypatch.setenv("MANGA_TRANSLATOR_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(font_registry.sys, "frozen", True, raising=False)
     font_registry.clear_font_cache()
     try:
-        fonts = font_registry.discover_fonts()
+        fonts = [
+            profile for profile in font_registry.discover_fonts()
+            if profile.origin == "bundled"
+        ]
         assert len(fonts) == 2
         profiles = {profile.path.name: profile for profile in fonts}
 
@@ -120,9 +124,8 @@ def test_renderable_font_is_not_rejected_only_for_missing_vietnamese(monkeypatch
     assert profile.supported_target_languages == ("en",)
 
 
-def test_frozen_build_font_smoke_loads_bundled_font(monkeypatch, tmp_path):
+def test_font_smoke_loads_bundled_font(monkeypatch, tmp_path):
     monkeypatch.setenv("MANGA_TRANSLATOR_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(font_registry.sys, "frozen", True, raising=False)
     font_registry.clear_font_cache()
     try:
         payload = _font_smoke_payload()
@@ -274,3 +277,48 @@ def test_fallback_refresh_failure_returns_all_missing_glyphs(monkeypatch, tmp_pa
 
     assert fallback_by_glyph == {}
     assert unresolved == ("☆", "♡")
+
+
+def test_font_catalog_reloads_from_disk_without_rescanning(monkeypatch, tmp_path):
+    monkeypatch.setenv("MANGA_TRANSLATOR_DATA_DIR", str(tmp_path / "data"))
+    font_registry.clear_font_cache()
+    try:
+        first = font_registry.discover_fonts()
+        assert (tmp_path / "data" / "font_registry_cache.json").is_file()
+        font_registry.clear_font_cache()
+
+        def fail_scan(*_args, **_kwargs):
+            raise AssertionError("warm cache rescanned fonts")
+
+        monkeypatch.setattr(font_registry, "_profile_from_path", fail_scan)
+        second = font_registry.discover_fonts()
+        assert second == first
+    finally:
+        font_registry.clear_font_cache()
+
+
+def test_font_catalog_invalidates_after_user_font_changes(monkeypatch, tmp_path):
+    monkeypatch.setenv("MANGA_TRANSLATOR_DATA_DIR", str(tmp_path / "data"))
+    user_font = tmp_path / "data" / "fonts" / "copy.ttf"
+    user_font.parent.mkdir(parents=True)
+    shutil.copy2(
+        Path(__file__).resolve().parents[1] / "assets" / "fonts" / "NotoSansCondensed-SemiBold.ttf",
+        user_font,
+    )
+    font_registry.clear_font_cache()
+    try:
+        font_registry.discover_fonts()
+        original = font_registry._profile_from_path
+        scanned = []
+
+        def counted(*args, **kwargs):
+            scanned.append(args[0])
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(font_registry, "_profile_from_path", counted)
+        stat = user_font.stat()
+        os.utime(user_font, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        font_registry.refresh_discovered_fonts()
+        assert user_font.resolve() in scanned
+    finally:
+        font_registry.clear_font_cache()

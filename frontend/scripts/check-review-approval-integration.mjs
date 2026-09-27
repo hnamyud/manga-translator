@@ -42,6 +42,7 @@ const reviewRegion = (id, reviewReasons, extra = {}) => ({
   processing_state: "review",
   review_reasons: reviewReasons,
   source_text: `source ${id}`,
+  text_boxes: [[0, 0, 10, 10]],
   translations: { vi: `bản dịch ${id}` },
   ...extra,
 });
@@ -97,6 +98,18 @@ assert.deepEqual(
 assert.equal(needsReview(reviewRegion("low", ["low_confidence"]), "vi"), true);
 assert.equal(needsReview({ id: "ready", processing_state: "ready", review_reasons: [] }, "vi"), false);
 assert.equal(needsReview({ id: "empty-review", processing_state: "review", review_reasons: [] }, "vi"), true);
+const qaBlocked = reviewRegion("qa-blocked", [], {
+  processing_state: "ready",
+  translation_diagnostics: {
+    vi: { status: "translated", errors: ["semantic_qa_failed:qa-blocked"] },
+  },
+});
+assert.deepEqual(effectiveReviewReasons(qaBlocked, "vi"), ["translation_unverified"]);
+assert.equal(needsReview(qaBlocked, "vi"), true);
+assert.equal(needsReview({
+  ...qaBlocked,
+  render: { manual_review_approved_targets: ["vi"] },
+}, "vi"), false);
 
 // Batch eligibility is deliberately narrow: the effective reason set must be
 // exactly {low_confidence}. Mixed and safety-sensitive reasons are never selected.
@@ -149,6 +162,9 @@ assert.deepEqual(
   ["low", "foreign-invalid"],
   "batch approve must select only regions whose effective reasons are exactly low_confidence",
 );
+assert.deepEqual(lowConfidenceOnlyRegionIds({
+  regions: [reviewRegion("missing-box", ["low_confidence"], { text_boxes: [] })],
+}, "vi"), []);
 
 // Single approval clears the selected region state/reasons without mutating the
 // input snapshot or unrelated region data.

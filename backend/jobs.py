@@ -18,6 +18,7 @@ from queue import Queue
 from threading import Lock
 
 from backend.schemas import BubbleTranslation, JobEvent
+from backend.projects import record_render, resolve_project_dir
 from pipeline.languages import SUPPORTED_TARGET_LANGUAGE_CODES
 from pipeline.translate import (
     effective_review_reasons_for_target,
@@ -45,6 +46,10 @@ def get_output_dir() -> Path:
     output_dir = get_data_dir() / "output"
     output_dir.mkdir(parents=True, exist_ok=True)
     return output_dir
+
+
+def _chapter_dir_for(folder_path: str) -> Path:
+    return resolve_project_dir(folder_path, get_output_dir())
 
 
 def scan_images(folder: str) -> list[Path]:
@@ -213,8 +218,7 @@ def _manifest_export_entries(
 
 def export_archive(folder_path: str, fmt: str) -> Path:
     output_dir = get_output_dir()
-    manga_name = Path(folder_path).name
-    out_dir = output_dir / manga_name
+    out_dir = _chapter_dir_for(folder_path)
     manifest_entries = _manifest_export_entries(out_dir) if out_dir.is_dir() else None
     if manifest_entries is not None:
         exported_images = [
@@ -241,7 +245,7 @@ def export_archive(folder_path: str, fmt: str) -> Path:
         raise ValueError("Chưa có kết quả dịch. Hãy dịch trước khi export.")
 
     ext = ".cbz" if fmt.upper() == "CBZ" else ".zip"
-    archive_path = output_dir / f"{manga_name}{ext}"
+    archive_path = output_dir / f"{out_dir.name}{ext}"
 
     with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for img in exported_images:
@@ -437,7 +441,7 @@ def export_archive_with_summary(folder_path: str, fmt: str, target_lang: str = "
     type for callers outside the HTTP API.
     """
 
-    chapter_dir = get_output_dir() / Path(folder_path).name
+    chapter_dir = _chapter_dir_for(folder_path)
     manifest_entries = (
         _manifest_export_entries(chapter_dir) if chapter_dir.is_dir() else None
     )
@@ -586,7 +590,7 @@ def export_archive_with_summary(folder_path: str, fmt: str, target_lang: str = "
         )
 
     ext = ".cbz" if fmt.upper() == "CBZ" else ".zip"
-    archive_path = get_output_dir() / f"{Path(folder_path).name}-{target_lang}{ext}"
+    archive_path = get_output_dir() / f"{chapter_dir.name}-{target_lang}{ext}"
     with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for image in exported_images:
             safe_bytes = safe_pages.get(image.name)
@@ -885,6 +889,7 @@ def _run_phase_a_with_source_options(
     source_lang: str,
     reading_direction: str,
     ignore_review_warnings: bool = False,
+    focus_region_ids: set[str] | None = None,
 ):
     """Pass source options while retaining compatibility with 3-arg adapters."""
     try:
@@ -904,6 +909,10 @@ def _run_phase_a_with_source_options(
         kwargs["reading_direction"] = reading_direction
     if accepts_kwargs or "ignore_review_warnings" in parameters:
         kwargs["ignore_review_warnings"] = ignore_review_warnings
+    if focus_region_ids is not None and (
+        accepts_kwargs or "focus_region_ids" in parameters
+    ):
+        kwargs["focus_region_ids"] = focus_region_ids
     return callable_obj(image_path, output_dir, page_number, **kwargs)
 
 
@@ -1065,6 +1074,7 @@ def run_ocr_job(
     target_lang: str = "vi",
     ignore_review_warnings: bool = False,
     replace_existing: bool = False,
+    focus_region_ids: set[str] | None = None,
 ) -> None:
     """Publish Phase A page groups only; Phase B is intentionally unreachable."""
 
@@ -1078,7 +1088,7 @@ def run_ocr_job(
     try:
         images = scan_images(folder_path)
         input_total = len(images)
-        out_dir = get_output_dir() / Path(folder_path).name
+        out_dir = _chapter_dir_for(folder_path)
         out_dir.mkdir(parents=True, exist_ok=True)
         if chapter_has_phase_a(out_dir) and not replace_existing:
             job.error = "phase_a_exists"
@@ -1159,6 +1169,7 @@ def run_ocr_job(
                     source_lang,
                     reading_direction,
                     ignore_review_warnings,
+                    focus_region_ids,
                 )
                 commit_dir = temp_root / "commit"
                 replacements: list[tuple[Path, Path]] = []
@@ -1272,6 +1283,7 @@ def run_translation_job(
     reading_direction: str = "rtl",
     target_lang: str = "vi",
     ignore_review_warnings: bool = False,
+    focus_region_ids: set[str] | None = None,
 ) -> None:
     from pipeline import phase_b
     from pipeline import config as pipeline_config
@@ -1287,7 +1299,7 @@ def run_translation_job(
     try:
         images = scan_images(folder_path)
         manga_name = Path(folder_path).name
-        out_dir = get_output_dir() / manga_name
+        out_dir = _chapter_dir_for(folder_path)
         out_dir.mkdir(parents=True, exist_ok=True)
         # The legacy A+B entry point also regenerates Phase A.  Preserve any
         # manual translations and rendered output before it touches the chapter.
@@ -1340,6 +1352,7 @@ def run_translation_job(
                 source_lang,
                 reading_direction,
                 ignore_review_warnings,
+                focus_region_ids,
             )
             for split_index, metadata in enumerate(metadata_pages):
                 output_page_num += 1
@@ -1401,6 +1414,25 @@ def run_translation_job(
                 )
 
         _write_page_manifest(out_dir, folder_path, manifest_pages)
+
+        if focus_region_ids is not None and not prepared:
+            # Fail closed: the caller asked to focus on Regions that exist on no
+            # page, so nothing was processed.  Refuse rather than silently
+            # producing an empty chapter.
+            job.events.put(
+                JobEvent(
+                    type="failed",
+                    job_id=job.job_id,
+                    total=input_total,
+                    message="Focus region ids khớp với không trang nào.",
+                    error="focus_region_not_found",
+                    progress=0.0,
+                    target_language=target_lang,
+                    job_kind="translate",
+                    chapter_state="failed",
+                )
+            )
+            return
 
         event_total = len(prepared)
         context_settings = dict(pipeline_config.load().get("context") or {})
@@ -1523,6 +1555,14 @@ def run_translation_job(
                     phase_b_kwargs["ignore_review_warnings"] = (
                         ignore_review_warnings
                     )
+                if focus_region_ids is not None and _supports_parameter(
+                    phase_b.run_phase_b_for_page, "focus_region_ids"
+                ):
+                    phase_b_kwargs["focus_region_ids"] = focus_region_ids
+                if focus_region_ids is not None and _supports_parameter(
+                    phase_b.run_phase_b_for_page, "focus_region_ids"
+                ):
+                    phase_b_kwargs["focus_region_ids"] = focus_region_ids
                 phase_b_result = phase_b.run_phase_b_for_page(
                     metadata,
                     out_dir,
@@ -1566,6 +1606,7 @@ def run_translation_job(
 
             out_path = out_dir / item.page_label
             shutil.copy2(phase_b_result.output_path, out_path)
+            record_render(out_dir, metadata.page_id, target_lang)
             message = "Không có text, giữ nguyên ảnh gốc" if not metadata.regions else f"Lưu: {out_path.name}"
             job.events.put(
                 JobEvent(

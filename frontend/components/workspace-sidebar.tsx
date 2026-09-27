@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import {
+  getPageMetadata,
   imageUrl,
   PageResult,
   Provider,
@@ -19,6 +20,7 @@ import {
   TargetLanguage,
   TargetLanguageOption,
 } from "@/lib/api-client";
+import { hasRenderInputs, needsReview } from "@/lib/review-approval";
 import {
   countAttentionPages,
   findNextAttentionIndex,
@@ -124,23 +126,6 @@ export function WorkspaceSidebar({
   const sameLanguage = sourceLanguage === targetLanguage;
   const targetUnavailable = !selectedTarget || !selectedTarget.font_support.ready;
 
-  async function handlePickFolder() {
-    if (typeof window === "undefined") return;
-    try {
-      const mod = await import("@tauri-apps/plugin-dialog");
-      const selected = await mod.open({
-        directory: true,
-        multiple: false,
-        title: t("sidebar.pickFolderTitle"),
-      });
-      if (typeof selected === "string") {
-        onFolderPathChange(selected);
-      }
-    } catch (exc) {
-      toast.error(exc instanceof Error ? exc.message : String(exc));
-    }
-  }
-
   async function handleRerunSelected() {
     if (!selectedPage?.page_id || !folderPath.trim()) {
       toast.error(t("sidebar.selectPage"));
@@ -148,6 +133,21 @@ export function WorkspaceSidebar({
     }
     setRerunning(true);
     try {
+      const metadata = await getPageMetadata({
+        folder_path: folderPath.trim(),
+        page_id: selectedPage.page_id,
+      });
+      const renderCandidates = (metadata.regions ?? []).filter((region) =>
+        hasRenderInputs(region, targetLanguage),
+      );
+      const reviewOverrideRegionIds = renderCandidates
+        .filter((region) =>
+          needsReview(region, targetLanguage) ||
+          (region.translation_diagnostics?.[targetLanguage]?.errors ?? []).some(
+            (error) => error.startsWith("semantic_qa_"),
+          ),
+        )
+        .map((region) => String(region.id));
       const result = await regeneratePage({
         folder_path: folderPath.trim(),
         page_id: selectedPage.page_id,
@@ -156,6 +156,7 @@ export function WorkspaceSidebar({
         provider,
         style,
         translate_missing: false,
+        review_override_region_ids: reviewOverrideRegionIds,
       });
       onPageRegenerated(
         selectedPage.page,
@@ -163,7 +164,14 @@ export function WorkspaceSidebar({
         result.artifacts.final_image_path,
         result.diagnostics ?? null,
       );
-      toast.success(t("sidebar.rerendered", { page: selectedPage.page }));
+      const renderedCount = result.rendered_count ?? 0;
+      if (renderedCount < renderCandidates.length) {
+        toast.warning(t("translate.renderPartial", {
+          count: renderCandidates.length - renderedCount,
+        }));
+      } else {
+        toast.success(t("sidebar.rerendered", { page: selectedPage.page }));
+      }
       if (result.warnings?.length) toast.warning(result.warnings.join(" "));
     } catch (exc) {
       toast.error(exc instanceof Error ? exc.message : String(exc));
@@ -188,16 +196,16 @@ export function WorkspaceSidebar({
         <Button
           type="button"
           variant="secondary"
-          onClick={handlePickFolder}
+          onClick={() => onFolderPathChange("")}
           disabled={running}
           className="w-full"
         >
-          {t("sidebar.pickFolder")}
+          {t("projects.back")}
         </Button>
         <Input
           aria-label={t("sidebar.folderPath")}
           value={folderPath}
-          onChange={(event) => onFolderPathChange(event.target.value)}
+          readOnly
           placeholder="D:\\Manga\\Chapter01"
           disabled={running}
           className="font-mono text-xs"

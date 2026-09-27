@@ -25,6 +25,8 @@ from pipeline.mask_codec import encode_mask
 from pipeline.models import Region
 from pipeline.ocr import BubbleBox
 from pipeline.state import get_iopaint_url
+from pipeline import config as _config
+from pipeline.aot_inpaint import aot_inpaint
 from pipeline.translate import (
     record_forced_review_override,
     visual_review_override_candidate,
@@ -939,6 +941,9 @@ def _record_inpaint_diagnostics(
     diagnostics.update(
         {
             "mask_provenance": "rle" if region.geometry_mask is not None else "preview",
+            "inpaint_engine": str(
+                (_config.load().get("inpaint") or {}).get("engine", "iopaint_lama")
+            ),
             "inpaint_residual_ratio": round(float(residual_ratio), 6),
             "inpaint_ambiguity_score": round(float(ambiguity_score), 6),
             "inpaint_committed": bool(committed),
@@ -979,7 +984,12 @@ def _inpaint_mask(
     )
     if not np.any(remaining_mask):
         return flat_filled
-    if iopaint_url:
+    engine = str((_config.load().get("inpaint") or {}).get("engine", "iopaint_lama"))
+    if engine == "aot":
+        edited = aot_inpaint(flat_filled, remaining_mask)
+        if edited is not None:
+            return _composite_masked(flat_filled, edited, remaining_mask)
+    elif iopaint_url:
         edited = _iopaint_inpaint(flat_filled, remaining_mask, iopaint_url)
         if edited is not None:
             return _composite_masked(flat_filled, edited, remaining_mask)

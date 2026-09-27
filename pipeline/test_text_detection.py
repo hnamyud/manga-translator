@@ -328,9 +328,9 @@ def test_old_config_normalizes_retired_ocr_provider_settings():
     )
     normalized = pipeline_config._normalize_ocr_config(merged)
 
-    # Device selection is auto-detected now (pipeline.device) â€” the retired
-    # easyocr sub-dict is stripped entirely.
-    assert "ocr" not in normalized
+    # Device selection is auto-detected now (pipeline.device) — the retired
+    # easyocr sub-dict is stripped, leaving only the canonical engine key.
+    assert normalized["ocr"] == {"engine": "auto"}
     assert "english_profile" not in normalized["text_detection"]
     assert normalized["text_detection"]["confidence_threshold"] == 0.51
 

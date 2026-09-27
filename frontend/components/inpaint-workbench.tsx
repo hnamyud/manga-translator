@@ -107,7 +107,7 @@ function InpaintWorkbenchBody({
   running: boolean;
   onPageBubblesChange: (pageNumber: number, bubbles: PageResult["bubbles"], imagePath?: string | null) => void;
 }) {
-  const { t } = useI18n();
+const { t } = useI18n();
   const editor = usePageMetadataEditor({
     folderPath,
     pageId,
@@ -116,6 +116,7 @@ function InpaintWorkbenchBody({
   });
   const [landscape, setLandscape] = useState(false);
   const [split, setSplit] = useState(0.66);
+  const [focusIds, setFocusIds] = useState<string[]>([]);
   const {
     metadata,
     artifacts: localArtifacts,
@@ -162,7 +163,7 @@ function InpaintWorkbenchBody({
     }
   }
 
-  async function handleRegenerate() {
+async function handleRegenerate(focusRegionIds?: string[]) {
     if (!selectedPage) return;
     try {
       const result = await regenerate({
@@ -170,6 +171,7 @@ function InpaintWorkbenchBody({
         style,
         translateMissing: false,
         targetLanguage,
+        focusRegionIds,
       });
       onPageBubblesChange(selectedPage.page, result.bubbles, result.artifacts.final_image_path);
       const warnings = result.warnings ?? [];
@@ -183,6 +185,14 @@ function InpaintWorkbenchBody({
     }
   }
 
+  function toggleFocus(regionId: string) {
+    setFocusIds((current) =>
+      current.includes(regionId)
+        ? current.filter((id) => id !== regionId)
+        : [...current, regionId],
+    );
+  }
+
   const busy = running || saving || regenerating || !metadata || hasJsonErrors;
 
   return (
@@ -191,8 +201,9 @@ function InpaintWorkbenchBody({
       split={split}
       onSplitChange={setSplit}
       preview={
-        <PreviewTabs
+<PreviewTabs
           options={previewOptions}
+          defaultValue="clean"
           imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
           emptyMessage={t("inpaint.previewEmpty")}
           onAspectChange={(ratio) => setLandscape(ratio > 1)}
@@ -206,11 +217,19 @@ function InpaintWorkbenchBody({
             <p className="mt-1 text-xs text-muted-foreground">{t("inpaint.regionSummary", { count: regions.length })}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="outline" onClick={() => void handleSave()} disabled={busy}>
+<Button size="sm" variant="outline" onClick={() => void handleSave()} disabled={busy}>
               {running ? t("inpaint.batchRunning") : saving ? t("common.saving") : t("inpaint.saveMetadata")}
             </Button>
             <Button size="sm" onClick={() => void handleRegenerate()} disabled={busy}>
               {running ? t("inpaint.batchRunning") : regenerating ? t("common.loading") : t("inpaint.regenerate")}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void handleRegenerate(focusIds)}
+              disabled={busy || focusIds.length === 0}
+            >
+              {t("inpaint.regenerateFocused", { count: focusIds.length })}
             </Button>
           </div>
         </div>
@@ -230,7 +249,8 @@ function InpaintWorkbenchBody({
             <div className="min-h-0 overflow-auto">
               <table className="w-full table-fixed border-collapse text-left text-xs">
                 <thead className="sticky top-0 bg-card">
-                  <tr className="border-b border-border font-mono uppercase tracking-wide text-muted-foreground">
+<tr className="border-b border-border font-mono uppercase tracking-wide text-muted-foreground">
+                    <th className="px-4 py-3">{t("inpaint.focus")}</th>
                     <th className="px-4 py-3">ID</th>
                     <th className="px-4 py-3">{t("inpaint.type")}</th>
                     <th className="px-4 py-3">State</th>
@@ -251,6 +271,16 @@ function InpaintWorkbenchBody({
                             : "bg-muted/10",
                       )}
                     >
+                      <td className="px-4 py-3">
+                        <input
+                          type="checkbox"
+                          aria-label={`${t("inpaint.focus")} ${region.id}`}
+                          checked={focusIds.includes(String(region.id))}
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={() => toggleFocus(String(region.id))}
+                          className="size-3.5 accent-[var(--chart-3)]"
+                        />
+                      </td>
                       <td className="px-4 py-3 font-mono text-[11px] text-foreground">{region.id}</td>
                       <td className="px-4 py-3 text-muted-foreground">{region.type}</td>
                       <td className="px-4 py-3 text-muted-foreground">{region.processing_state ?? "ready"}</td>

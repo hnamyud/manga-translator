@@ -779,3 +779,116 @@ def test_adjacent_metadata_uses_manifest_order_and_excludes_stale_split_pages(
 
     assert previous is not None and previous.page_id == "007a"
     assert following is not None and following.page_id == "008"
+
+
+def _write_regenerate_page(tmp_path: Path) -> Path:
+    chapter_dir = tmp_path / "output" / "manga"
+    work_dir = chapter_dir / "work"
+    metadata_dir = chapter_dir / "metadata"
+    clean_dir = chapter_dir / "clean_pages"
+    work_dir.mkdir(parents=True)
+    metadata_dir.mkdir()
+    clean_dir.mkdir()
+    image_path = work_dir / "001.png"
+    assert cv2.imwrite(str(image_path), np.full((24, 24, 3), 255, dtype=np.uint8))
+    left_mask = np.zeros((24, 24), dtype=np.uint8)
+    left_mask[1:19, 1:9] = 255
+    right_mask = np.zeros((24, 24), dtype=np.uint8)
+    right_mask[1:19, 13:21] = 255
+    regions = [
+        Region(
+            id="p001_b001",
+            numeric_id=1,
+            type="dialogue",
+            bbox=(0, 0, 10, 20),
+            text_boxes=((1, 1, 9, 19),),
+            source_text="A",
+            translations={"vi": "A"},
+            geometry_mask=encode_mask(left_mask),
+            render_mask=encode_mask(left_mask),
+            geometry_verified=True,
+        ),
+        Region(
+            id="p001_b002",
+            numeric_id=2,
+            type="dialogue",
+            bbox=(12, 0, 22, 20),
+            text_boxes=((13, 1, 21, 19),),
+            source_text="B",
+            translations={"vi": "B"},
+            geometry_mask=encode_mask(right_mask),
+            render_mask=encode_mask(right_mask),
+            geometry_verified=True,
+        ),
+    ]
+    PageMetadata(
+        page_id="001",
+        image_path=str(image_path),
+        clean_image_path=str(clean_dir / "001.png"),
+        schema_version=2,
+        image_width=24,
+        image_height=24,
+        source_sha256=hashlib.sha256(image_path.read_bytes()).hexdigest(),
+        regions=regions,
+    ).write_json(metadata_dir / "001.json")
+    return chapter_dir
+
+
+def test_regenerate_focus_limits_inpaint_and_render_to_focus_ids(
+    tmp_path: Path, monkeypatch, client: TestClient
+):
+    chapter_dir = _write_regenerate_page(tmp_path)
+    monkeypatch.setattr("backend.main.get_output_dir", lambda: tmp_path / "output")
+    seen = {"inpaint": None, "render": None}
+
+    def fake_remove(path, regions):
+        seen["inpaint"] = sorted(region.id for region in regions)
+        return np.full((24, 24, 3), 200, dtype=np.uint8)
+
+    def fake_render(image, regions, target_lang):
+        seen["render"] = sorted(region.id for region in regions)
+        return np.full((24, 24, 3), 100, dtype=np.uint8)
+
+    monkeypatch.setattr("backend.main.remove_text_regions", fake_remove, raising=False)
+    monkeypatch.setattr("backend.main.render_regions", fake_render, raising=False)
+    monkeypatch.setattr("backend.main.cv2.imwrite", lambda path, image: True)
+
+    response = client.post(
+        "/api/pages/regenerate",
+        json={
+            "folder_path": str(tmp_path / "manga"),
+            "page_id": "001",
+            "target_lang": "vi",
+            "style": "scanlation",
+            "provider": "anthropic",
+            "translate_missing": False,
+            "focus_region_ids": ["p001_b002"],
+        },
+    )
+
+    assert response.status_code == 200
+    assert seen["inpaint"] == ["p001_b002"]
+    assert seen["render"] == ["p001_b002"]
+
+
+def test_regenerate_rejects_unknown_focus_region(
+    tmp_path: Path, monkeypatch, client: TestClient
+):
+    _write_regenerate_page(tmp_path)
+    monkeypatch.setattr("backend.main.get_output_dir", lambda: tmp_path / "output")
+
+    response = client.post(
+        "/api/pages/regenerate",
+        json={
+            "folder_path": str(tmp_path / "manga"),
+            "page_id": "001",
+            "target_lang": "vi",
+            "style": "scanlation",
+            "provider": "anthropic",
+            "translate_missing": False,
+            "focus_region_ids": ["p999_b999"],
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "unknown_focus_region"

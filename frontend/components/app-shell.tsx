@@ -10,14 +10,21 @@ import { useI18n } from "@/components/i18n-provider";
 
 export function AppShell({
   children,
+  view,
+  onViewChange,
+  hasProject,
+  jobRunning,
 }: {
   children: (view: View, ui: { focusMode: boolean }) => ReactNode;
+  view: View;
+  onViewChange: (view: View) => void;
+  hasProject: boolean;
+  jobRunning: boolean;
 }) {
   const { t } = useI18n();
-  const [view, setView] = useState<View>("workspace");
   const [focusMode, setFocusMode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  useKeyboardShortcuts(setView);
+  useKeyboardShortcuts(onViewChange);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -52,9 +59,12 @@ export function AppShell({
       <TopAppBar
         focusMode={focusMode}
         onToggleFocus={() => setFocusMode((v) => !v)}
+        onOpenProjects={() => { setFocusMode(false); onViewChange("projects"); }}
+        projectOpen={hasProject}
+        jobRunning={jobRunning}
       />
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {!focusMode ? <NavRail active={view} onChange={setView} /> : null}
+        {!focusMode ? <NavRail active={view} onChange={onViewChange} hasProject={hasProject} jobRunning={jobRunning} /> : null}
         <main className="flex min-h-0 flex-1 overflow-hidden">
           {children(view, { focusMode })}
         </main>
@@ -64,11 +74,14 @@ export function AppShell({
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         items={[
-          { id: "workspace", label: t("command.openWorkspace"), hint: "1", run: () => setView("workspace") },
-          { id: "ocr", label: t("command.openOcr"), hint: "2", run: () => setView("ocr") },
-          { id: "inpaint", label: t("command.openInpaint"), hint: "3", run: () => setView("inpaint") },
-          { id: "translate", label: t("command.openTranslate"), hint: "4", run: () => setView("translate") },
-          { id: "settings", label: t("command.openSettings"), hint: "5", run: () => setView("settings") },
+          { id: "projects", label: t("nav.projects"), hint: "0", run: () => onViewChange("projects") },
+          ...(hasProject ? [
+            { id: "workspace", label: t("command.openWorkspace"), hint: "1", run: () => onViewChange("workspace") },
+            { id: "ocr", label: t("command.openOcr"), hint: "2", run: () => onViewChange("ocr") },
+            { id: "inpaint", label: t("command.openInpaint"), hint: "3", run: () => onViewChange("inpaint") },
+            { id: "translate", label: t("command.openTranslate"), hint: "4", run: () => onViewChange("translate") },
+          ] : []),
+          { id: "settings", label: t("command.openSettings"), hint: "5", run: () => onViewChange("settings") },
           { id: "focus", label: t("command.toggleFocus"), hint: "F", run: () => setFocusMode((v) => !v) },
         ]}
       />

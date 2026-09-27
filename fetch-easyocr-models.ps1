@@ -2,8 +2,7 @@
 param()
 
 $ErrorActionPreference = "Stop"
-$tauriRoot = Split-Path -Parent $PSScriptRoot
-$resourceRoot = Join-Path $tauriRoot "resources\easyocr"
+$resourceRoot = Join-Path $PSScriptRoot "assets\models\easyocr"
 $manifestPath = Join-Path $resourceRoot "manifest.json"
 
 if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {

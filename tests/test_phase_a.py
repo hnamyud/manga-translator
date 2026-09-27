@@ -241,7 +241,7 @@ def test_run_phase_a_for_image_passes_source_lang_to_detector(tmp_path: Path, mo
     assert seen["source_lang"] == "en"
 
 
-def test_phase_a_ignore_review_warnings_only_inpaints_visual_allowlist(
+def test_phase_a_ignore_review_warnings_attempts_semantic_review_regions(
     tmp_path: Path,
     monkeypatch,
 ):
@@ -314,7 +314,7 @@ def test_phase_a_ignore_review_warnings_only_inpaints_visual_allowlist(
     )[0]
 
     assert seen == {
-        "ids": [low_confidence.id],
+        "ids": [semantic_block.id, low_confidence.id],
         "include_inactive": True,
         "ignore_review_warnings": True,
     }
@@ -325,9 +325,80 @@ def test_phase_a_ignore_review_warnings_only_inpaints_visual_allowlist(
         "reasons": ["low_confidence"],
         "inpaint_committed": True,
         "resolved": False,
-    }
+}
     assert by_id[low_confidence.id].render["inpaint_committed"] is True
     assert by_id[semantic_block.id].review_reasons == [
         "ambient_sfx_ambiguous"
     ]
-    assert "forced_review_override" not in by_id[semantic_block.id].render
+    assert by_id[semantic_block.id].render["forced_review_override"] == {
+        "enabled": True,
+        "reasons": ["ambient_sfx_ambiguous"],
+        "inpaint_committed": False,
+        "resolved": False,
+    }
+
+
+def _two_region_page(tmp_path: Path, monkeypatch):
+    src = tmp_path / "chapter" / "001.png"
+    src.parent.mkdir()
+    cv2.imwrite(str(src), np.full((100, 80, 3), 255, dtype=np.uint8))
+    kept = Region(
+        id="p001_b001",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(10, 10, 40, 40),
+        text_boxes=((10, 10, 40, 40),),
+    )
+    skipped = Region(
+        id="p001_b002",
+        numeric_id=2,
+        type="dialogue",
+        bbox=(50, 10, 70, 40),
+        text_boxes=((50, 10, 70, 40),),
+    )
+    monkeypatch.setattr(
+        "pipeline.phase_a.detect_regions",
+        lambda path, page_id, source_lang="ja": [kept, skipped],
+    )
+    monkeypatch.setattr(
+        "pipeline.phase_a.recognize_regions",
+        lambda path, regions, source_lang="ja": [
+            replace(region, source_text="text", confidence=1.0)
+            for region in regions
+        ],
+    )
+    seen = {}
+
+    def fake_remove(path, regions, **kwargs):
+        seen["ids"] = sorted(region.id for region in regions)
+        return np.zeros((100, 80, 3), dtype=np.uint8)
+
+    monkeypatch.setattr("pipeline.phase_a.remove_text_regions", fake_remove)
+    return src, seen
+
+
+def test_focus_limits_inpaint_to_focus_region_ids(tmp_path: Path, monkeypatch):
+    src, seen = _two_region_page(tmp_path, monkeypatch)
+
+    run_phase_a_for_image(
+        src,
+        tmp_path / "output" / "chapter",
+        page_index=1,
+        focus_region_ids={"p001_b001"},
+    )
+
+    assert seen["ids"] == ["p001_b001"]
+
+
+def test_focus_skips_page_without_matching_regions(tmp_path: Path, monkeypatch):
+    src, seen = _two_region_page(tmp_path, monkeypatch)
+
+    metadata_pages = run_phase_a_for_image(
+        src,
+        tmp_path / "output" / "chapter",
+        page_index=1,
+        focus_region_ids={"p999_b001"},
+    )
+
+    assert metadata_pages == []
+    assert "ids" not in seen

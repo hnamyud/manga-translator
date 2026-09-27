@@ -17,9 +17,17 @@ from pathlib import Path
 
 import requests
 
+from pipeline.config import get_data_dir
 from pipeline.device import resolve_device
 
 logger = logging.getLogger(__name__)
+
+# ──────────────────────────────────────────────
+# External model identifiers
+# ──────────────────────────────────────────────
+HAYAI_MODEL_ID = "JustANormalTinkerer/hayai-ocr-v2.5-nova"
+SIGLIP_PROCESSOR_ID = "google/siglip2-base-patch16-naflex"
+AOT_MODEL_ID = "mayocream/aot-inpainting"
 
 # ──────────────────────────────────────────────
 # Singleton instances
@@ -28,8 +36,17 @@ _manga_ocr_model = None
 _easyocr_readers: dict[tuple[str, bool, str, bool], object] = {}
 # Once a GPU reader init fails, later readers stay on CPU (mirrors ONNX).
 _easyocr_gpu_downgraded = False
+_LOCAL_EASYOCR_MODEL_DIR = Path(__file__).resolve().parent.parent / "assets" / "models" / "easyocr"
+_hayai_bundle = None
+_aot_model = None
 _iopaint_process: subprocess.Popen | None = None
 _iopaint_port: int | None = None
+_iopaint_ready = False
+_iopaint_start_done = threading.Event()
+_iopaint_start_done.set()
+_iopaint_start_lock = threading.Lock()
+_iopaint_background_lock = threading.Lock()
+_iopaint_background_thread: threading.Thread | None = None
 
 
 # ──────────────────────────────────────────────
@@ -82,11 +99,10 @@ def get_easyocr_reader(lang: str = "ja", detector: bool = True):
     }
     mapped_lang = lang_map.get(lang, lang)
     model_dir_value = os.getenv("MANGA_TRANSLATOR_EASYOCR_MODEL_DIR", "").strip()
-    model_dir = (
-        Path(model_dir_value).expanduser().resolve()
-        if model_dir_value
-        else None
-    )
+    model_dir = Path(model_dir_value).expanduser().resolve() if model_dir_value else None
+    if model_dir is None and mapped_lang in {"en", "ko", "ch_sim"}:
+        if _LOCAL_EASYOCR_MODEL_DIR.is_dir():
+            model_dir = _LOCAL_EASYOCR_MODEL_DIR
     plan = resolve_device()
     gpu = plan.easyocr_gpu and not _easyocr_gpu_downgraded
     key = (mapped_lang, detector, os.path.normcase(str(model_dir or "")), gpu)
@@ -133,6 +149,86 @@ def get_easyocr_reader(lang: str = "ja", detector: bool = True):
 
 
 # ──────────────────────────────────────────────
+# Hayai OCR (SigLIP2 NaFlex VLM) & AOT inpainting
+# ──────────────────────────────────────────────
+def _hf_model_dir(name: str) -> Path:
+    directory = get_data_dir() / "models" / name
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _load_hayai_bundle():
+    """Download (once) and load the Hayai OCR model bundle."""
+    plan = resolve_device()
+    local_dir = _hf_model_dir("hayai-ocr-v2.5-nova")
+    if not (local_dir / "config.json").is_file():
+        from huggingface_hub import snapshot_download
+
+        logger.info("Downloading Hayai OCR (~0.8 GB, first use only) …")
+        snapshot_download(HAYAI_MODEL_ID, local_dir=str(local_dir))
+    from transformers import AutoModel, AutoProcessor, PreTrainedTokenizerFast
+
+    model = AutoModel.from_pretrained(str(local_dir), trust_remote_code=True)
+    device = plan.torch_device
+    try:
+        model = model.to(device)
+    except Exception:
+        if device == "cpu":
+            raise
+        logger.warning("Hayai CUDA load failed — retrying on CPU. (%s)", plan.detail)
+        device = "cpu"
+        model = model.to("cpu")
+    model.eval()
+    tokenizer = PreTrainedTokenizerFast.from_pretrained(str(local_dir))
+    processor = AutoProcessor.from_pretrained(SIGLIP_PROCESSOR_ID)
+    logger.info("hayai-ocr loaded ✓ (%s)", plan.detail)
+    return model, tokenizer, processor, device
+
+
+def get_hayai_model():
+    """Return (model, tokenizer, processor, device) — lazy, cached process-wide."""
+    global _hayai_bundle
+    if _hayai_bundle is None:
+        _hayai_bundle = _load_hayai_bundle()
+    return _hayai_bundle
+
+
+def _load_aot_model():
+    """Download (once) and load the AOT inpainting generator."""
+    from pipeline.aot_inpaint import AOTGenerator, load_aot_state_dict
+
+    plan = resolve_device()
+    local_dir = _hf_model_dir("aot-inpainting")
+    weights = local_dir / "model.safetensors"
+    if not weights.is_file():
+        from huggingface_hub import hf_hub_download
+
+        logger.info("Downloading AOT inpainting (~23 MB, first use only) …")
+        hf_hub_download(AOT_MODEL_ID, "model.safetensors", local_dir=str(local_dir))
+    model = AOTGenerator()
+    load_aot_state_dict(model, weights)
+    device = plan.torch_device
+    try:
+        model = model.to(device)
+    except Exception:
+        if device == "cpu":
+            raise
+        logger.warning("AOT CUDA load failed — retrying on CPU. (%s)", plan.detail)
+        device = "cpu"
+        model = model.to("cpu")
+    model.eval()
+    return model, device
+
+
+def get_aot_model():
+    """Return (model, device) — lazy, cached process-wide."""
+    global _aot_model
+    if _aot_model is None:
+        _aot_model = _load_aot_model()
+    return _aot_model
+
+
+# ──────────────────────────────────────────────
 # IOPaint subprocess
 # ──────────────────────────────────────────────
 def _wait_for_iopaint(port: int, timeout: int = 60) -> bool:
@@ -155,15 +251,23 @@ def start_iopaint(preferred_port: int | None = None) -> int | None:
     Start IOPaint as a background subprocess and return the port it's
     listening on.  If already running, return the existing port.
     """
-    global _iopaint_process, _iopaint_port
+    global _iopaint_process, _iopaint_port, _iopaint_ready
+
+    with _iopaint_start_lock:
+        _iopaint_start_done.clear()
+        try:
+            return _start_iopaint_locked(preferred_port)
+        finally:
+            _iopaint_start_done.set()
+
+
+def _start_iopaint_locked(preferred_port: int | None) -> int | None:
+    global _iopaint_process, _iopaint_port, _iopaint_ready
 
     if _iopaint_process is not None and _iopaint_process.poll() is None:
         return _iopaint_port  # already running
 
-    if getattr(sys, "frozen", False):
-        logger.info("Running frozen (PyInstaller); skipping IOPaint subprocess "
-                    "— inpaint will use the mask-clipped local fallback.")
-        return None
+    _iopaint_ready = False
 
     port = preferred_port or int(os.getenv("IOPAINT_PORT", "8081"))
     port = _find_free_port(port)
@@ -185,7 +289,8 @@ def start_iopaint(preferred_port: int | None = None) -> int | None:
     )
     _iopaint_port = port
 
-    if not _wait_for_iopaint(port):
+    _iopaint_ready = _wait_for_iopaint(port)
+    if not _iopaint_ready:
         logger.warning("IOPaint did not become ready within timeout — "
                        "inpaint will use the mask-clipped local fallback.")
     else:
@@ -194,16 +299,39 @@ def start_iopaint(preferred_port: int | None = None) -> int | None:
     return port
 
 
+def start_iopaint_background(preferred_port: int | None = None) -> None:
+    """Launch model initialization without holding FastAPI startup hostage."""
+    global _iopaint_background_thread
+    with _iopaint_background_lock:
+        if _iopaint_background_thread is not None and _iopaint_background_thread.is_alive():
+            return
+        if _iopaint_ready and _iopaint_process is not None and _iopaint_process.poll() is None:
+            return
+        _iopaint_start_done.clear()
+
+        def launch() -> None:
+            try:
+                start_iopaint(preferred_port)
+            except Exception:
+                logger.exception("iopaint startup failed")
+            finally:
+                _iopaint_start_done.set()
+
+        _iopaint_background_thread = threading.Thread(target=launch, name="iopaint-startup", daemon=True)
+        _iopaint_background_thread.start()
+
+
 def get_iopaint_url() -> str | None:
     """Return the base URL for IOPaint, or None if unavailable."""
-    if _iopaint_port and _iopaint_process and _iopaint_process.poll() is None:
+    _iopaint_start_done.wait(timeout=15)
+    if _iopaint_ready and _iopaint_port and _iopaint_process and _iopaint_process.poll() is None:
         return f"http://127.0.0.1:{_iopaint_port}"
     return None
 
 
 def stop_iopaint():
     """Gracefully shut down the IOPaint subprocess."""
-    global _iopaint_process, _iopaint_port
+    global _iopaint_process, _iopaint_port, _iopaint_ready
     if _iopaint_process and _iopaint_process.poll() is None:
         logger.info("Stopping IOPaint …")
         _iopaint_process.terminate()
@@ -213,6 +341,7 @@ def stop_iopaint():
             _iopaint_process.kill()
     _iopaint_process = None
     _iopaint_port = None
+    _iopaint_ready = False
 
 
 # Clean up on exit

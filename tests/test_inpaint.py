@@ -836,7 +836,7 @@ def test_flat_banner_recovery_clears_excluded_ink_diagnostic_and_commits(
     assert np.count_nonzero(result.image[20:76, 30:132]) == 0
 
 
-def test_ignore_review_warnings_does_not_bypass_hard_semantic_reason(
+def test_ignore_review_warnings_still_preserves_region_without_erasable_mask(
     tmp_path,
     monkeypatch,
 ):
@@ -873,7 +873,7 @@ def test_ignore_review_warnings_does_not_bypass_hard_semantic_reason(
 
     assert calls["count"] == 0
     assert np.count_nonzero(result.attempted_mask) == 0
-    assert region.review_reasons == ["ambient_sfx_ambiguous"]
+    assert region.review_reasons == ["ambient_sfx_ambiguous", "mask_incomplete"]
     assert "forced_review_override" not in region.render
 
 

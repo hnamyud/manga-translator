@@ -33,6 +33,15 @@ export function effectiveReviewReasons(
   } else {
     reasons.delete(TRANSLATION_INVALID);
   }
+  const approvedTargets = region.render?.manual_review_approved_targets;
+  const semanticQaBlocked = (region.translation_diagnostics?.[targetLanguage]?.errors ?? [])
+    .some((error) => error.startsWith("semantic_qa_failed:") || error.startsWith("semantic_qa_unavailable:"));
+  if (
+    semanticQaBlocked &&
+    !(Array.isArray(approvedTargets) && approvedTargets.includes(targetLanguage))
+  ) {
+    reasons.add("translation_unverified");
+  }
   return [...reasons];
 }
 
@@ -56,12 +65,24 @@ export function isLowConfidenceOnlyReview(
   return reasons.length === 1 && reasons[0] === LOW_CONFIDENCE;
 }
 
+export function hasRenderInputs(region: Region, targetLanguage: string): boolean {
+  return (
+    region.type !== "sfx" &&
+    Array.isArray(region.text_boxes) && region.text_boxes.length > 0 &&
+    Boolean(region.source_text?.trim()) &&
+    Boolean(region.translations?.[targetLanguage]?.trim())
+  );
+}
+
 export function lowConfidenceOnlyRegionIds(
   metadata: PageMetadata,
   targetLanguage: string,
 ): Array<string | number> {
   return (metadata.regions ?? [])
-    .filter((region) => isLowConfidenceOnlyReview(region, targetLanguage))
+    .filter((region) =>
+      isLowConfidenceOnlyReview(region, targetLanguage) &&
+      hasRenderInputs(region, targetLanguage),
+    )
     .map((region) => region.id);
 }
 

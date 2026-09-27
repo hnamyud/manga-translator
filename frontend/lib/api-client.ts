@@ -6,12 +6,26 @@ export type TargetLanguage = "vi" | "en" | "es" | "fr" | "de" | "pt" | "id" | "i
 export type ReadingDirection = "rtl" | "ltr";
 export type UiLanguage = "vi" | "en";
 
-export type EasyOcrSettings = {
-  device: "cpu";
+export type ProjectSummary = {
+  id: string;
+  name: string;
+  folder_path: string;
+  source_available: boolean;
+  page_count: number;
+  phase_a_status: string;
+  last_opened_at: string | null;
+  warning: string | null;
 };
 
+export type OcrEngine = "auto" | "easyocr" | "hayai";
+export type InpaintEngine = "iopaint_lama" | "aot";
+
 export type OcrSettings = {
-  easyocr: EasyOcrSettings;
+  engine?: OcrEngine;
+};
+
+export type InpaintSettings = {
+  engine?: InpaintEngine;
 };
 
 export type TargetLanguageOption = {
@@ -65,6 +79,7 @@ export type Settings = {
     target_height_occupancy?: number;
   };
   ocr?: OcrSettings;
+  inpaint?: InpaintSettings;
   text_detection?: Record<string, unknown>;
   default_provider: Provider;
   default_style: Style;
@@ -337,6 +352,8 @@ export type PageResult = {
   page_id?: string | null;
   source_image_path?: string | null;
   image_path?: string | null;
+  preview_kind?: "rendered" | "clean";
+  preview_revision?: string | null;
   bubbles: BubbleTranslation[];
   status: "pending" | "running" | "done" | "failed";
   diagnostics?: PageDiagnostics | null;
@@ -353,6 +370,7 @@ export type PhaseAChapter = {
   input_total: number;
   completed_inputs: number;
   backup_path: string | null;
+  warning?: string | null;
 };
 
 export type JobEvent = {
@@ -377,7 +395,7 @@ export type JobEvent = {
   backup_path?: string | null;
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000";
 const WS_BASE = API_BASE.replace(/^http/, "ws");
 
 export class ApiError extends Error {
@@ -416,8 +434,29 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export async function getSettings(): Promise<Settings> {
-  return requestJson<Settings>("/api/settings");
+export async function getSettings(fast = false): Promise<Settings> {
+  return requestJson<Settings>(fast ? "/api/settings?fast=true" : "/api/settings");
+}
+
+export async function pickMangaFolder(currentPath?: string): Promise<string | null> {
+  const result = await requestJson<{ path: string | null }>("/api/system/pick-folder", {
+    method: "POST",
+    headers: { "X-Manga-UI": "1" },
+    body: JSON.stringify({ current_path: currentPath || null }),
+  });
+  return result.path;
+}
+
+export async function getProjects(): Promise<ProjectSummary[]> {
+  const result = await requestJson<{ projects: ProjectSummary[] }>("/api/projects");
+  return result.projects;
+}
+
+export async function openProject(folderPath: string): Promise<ProjectSummary> {
+  return requestJson<ProjectSummary>("/api/projects/open", {
+    method: "POST",
+    body: JSON.stringify({ folder_path: folderPath }),
+  });
 }
 
 export async function getTargetLanguages(): Promise<TargetLanguageRegistry> {
@@ -448,6 +487,7 @@ export async function startTranslateJob(input: {
   target_lang?: TargetLanguage;
   reading_direction?: ReadingDirection;
   ignore_review_warnings?: boolean;
+  focus_region_ids?: string[];
 }, signal?: AbortSignal): Promise<{ job_id: string }> {
   return requestJson<{ job_id: string }>("/api/jobs/translate", {
     method: "POST",
@@ -520,6 +560,7 @@ export async function regeneratePage(input: {
   provider: Provider;
   translate_missing: boolean;
   review_override_region_ids?: string[];
+  focus_region_ids?: string[];
 }): Promise<RegeneratePageResult> {
   return requestJson<RegeneratePageResult>("/api/pages/regenerate", {
     method: "POST",
@@ -549,6 +590,7 @@ export async function startOcrJob(input: {
   target_lang: TargetLanguage;
   ignore_review_warnings?: boolean;
   replace_existing?: boolean;
+  focus_region_ids?: string[];
 }, signal?: AbortSignal): Promise<{ job_id: string }> {
   return requestJson<{ job_id: string }>("/api/jobs/ocr", {
     method: "POST",
@@ -619,8 +661,9 @@ export async function redetectPage(input: {
   });
 }
 
-export function imageUrl(path: string): string {
-  return `${API_BASE}/api/files/image?path=${encodeURIComponent(path)}`;
+export function imageUrl(path: string, revision?: string | null): string {
+  const suffix = revision ? `&v=${encodeURIComponent(revision)}` : "";
+  return `${API_BASE}/api/files/image?path=${encodeURIComponent(path)}${suffix}`;
 }
 
 export function downloadUrl(path: string): string {

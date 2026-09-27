@@ -4,13 +4,15 @@
 manga-ocr==0.1.10
 easyocr==1.7.2
 IOPaint==1.6.0
-# Keep the OCR/inpaint ML stack on one resolver-compatible generation.
+# Hayai OCR (SigLIP2 NaFlex) needs transformers>=4.50, which needs
+# huggingface-hub>=0.26.  Hub 0.26 removed cached_download, so diffusers must
+# be >=0.29.  IOPaint 1.6.0 still declares hub==0.25.2 but runs fine on 0.26.
 torch==2.2.2
 torchvision==0.17.2
-transformers==4.45.2
+transformers==4.50.3
 accelerate==0.34.2
-huggingface-hub==0.25.2
-diffusers==0.27.2
+huggingface-hub==0.26.2
+diffusers==0.29.2
 peft==0.7.1
 anthropic==0.111.0
 google-genai==1.46.0
@@ -19,7 +21,7 @@ Pillow==9.5.0
 numpy==1.26.4
 # IOPaint declares the separate opencv-python distribution and pip may install
 # it transitively.  Do not add a second direct pin here; EasyOCR uses the
-# aligned contrib/headless wheels below as approved by the desktop lock.
+# aligned contrib/headless wheels below as approved by the local dependency lock.
 opencv-contrib-python==4.10.0.84
 opencv-python-headless==4.10.0.84
 onnxruntime==1.27.0
@@ -31,4 +33,3 @@ httpx==0.27.2
 uvicorn[standard]==0.49.0
 pydantic==2.13.4
 pytest==9.1.1
-PyInstaller==6.21.0

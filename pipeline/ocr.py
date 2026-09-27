@@ -25,6 +25,7 @@ from PIL import Image
 from pipeline.models import Region, TextSpan
 from pipeline.state import get_ocr_model
 from pipeline.text_normalization import canonicalize_decorative_symbols
+from pipeline import config as _config
 
 logger = logging.getLogger(__name__)
 
@@ -844,11 +845,88 @@ def _get_easyocr_recognizer(source_lang: str):
     return recognize
 
 
-def _get_recognizer(source_lang: str):
+_CJK_CHAR = r"[\u4e00-\u9fff\u3040-\u30ff\u3400-\u4dbf\uac00-\ud7af]"
+_CJK_SPACE = re.compile(f"({_CJK_CHAR})\\s+({_CJK_CHAR})")
+
+
+def _normalize_hayai_text(value: str) -> str:
+    """NFKC + strip whitespace between CJK characters (Hayai model-card policy)."""
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = re.sub(r"[\r\n\t]+", " ", text)
+    # Overlapping CJK pairs need repeated passes ("こ ん に" is not one match).
+    while _CJK_SPACE.search(text):
+        text = _CJK_SPACE.sub(r"\1\2", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _get_hayai_recognizer():
+    """Build a crop recognizer backed by the Hayai OCR VLM."""
+    from pipeline.state import get_hayai_model
+
+    model, tokenizer, processor, device = get_hayai_model()
+
+    def recognize(crop: Image.Image) -> OcrRecognition:
+        import torch
+
+        inputs = processor(images=[crop], max_num_patches=384, return_tensors="pt")
+        inputs = {key: value.to(device) for key, value in inputs.items()}
+        generate_kwargs = dict(
+            pixel_values=inputs["pixel_values"],
+            pixel_attention_mask=inputs["pixel_attention_mask"],
+            spatial_shapes=inputs["spatial_shapes"],
+            tokenizer=tokenizer,
+            max_new_tokens=128,
+            repetition_penalty=1.0,
+        )
+        if device == "cuda":
+            with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
+                texts = model.generate(**generate_kwargs)
+        else:
+            with torch.no_grad():
+                texts = model.generate(**generate_kwargs)
+        return OcrRecognition(
+            _normalize_hayai_text(texts[0]),
+            None,
+            engine="hayai",
+            model="hayai-ocr-v2.5-nova",
+            runtime="torch",
+        )
+
+    return recognize
+
+
+def _get_auto_recognizer(source_lang: str):
     language = source_lang.strip().lower()
     if language == "ja":
         return get_ocr_model()
     return _get_easyocr_recognizer(language)
+
+
+def _get_recognizer(source_lang: str):
+    language = source_lang.strip().lower()
+    engine = str((_config.load().get("ocr") or {}).get("engine", "auto"))
+    if engine == "hayai":
+        try:
+            return _get_hayai_recognizer()
+        except Exception as exc:
+            logger.warning(
+                "Hayai OCR unavailable (%s) — falling back to the auto engine.", exc
+            )
+            fallback = _get_auto_recognizer(source_lang)
+
+            def recognize_with_fallback(crop: Image.Image) -> OcrRecognition:
+                recognition = _normalise_recognition(fallback(crop))
+                return replace(
+                    recognition,
+                    fallback_reason=(
+                        recognition.fallback_reason or "hayai_unavailable"
+                    ),
+                )
+
+            return recognize_with_fallback
+    if engine == "easyocr":
+        return _get_easyocr_recognizer(language)
+    return _get_auto_recognizer(source_lang)
 
 
 def _japanese_vertical_order(

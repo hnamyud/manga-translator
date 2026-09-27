@@ -5,6 +5,7 @@ import { getThemeMode, setThemeMode, type ThemeMode } from "@/lib/theme";
 import type { View } from "@/components/views";
 
 const VIEW_KEYS: Record<string, View> = {
+  "0": "projects",
   "1": "workspace",
   "2": "ocr",
   "3": "inpaint",

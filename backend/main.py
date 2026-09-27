@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import Thread
 
 import cv2
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from PIL import Image, ImageDraw, ImageFont
@@ -37,6 +37,8 @@ from backend.jobs import (
 )
 from backend.jobs import get_output_dir
 from backend.jobs import run_translation_job as run_job
+from backend import folder_picker
+from backend.projects import list_projects, open_project, project_warning, record_render, rendered_path, resolve_project_dir, source_matches_saved_originals
 from backend.schemas import (
     ExportRequest,
     ExportResponse,
@@ -74,11 +76,12 @@ from pipeline.models import PageMetadata
 from pipeline.chapter_context import ChapterContext
 from pipeline.render import render_regions
 from pipeline.translate import (
-    IGNORABLE_VISUAL_REVIEW_REASONS,
     STYLE_PROMPTS,
+    approve_review_for_render,
     automatic_processing_enabled_for_target,
     effective_review_reasons_for_target,
     record_forced_review_override,
+    revoke_review_approval,
     render_processing_enabled_for_target,
     resolve_forced_review_override,
 )
@@ -116,6 +119,14 @@ class TargetLanguagePreferenceRequest(BaseModel):
     target_lang: str
 
 
+class FolderPickerRequest(BaseModel):
+    current_path: str | None = None
+
+
+class ProjectOpenRequest(BaseModel):
+    folder_path: str = Field(min_length=1)
+
+
 class FontMatchRequest(BaseModel):
     text: str = Field(max_length=10_000)
     role: str = "dialogue"
@@ -139,6 +150,7 @@ class PhaseAChapterResponse(BaseModel):
     input_total: int = 0
     completed_inputs: int = 0
     backup_path: str | None = None
+    warning: str | None = None
 
 
 def _diagnostics_payload(value: object | None):
@@ -214,7 +226,7 @@ def _find_source_image_path(chapter_dir: Path, page_id: str) -> str | None:
 
 
 def _chapter_dir_for(folder_path: str) -> Path:
-    return get_output_dir() / Path(folder_path).name
+    return resolve_project_dir(folder_path, get_output_dir())
 
 
 def _chapter_key(folder_path: str) -> str:
@@ -429,11 +441,16 @@ def _bubble_payload(
     ]
 
 
-def _renderable_regions(metadata: PageMetadata, target_lang: str):
+def _renderable_regions(
+    metadata: PageMetadata,
+    target_lang: str,
+    focus_region_ids: set[str] | None = None,
+):
     return [
         region
         for region in metadata.regions
-        if render_processing_enabled_for_target(region, target_lang)
+        if (focus_region_ids is None or str(region.id) in focus_region_ids)
+        and render_processing_enabled_for_target(region, target_lang)
         and (region.source_text or "").strip()
         and (region.translations.get(target_lang) or "").strip()
     ]
@@ -444,7 +461,7 @@ def _review_override_regions(
     target_lang: str,
     requested_ids: set[str],
 ):
-    """Validate and return regions explicitly approved for visual-risk render."""
+    """Validate and return regions explicitly approved for warning bypass."""
 
     if not requested_ids:
         return [], {}
@@ -464,21 +481,8 @@ def _review_override_regions(
             and bool((region.source_text or "").strip())
             and bool((region.translations.get(target_lang) or "").strip())
         )
-        unexplained_review = region.processing_state == "review" and not reasons
-        if (
-            not structurally_renderable
-            or unexplained_review
-            or (reasons and not reasons <= IGNORABLE_VISUAL_REVIEW_REASONS)
-        ):
-            rejected[region_id] = (
-                sorted(reasons)
-                if reasons
-                else [
-                    "review_state_without_reason"
-                    if unexplained_review
-                    else "not_renderable"
-                ]
-            )
+        if not structurally_renderable:
+            rejected[region_id] = ["not_renderable"]
             continue
 
         selected.append(region)
@@ -575,12 +579,17 @@ def _safe_render_base(
     clean_image,
     metadata: PageMetadata,
     target_lang: str,
+    focus_region_ids: set[str] | None = None,
 ):
-    renderable = _renderable_regions(metadata, target_lang)
+    renderable = _renderable_regions(metadata, target_lang, focus_region_ids)
     if not renderable:
         return source_image.copy(), renderable, None
     renderable_ids = {region.id for region in renderable}
-    preserved = [region for region in metadata.regions if region.id not in renderable_ids]
+    preserved = [
+        region
+        for region in metadata.regions
+        if region.id not in renderable_ids
+    ]
     committed_mask = make_region_mask(
         source_image,
         renderable,
@@ -601,19 +610,19 @@ def _safe_render_base(
     return base, renderable, preserved_mask
 
 
-def _render_with_obstacles(image, regions, target_lang: str, all_regions):
+def _render_with_obstacles(
+    image, regions, target_lang: str, all_regions, *, allow_smaller_font: bool = False,
+):
     try:
-        supports_obstacles = "obstacle_regions" in inspect.signature(render_regions).parameters
+        render_parameters = inspect.signature(render_regions).parameters
     except (TypeError, ValueError):
-        supports_obstacles = False
-    if supports_obstacles:
-        return render_regions(
-            image,
-            regions,
-            target_lang,
-            obstacle_regions=all_regions,
-        )
-    return render_regions(image, regions, target_lang)
+        render_parameters = {}
+    render_kwargs = {}
+    if "obstacle_regions" in render_parameters:
+        render_kwargs["obstacle_regions"] = all_regions
+    if "allow_smaller_font" in render_parameters:
+        render_kwargs["allow_smaller_font"] = allow_smaller_font
+    return render_regions(image, regions, target_lang, **render_kwargs)
 
 
 def _successful_render_regions(regions):
@@ -680,9 +689,9 @@ def _page_artifacts(
 async def lifespan(_app: FastAPI):
     try:
         cfg = config.load()
-        from pipeline.state import start_iopaint
+        from pipeline.state import start_iopaint_background
 
-        start_iopaint(preferred_port=cfg.get("iopaint_port", 8081))
+        start_iopaint_background(preferred_port=cfg.get("iopaint_port", 8081))
     except Exception:
         logger.exception("iopaint startup failed")
     yield
@@ -691,9 +700,11 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Manga Translator Backend", lifespan=lifespan)
 job_manager = JobManager()
 
+FRONTEND_ORIGIN = os.getenv("MANGA_FRONTEND_ORIGIN", "http://localhost:3000")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "tauri://localhost", "http://tauri.localhost"],
+    allow_origins=[FRONTEND_ORIGIN],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -702,6 +713,36 @@ app.add_middleware(
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/projects")
+def projects_list() -> dict[str, list[dict]]:
+    return {"projects": list_projects(get_output_dir())}
+
+
+@app.post("/api/projects/open")
+def projects_open(selection: ProjectOpenRequest) -> dict:
+    try:
+        return open_project(selection.folder_path, get_output_dir())
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/system/pick-folder")
+def pick_folder(request: Request, selection: FolderPickerRequest | None = Body(default=None)) -> dict[str, str | None]:
+    if (
+        request.headers.get("origin") != FRONTEND_ORIGIN
+        or request.headers.get("x-manga-ui") != "1"
+    ):
+        raise HTTPException(status_code=403, detail="Local UI required")
+    try:
+        return {"path": folder_picker.pick_folder(selection.current_path) if selection else folder_picker.pick_folder()}
+    except folder_picker.FolderPickerBusy as exc:
+        raise HTTPException(status_code=409, detail="Folder dialog is already open") from exc
+    except folder_picker.FolderPickerUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.get("/api/meta")
@@ -715,7 +756,7 @@ def meta() -> dict[str, list[str]]:
 
 
 @app.get("/api/settings", response_model=SettingsResponse)
-def get_settings() -> dict:
+def get_settings(fast: bool = False) -> dict:
     cfg = config.load()
     if cfg.get("ui_language") not in {"vi", "en"}:
         cfg["ui_language"] = "vi"
@@ -726,6 +767,8 @@ def get_settings() -> dict:
     except ValueError:
         cfg["default_target_language"] = "vi"
     rendering = cfg.setdefault("rendering", {})
+    if fast:
+        return cfg
     dialogue = resolve_font_profile(str(rendering.get("dialogue_font_id") or ""), role="dialogue")
     narration = resolve_font_profile(str(rendering.get("narration_font_id") or ""), role="narration")
     if not rendering.get("dialogue_font_id") and dialogue is not None:
@@ -1001,10 +1044,13 @@ def save_chapter_context(request: SaveChapterContextRequest) -> dict:
 def get_phase_a_chapter(folder_path: str, target_lang: str = "vi") -> PhaseAChapterResponse:
     chapter_dir = _chapter_dir_for(folder_path)
     target_lang = _target_language_or_422(target_lang)
+    warning = project_warning(chapter_dir)
     manifest = _read_page_manifest(chapter_dir)
     legacy_metadata = sorted((chapter_dir / "metadata").glob("*.json")) if manifest is None else []
     if manifest is None and not legacy_metadata:
-        return PhaseAChapterResponse()
+        return PhaseAChapterResponse(warning=warning)
+    if not source_matches_saved_originals(folder_path, chapter_dir):
+        return PhaseAChapterResponse(state="partial", warning="Ảnh nguồn đã thay đổi so với project; chạy lại Phase A trước khi dùng bản render cũ.")
     state = chapter_phase_a_state(chapter_dir)
     active = _chapter_busy_job(folder_path)
     if state == "running" and (active is None or active.job_kind != "ocr"):
@@ -1027,13 +1073,17 @@ def get_phase_a_chapter(folder_path: str, target_lang: str = "vi") -> PhaseAChap
                 state = "partial"
                 continue
             clean_path = Path(metadata.clean_image_path)
+            final_path = rendered_path(chapter_dir, page_id, target_lang)
+            preview_path = final_path if final_path is not None else clean_path
             pages.append(
                 {
                     "page": index,
                     "name": str(entry.get("output_name") or f"{page_id}.png"),
                     "page_id": page_id,
                     "source_image_path": _find_source_image_path(chapter_dir, page_id),
-                    "image_path": str(clean_path) if clean_path.is_file() else None,
+                    "image_path": str(final_path) if final_path is not None else (str(clean_path) if clean_path.is_file() else None),
+                    "preview_kind": "rendered" if final_path is not None else "clean",
+                    "preview_revision": str(preview_path.stat().st_mtime_ns) if preview_path.is_file() else None,
                     "bubbles": [bubble.model_dump() for bubble in _bubble_payload(metadata, target_lang)],
                     "status": "done",
                     "target_language": target_lang,
@@ -1045,6 +1095,7 @@ def get_phase_a_chapter(folder_path: str, target_lang: str = "vi") -> PhaseAChap
         input_total=int(manifest.get("input_total") or len(pages)) if manifest is not None else len(pages),
         completed_inputs=int(manifest.get("completed_inputs") or len(pages)) if manifest is not None else len(pages),
         backup_path=(str(manifest.get("backup_path") or "") or None) if manifest is not None else None,
+        warning=warning,
     )
 
 
@@ -1083,6 +1134,9 @@ def start_ocr_job(request: OcrJobRequest) -> TranslateJobResponse:
             request.target_lang,
             request.ignore_review_warnings,
             request.replace_existing,
+            {str(region_id) for region_id in request.focus_region_ids}
+            if request.focus_region_ids
+            else None,
         ),
         daemon=True,
     )
@@ -1117,6 +1171,9 @@ def start_translation_job(request: TranslateJobRequest) -> TranslateJobResponse:
             request.reading_direction,
             request.target_lang,
             request.ignore_review_warnings,
+            {str(region_id) for region_id in request.focus_region_ids}
+            if request.focus_region_ids
+            else None,
         ),
         daemon=True,
     )
@@ -1211,6 +1268,16 @@ def save_page_metadata(request: SavePageMetadataRequest) -> dict:
             raise HTTPException(status_code=400, detail="Region must be an object")
         region_id = str(raw_region.get("id", ""))
         prior = existing_regions.get(region_id)
+        raw_render = dict(raw_region.get("render") or {})
+        approved_targets = (
+            (prior.render or {}).get("manual_review_approved_targets", ())
+            if prior is not None else ()
+        )
+        if approved_targets:
+            raw_render["manual_review_approved_targets"] = list(approved_targets)
+        else:
+            raw_render.pop("manual_review_approved_targets", None)
+        raw_region["render"] = raw_render
         if prior is None:
             if raw_region.get("geometry_mask") is not None or raw_region.get("render_mask") is not None:
                 raise HTTPException(status_code=400, detail="New regions cannot define server-owned masks")
@@ -1238,6 +1305,24 @@ def save_page_metadata(request: SavePageMetadataRequest) -> dict:
     payload["image_path"] = existing.image_path
     payload["clean_image_path"] = existing.clean_image_path
     metadata = PageMetadata.from_dict(payload)
+    for region in metadata.regions:
+        prior = existing_regions.get(region.id)
+        if prior is None:
+            continue
+        for target in set(prior.translations) | set(region.translations):
+            if prior.translations.get(target) != region.translations.get(target):
+                revoke_review_approval(region, target)
+                region.translation_segments.pop(target, None)
+                region.translation_diagnostics.pop(target, None)
+                if not any(
+                    diagnostic.get("status") == "translation_invalid"
+                    for diagnostic in region.translation_diagnostics.values()
+                ):
+                    region.remove_review_reason("translation_invalid")
+                render = dict(region.render or {})
+                render["status"] = "pending_render"
+                render.pop("reject_reason", None)
+                region.render = render
     if metadata.page_id != request.page_id:
         raise HTTPException(status_code=400, detail="Metadata page_id mismatch")
     metadata_path = _metadata_path(chapter_dir, request.page_id)
@@ -1439,6 +1524,21 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
                 "region_ids": unknown_override_ids,
             },
         )
+    focus_region_ids = (
+        {str(region_id) for region_id in request.focus_region_ids}
+        if request.focus_region_ids
+        else None
+    )
+    if focus_region_ids is not None:
+        unknown_focus_ids = sorted(focus_region_ids - metadata_region_ids)
+        if unknown_focus_ids:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "unknown_focus_region",
+                    "region_ids": unknown_focus_ids,
+                },
+            )
 
     if request.translate_missing:
         if review_override_region_ids:
@@ -1482,8 +1582,9 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
             rolling_state_enabled=bool(context_settings.get("rolling_state_enabled", True)),
             semantic_qa_mode=str(qa_settings.get("mode", "risk_only")),
             semantic_qa_sample_rate=float(qa_settings.get("sample_rate", 0.05) or 0.05),
-            semantic_qa_fail_closed=bool(qa_settings.get("fail_closed", True)),
+semantic_qa_fail_closed=bool(qa_settings.get("fail_closed", True)),
             source_lang=request.source_lang,
+            focus_region_ids=focus_region_ids,
         )
         current_index = next((index for index, page in enumerate(chapter_pages) if page.page_id == page_id), None)
         if current_index is not None:
@@ -1517,6 +1618,9 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
     selected_region_ids = {
         str(region.id) for region in (*normal_regions, *override_regions)
     }
+    if focus_region_ids is not None:
+        # Focus is a hard filter: only the named Regions may be erased/rendered.
+        selected_region_ids &= focus_region_ids
     regions = [
         region
         for region in metadata.regions
@@ -1560,10 +1664,12 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
                     inpaint_committed=True,
                     validation_reason="explicit_region_approval",
                 )
+            approve_review_for_render(region, target_lang)
             resolve_forced_review_override(region, target_lang)
 
     renderable_after_inpaint = {
-        str(region.id) for region in _renderable_regions(metadata, target_lang)
+        str(region.id)
+        for region in _renderable_regions(metadata, target_lang, focus_region_ids)
     }
     for region in regions:
         if str(region.id) in renderable_after_inpaint:
@@ -1598,7 +1704,7 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
 
     metadata.clean_image_path = str(clean_path)
     safe_base, final_regions, preserved_mask = _safe_render_base(
-        source_image, clean_image, metadata, target_lang
+        source_image, clean_image, metadata, target_lang, focus_region_ids
     )
     rendered = (
         _render_with_obstacles(
@@ -1606,6 +1712,7 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
             final_regions,
             target_lang,
             metadata.regions,
+            allow_smaller_font=bool(review_override_region_ids),
         )
         if final_regions
         else source_image.copy()
@@ -1630,6 +1737,7 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
                 source_sha256=metadata.source_sha256,
             ),
             target_lang,
+            focus_region_ids,
         )
         rendered = (
             _render_with_obstacles(
@@ -1637,6 +1745,7 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
                 successful_regions,
                 target_lang,
                 metadata.regions,
+                allow_smaller_font=bool(review_override_region_ids),
             )
             if successful_regions
             else source_image.copy()
@@ -1653,6 +1762,7 @@ def regenerate_page(request: RegeneratePageRequest) -> RegeneratePageResponse:
         raise HTTPException(status_code=500, detail="Could not write final image")
 
     metadata.write_json(_metadata_path(chapter_dir, page_id))
+    record_render(chapter_dir, page_id, target_lang)
     rendered_count, preserved_count, review_count, warnings = _processing_summary(
         metadata, target_lang
     )

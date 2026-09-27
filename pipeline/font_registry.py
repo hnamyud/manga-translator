@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import sys
+import uuid
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -30,6 +30,7 @@ _BUNDLED_FONT_DIR = _PROJECT_ROOT / "assets" / "fonts"
 _MANIFEST_PATH = _BUNDLED_FONT_DIR / "manifest.json"
 _FONT_EXTENSIONS = {".ttf", ".otf"}
 _font_cache_signature: tuple[tuple[str, int, int], ...] | None = None
+_DISK_CACHE_VERSION = 1
 
 DIALOGUE_PUNCTUATION = "…\"“”'‘’–—-?!.,:;()[]{}"
 
@@ -225,6 +226,7 @@ def _font_inventory_signature() -> tuple[tuple[str, int, int], ...]:
     }
     if _MANIFEST_PATH.is_file():
         paths.add(_MANIFEST_PATH)
+    paths.update(path for path in _BUNDLED_FONT_DIR.glob("*.txt") if path.is_file())
 
     signature: list[tuple[str, int, int]] = []
     for path in sorted(paths, key=lambda item: str(item).casefold()):
@@ -236,9 +238,54 @@ def _font_inventory_signature() -> tuple[tuple[str, int, int], ...]:
     return tuple(signature)
 
 
+def _load_disk_cache(signature: tuple[tuple[str, int, int], ...]) -> tuple[FontProfile, ...] | None:
+    path = get_data_dir() / "font_registry_cache.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("schema_version") != _DISK_CACHE_VERSION:
+            return None
+        if payload.get("signature") != [list(item) for item in signature]:
+            return None
+        inventory_paths = {path for path, _size, _mtime in signature}
+        profiles = []
+        for entry in payload["profiles"]:
+            entry = dict(entry)
+            entry["path"] = Path(entry["path"])
+            if str(entry["path"].resolve()) not in inventory_paths or entry["path"].suffix.lower() not in _FONT_EXTENSIONS:
+                return None
+            for key in ("roles", "supported_target_languages"):
+                entry[key] = tuple(entry[key])
+            profiles.append(FontProfile(**entry))
+        return tuple(profiles)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save_disk_cache(signature: tuple[tuple[str, int, int], ...], profiles: tuple[FontProfile, ...]) -> None:
+    path = get_data_dir() / "font_registry_cache.json"
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps({
+            "schema_version": _DISK_CACHE_VERSION,
+            "signature": [list(item) for item in signature],
+            "profiles": [{**asdict(profile), "path": str(profile.path)} for profile in profiles],
+        }, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(path)
+    except OSError as exc:
+        logger.warning("Could not save font registry cache: %s", exc)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 @lru_cache(maxsize=1)
 def discover_fonts() -> tuple[FontProfile, ...]:
     global _font_cache_signature
+
+    signature = _font_inventory_signature()
+    cached = _load_disk_cache(signature)
+    if cached is not None:
+        _font_cache_signature = signature
+        return cached
 
     profiles: list[FontProfile] = []
     seen_paths: set[Path] = set()
@@ -285,20 +332,20 @@ def discover_fonts() -> tuple[FontProfile, ...]:
             profiles.append(profile)
             seen_paths.add(path.resolve())
 
-    # Source checkouts treat unmanifested assets as local design fonts.  A
-    # frozen release only sees allow-listed bundled files plus app-data fonts.
-    if not getattr(sys, "frozen", False):
-        for path in _iter_font_files(_BUNDLED_FONT_DIR):
-            resolved = path.resolve()
-            if resolved in seen_paths:
-                continue
-            profile = _profile_from_path(resolved, "development")
-            if profile is not None:
-                profiles.append(profile)
+    # Unmanifested assets remain available for local design work.
+    for path in _iter_font_files(_BUNDLED_FONT_DIR):
+        resolved = path.resolve()
+        if resolved in seen_paths:
+            continue
+        profile = _profile_from_path(resolved, "development")
+        if profile is not None:
+            profiles.append(profile)
 
     profiles.sort(key=lambda profile: (profile.origin != "bundled", profile.family.casefold(), profile.id))
-    _font_cache_signature = _font_inventory_signature()
-    return tuple(profiles)
+    _font_cache_signature = signature
+    result = tuple(profiles)
+    _save_disk_cache(signature, result)
+    return result
 
 
 def clear_font_cache() -> None:

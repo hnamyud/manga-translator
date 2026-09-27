@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 import inspect
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Sequence
 from uuid import uuid4
@@ -16,17 +16,20 @@ from pipeline.inpaint import make_region_mask
 from pipeline.models import PageMetadata, Region
 from pipeline.render import DUPLICATE_INK_REJECT_REASON, render_regions
 from pipeline.translate import (
+    approve_review_for_render,
     apply_structured_outcome,
     compact_rewrite_regions,
     effective_review_reasons_for_target,
     forced_render_processing_enabled_for_target,
     forced_review_reasons_for_target,
     normalize_semantic_text,
+    record_forced_review_override,
     render_processing_enabled_for_target,
     resolve_forced_review_override,
     translate_regions,
     translate_regions_structured,
     translation_candidate_regions,
+    translation_source_regions,
     translation_invalid_for_target,
 )
 
@@ -145,7 +148,7 @@ def _render_with_obstacles(
     *,
     ignore_review_warnings: bool = False,
 ):
-    """Render with a scoped, non-persistent waiver for committed visual warnings."""
+    """Render committed text with a scoped waiver for reviewed warnings."""
 
     snapshots: dict[int, tuple[str, list[str], set[str]]] = {}
     if ignore_review_warnings:
@@ -170,18 +173,16 @@ def _render_with_obstacles(
             )
 
     try:
-        supports_obstacles = "obstacle_regions" in inspect.signature(render_regions).parameters
+        render_parameters = inspect.signature(render_regions).parameters
     except (TypeError, ValueError):
-        supports_obstacles = False
+        render_parameters = {}
+    render_kwargs = {}
+    if "obstacle_regions" in render_parameters:
+        render_kwargs["obstacle_regions"] = all_regions
+    if "allow_smaller_font" in render_parameters:
+        render_kwargs["allow_smaller_font"] = ignore_review_warnings
     try:
-        if supports_obstacles:
-            return render_regions(
-                image,
-                regions,
-                target_lang,
-                obstacle_regions=all_regions,
-            )
-        return render_regions(image, regions, target_lang)
+        return render_regions(image, regions, target_lang, **render_kwargs)
     finally:
         for region in regions:
             snapshot = snapshots.get(id(region))
@@ -351,6 +352,7 @@ def run_phase_b_for_page(
     semantic_qa_fail_closed: bool = True,
     source_lang: str | None = None,
     ignore_review_warnings: bool = False,
+    focus_region_ids: set[str] | None = None,
 ) -> PhaseBResult:
     resolved_source_lang = source_lang or str(
         getattr(chapter_context, "source_language", "ja") or "ja"
@@ -371,7 +373,67 @@ def run_phase_b_for_page(
             f"{source_image.shape} != {clean_image.shape}"
         )
 
-    translatable_regions = translation_candidate_regions(metadata)
+    translatable_regions = (
+        translation_source_regions(metadata)
+        if ignore_review_warnings
+        else translation_candidate_regions(metadata)
+    )
+    if focus_region_ids is not None:
+        page_has_focus = any(
+            region.id in focus_region_ids for region in metadata.regions
+        )
+        if not page_has_focus:
+            # Focus excludes this page: emit the untouched source page.
+            _write_image_atomically(output_path, source_image.copy())
+            _write_metadata_if_present(metadata, chapter_path)
+            return PhaseBResult(
+                output_path=output_path,
+                bubbles=_bubble_payload(
+                    metadata, target_lang, resolved_source_lang
+                ),
+                rendered_count=0,
+                preserved_count=len(metadata.regions),
+                review_count=_target_review_count(
+                    metadata,
+                    target_lang,
+                    ignore_review_warnings=ignore_review_warnings,
+                ),
+                warnings=_result_warnings(
+                    metadata,
+                    0,
+                    target_lang,
+                    ignore_review_warnings=ignore_review_warnings,
+                ),
+                diagnostics=build_page_diagnostics(
+                    _diagnostic_metadata_for_run(
+                        metadata,
+                        target_lang,
+                        ignore_review_warnings=ignore_review_warnings,
+                    ),
+                    target_lang,
+                    rendered_count=0,
+                ),
+            )
+        translatable_regions = [
+            region
+            for region in translatable_regions
+            if region.id in focus_region_ids
+        ]
+    # When focus is active, translation must only see the focused Regions so the
+    # provider is never asked to translate (and the cache never stores) text the
+    # caller explicitly excluded.
+    if ignore_review_warnings:
+        translation_regions = copy.deepcopy(translatable_regions)
+        for region in translation_regions:
+            region.review_reasons = []
+            region.processing_state = "ready"
+        translation_metadata = replace(metadata, regions=translation_regions)
+    else:
+        translation_metadata = (
+            metadata
+            if focus_region_ids is None
+            else replace(metadata, regions=list(translatable_regions))
+        )
     for region in metadata.regions:
         unresolved_invalid = translation_invalid_for_target(region, target_lang)
         if not (region.source_text or "").strip() or unresolved_invalid:
@@ -420,7 +482,7 @@ def run_phase_b_for_page(
     structured_outcome = None
     if chapter_context is not None:
         structured_outcome = translate_regions_structured(
-            metadata,
+            translation_metadata,
             chapter_context,
             target_lang,
             style,
@@ -443,7 +505,9 @@ def run_phase_b_for_page(
         apply_structured_outcome(metadata, structured_outcome, target_lang)
         translations = structured_outcome.translations
     else:
-        translations = translate_regions(metadata, target_lang, style, provider=provider)
+        translations = translate_regions(
+            translation_metadata, target_lang, style, provider=provider
+        )
     for region in translatable_regions:
         translated = translations.get(region.id)
         if translated is not None and translated.strip():
@@ -451,6 +515,23 @@ def run_phase_b_for_page(
         else:
             region.translations.pop(target_lang, None)
             region.translation_segments.pop(target_lang, None)
+
+    if ignore_review_warnings:
+        for region in translatable_regions:
+            if (
+                region.type == "sfx"
+                or not region.text_boxes
+                or not (region.source_text or "").strip()
+                or not (region.translations.get(target_lang) or "").strip()
+                or (region.render or {}).get("inpaint_committed") is not True
+            ):
+                continue
+            reasons = effective_review_reasons_for_target(region, target_lang)
+            if reasons:
+                record_forced_review_override(
+                    region, reasons, inpaint_committed=True,
+                )
+            approve_review_for_render(region, target_lang)
 
     renderable_regions = [
         region

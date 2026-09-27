@@ -1,4 +1,5 @@
 import zipfile
+import shutil
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,13 @@ class EventList:
 
 def bubble_tuples(bubbles):
     return [(bubble.id, bubble.text_jp, bubble.text_vi) for bubble in bubbles]
+
+
+def _prove_legacy_output(source: Path, output_root: Path) -> None:
+    """Old fixture outputs are adoptable only with matching originals."""
+    original = output_root / source.parent.name / ".original" / source.name
+    original.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, original)
 
 
 def test_aggregate_page_diagnostics_sums_chapter_payloads():
@@ -489,6 +497,7 @@ def test_run_translation_job_emits_bubbles_and_source_path(tmp_path, monkeypatch
     src = tmp_path / "chapter" / "001.png"
     src.parent.mkdir(parents=True)
     cv2.imwrite(str(src), np.full((100, 100, 3), 255, dtype=np.uint8))
+    _prove_legacy_output(src, output_root)
 
     bubble_region = Region(
         id="p001_t001",
@@ -577,6 +586,7 @@ def test_run_translation_job_uses_phase_a_metadata(tmp_path, monkeypatch):
     src = tmp_path / "chapter" / "001.png"
     src.parent.mkdir(parents=True)
     cv2.imwrite(str(src), np.full((100, 100, 3), 255, dtype=np.uint8))
+    _prove_legacy_output(src, output_root)
 
     region = Region(
         id="p001_t001",
@@ -636,6 +646,7 @@ def test_run_translation_job_uses_phase_b_and_writes_root_compat_copy(tmp_path, 
     src = tmp_path / "chapter" / "001.png"
     src.parent.mkdir(parents=True)
     assert cv2.imwrite(str(src), np.full((100, 100, 3), 255, dtype=np.uint8))
+    _prove_legacy_output(src, output_root)
 
     clean_path = output_root / "chapter" / "clean_pages" / "001.png"
     clean_path.parent.mkdir(parents=True)
@@ -701,6 +712,7 @@ def test_run_translation_job_jpg_input_writes_png_root_compat_copy(tmp_path, mon
     src = tmp_path / "chapter" / "001.jpg"
     src.parent.mkdir(parents=True)
     assert cv2.imwrite(str(src), np.full((100, 100, 3), 255, dtype=np.uint8))
+    _prove_legacy_output(src, output_root)
 
     clean_path = output_root / "chapter" / "clean_pages" / "001.png"
     clean_path.parent.mkdir(parents=True)
@@ -1095,9 +1107,10 @@ def test_run_translation_job_propagates_english_ltr_and_rebases_context(
     assert cv2.imwrite(
         str(source), np.full((60, 40, 3), 255, dtype=np.uint8)
     )
+    _prove_legacy_output(source, output_root)
 
     output_chapter = output_root / "chapter"
-    output_chapter.mkdir(parents=True)
+    output_chapter.mkdir(parents=True, exist_ok=True)
     ChapterContext(
         source_language="ja",
         glossary={"automatic": "old", "locked": "kept"},

@@ -64,6 +64,9 @@ class TranslateJobRequest(BaseModel):
     reading_direction: Literal["rtl", "ltr"] = "rtl"
     target_lang: str = "vi"
     ignore_review_warnings: StrictBool = False
+    # When set, only these Region ids are inpainted/translated/rendered; every
+    # other Region keeps its source pixels.  None means the whole chapter.
+    focus_region_ids: list[str] | None = None
 
     @field_validator("target_lang")
     @classmethod
@@ -88,6 +91,7 @@ class OcrJobRequest(BaseModel):
     target_lang: str = "vi"
     ignore_review_warnings: StrictBool = False
     replace_existing: StrictBool = False
+    focus_region_ids: list[str] | None = None
 
     @field_validator("target_lang")
     @classmethod
@@ -279,6 +283,9 @@ class RegeneratePageRequest(BaseModel):
         default_factory=list,
         max_length=500,
     )
+    # When set, only these Region ids are inpainted/translated/rendered on this
+    # page.  None (or empty) means the whole page.
+    focus_region_ids: list[str] | None = None
 
     @field_validator("target_lang")
     @classmethod

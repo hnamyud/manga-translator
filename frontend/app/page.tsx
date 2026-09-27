@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { Button } from "@/components/ui/button";
 import { AppShell } from "@/components/app-shell";
+import { ProjectLibrary } from "@/components/project-library";
 import { WorkspaceSidebar } from "@/components/workspace-sidebar";
 import { CompareCanvas } from "@/components/compare-canvas";
 import { InspectorPanel } from "@/components/inspector-panel";
@@ -17,6 +18,9 @@ import { View } from "@/components/views";
 import { useTranslationJob } from "@/hooks/use-translation-job";
 import {
   getSettings,
+  getProjects,
+  openProject,
+  ProjectSummary,
   getTargetLanguages,
   isTargetLanguage,
   LEGACY_TARGET_LANGUAGE_REGISTRY,
@@ -260,12 +264,22 @@ export default function Home() {
   const job = useTranslationJob();
   const hydratePhaseA = job.hydratePhaseA;
   const [folderPath, setFolderPath] = useState("");
+  const [view, setView] = useState<View>("projects");
+  const [selectedProject, setSelectedProject] = useState<ProjectSummary | null>(null);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [openingProject, setOpeningProject] = useState(false);
+  const openSequenceRef = useRef(0);
   const [provider, setProvider] = useState<Provider>("anthropic");
   const [style, setStyle] = useState<Style>("scanlation");
   const [sourceLanguage, setSourceLanguage] = useState<SourceLanguage>("ja");
   const [targetLanguage, setTargetLanguage] = useState<TargetLanguage>("vi");
   const [targetLanguageOptions, setTargetLanguageOptions] = useState<TargetLanguageOption[]>(
-    [...LEGACY_TARGET_LANGUAGE_REGISTRY.target_languages],
+    LEGACY_TARGET_LANGUAGE_REGISTRY.target_languages.map((language) => ({
+      ...language,
+      font_support: { ...language.font_support, ready: false },
+    })),
   );
   const [readingDirection, setReadingDirection] = useState<ReadingDirection>("rtl");
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -298,57 +312,96 @@ export default function Home() {
 
   function handleFolderPathChange(path: string) {
     if (job.running || path === folderPath) return;
-    setFolderPath(path);
-    job.resetResultsForTarget(targetLanguage);
+    // Project switching is exclusively handled by the Library.
+    changeView("projects");
+  }
+
+  const refreshProjects = useCallback(async () => {
+    setProjectsLoading(true);
+    setProjectsError(null);
+    try {
+      setProjects(await getProjects());
+    } catch (exc) {
+      setProjectsError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setProjectsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getProjects()
+      .then((items) => { if (!cancelled) setProjects(items); })
+      .catch((exc) => { if (!cancelled) setProjectsError(exc instanceof Error ? exc.message : String(exc)); })
+      .finally(() => { if (!cancelled) setProjectsLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  function changeView(next: View) {
+    if (next === "projects") {
+      if (job.running || openingProject) return;
+      ++openSequenceRef.current;
+      job.resetResultsForTarget(targetLanguage);
+      setSelectedProject(null);
+      setFolderPath("");
+      setView("projects");
+      void refreshProjects();
+      return;
+    }
+    if (next !== "settings" && !selectedProject) return;
+    setView(next);
+  }
+
+  async function handleOpenProject(path: string) {
+    if (job.running || openingProject) return;
+    const sequence = ++openSequenceRef.current;
+    setOpeningProject(true);
+    setProjectsError(null);
+    try {
+      const project = await openProject(path);
+      if (sequence !== openSequenceRef.current) return;
+      job.resetResultsForTarget(targetLanguage);
+      setSelectedProject(project);
+      setFolderPath(project.folder_path);
+      setView("workspace");
+    } catch (exc) {
+      if (sequence === openSequenceRef.current) setProjectsError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      if (sequence === openSequenceRef.current) setOpeningProject(false);
+    }
   }
 
   useEffect(() => {
     let cancelled = false;
-
-    void Promise.allSettled([getSettings(), getTargetLanguages()]).then(
-      ([settingsResult, languagesResult]) => {
+    void (async () => {
+      try {
+        const loaded = await getSettings(true);
         if (cancelled) return;
-
-        let loadedTarget: TargetLanguage = "vi";
-        if (settingsResult.status === "fulfilled") {
-          const loaded = settingsResult.value;
-          setSettings(loaded);
-          if (isUiLanguage(loaded.ui_language)) setLocale(loaded.ui_language);
-          setProvider(loaded.default_provider);
-          setStyle(loaded.default_style);
-          if (isTargetLanguage(loaded.default_target_language)) {
-            loadedTarget = loaded.default_target_language;
-          }
-        } else {
-          toast.error(
-            settingsResult.reason instanceof Error
-              ? settingsResult.reason.message
-              : String(settingsResult.reason),
-          );
+        setSettings(loaded);
+        if (isUiLanguage(loaded.ui_language)) setLocale(loaded.ui_language);
+        setProvider(loaded.default_provider);
+        setStyle(loaded.default_style);
+        if (isTargetLanguage(loaded.default_target_language)) {
+          setTargetLanguage(loaded.default_target_language);
         }
-
-        if (languagesResult.status === "fulfilled") {
-          const options = languagesResult.value.target_languages.filter((language) =>
-            isTargetLanguage(language.code),
-          );
-          const availableOptions =
-            options.length > 0
-              ? options
-              : [...LEGACY_TARGET_LANGUAGE_REGISTRY.target_languages];
-          setTargetLanguageOptions(availableOptions);
-          if (!availableOptions.some((language) => language.code === loadedTarget)) {
-            loadedTarget = availableOptions[0]?.code ?? "vi";
-          }
-        } else {
-          // An older backend does not expose the registry and only supports Vietnamese.
-          setTargetLanguageOptions([...LEGACY_TARGET_LANGUAGE_REGISTRY.target_languages]);
-          loadedTarget = "vi";
+      } catch (exc) {
+        if (!cancelled) toast.error(exc instanceof Error ? exc.message : String(exc));
+      } finally {
+        if (!cancelled) setInitializationSettled(true);
+      }
+      try {
+        const registry = await getTargetLanguages();
+        if (cancelled) return;
+        const options = registry.target_languages.filter((language) => isTargetLanguage(language.code));
+        if (options.length > 0) {
+          setTargetLanguageOptions(options);
+          setTargetLanguage((current) => options.some((language) => language.code === current)
+            ? current : options[0].code);
         }
-
-        setTargetLanguage(loadedTarget);
-        setInitializationSettled(true);
-      },
-    );
+      } catch (exc) {
+        if (!cancelled) toast.error(exc instanceof Error ? exc.message : String(exc));
+      }
+    })();
 
     return () => {
       cancelled = true;
@@ -359,9 +412,12 @@ export default function Home() {
     // Hydrate only when no job is attached to this UI session. OCR jobs
     // reconcile explicitly in the shared hook; a completed A+B job must keep
     // its Phase B page projection instead of being replaced by Phase A data.
-    if (!folderPath.trim() || job.running || job.jobId !== null) return;
-    void hydratePhaseA(folderPath, targetLanguage).catch(() => undefined);
-  }, [folderPath, targetLanguage, job.running, job.jobId, hydratePhaseA]);
+    if (!selectedProject || !folderPath.trim() || job.running || job.jobId !== null) return;
+    const timeout = window.setTimeout(() => {
+      void hydratePhaseA(folderPath, targetLanguage).catch(() => undefined);
+    }, 300);
+    return () => window.clearTimeout(timeout);
+  }, [selectedProject, folderPath, targetLanguage, job.running, job.jobId, hydratePhaseA]);
 
   const selectedPage = useMemo(() => {
     if (job.selectedPageIndex == null) return null;
@@ -411,6 +467,7 @@ export default function Home() {
       }
       try {
         const chapter = await job.hydratePhaseA(folderPath.trim(), targetLanguage);
+        if (!chapter) return false;
         if (chapter && chapter.state !== "none" && !window.confirm(
           t("job.replaceFullConfirm"),
         )) {
@@ -439,6 +496,7 @@ export default function Home() {
       if (!shouldReplace) {
         try {
           const chapter = await job.hydratePhaseA(folderPath.trim(), targetLanguage);
+          if (!chapter) return false;
           if (chapter && chapter.state !== "none") {
             shouldReplace = window.confirm(
               t("job.replaceOcrConfirm"),
@@ -474,8 +532,10 @@ export default function Home() {
 
   return (
     <>
-      <AppShell>
-        {(view, { focusMode }) => renderView(view, workspaceProps, focusMode)}
+      <AppShell view={view} onViewChange={changeView} hasProject={selectedProject !== null} jobRunning={job.running}>
+        {(activeView, { focusMode }) => activeView === "projects"
+          ? <ProjectLibrary projects={projects} loading={projectsLoading} error={projectsError} opening={openingProject} onRefresh={() => void refreshProjects()} onOpen={handleOpenProject} />
+          : renderView(activeView, workspaceProps, focusMode)}
       </AppShell>
       <Toaster />
     </>

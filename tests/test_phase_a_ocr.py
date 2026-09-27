@@ -726,3 +726,66 @@ def test_post_ocr_owned_elongated_utterance_remains_dialogue():
         assert "class_conflict" not in result.review_reasons
         assert result.bubble_bbox == (10, 10, 130, 110)
         assert result.render_polygon == region.render_polygon
+
+
+# ----------------------------------------------
+# Engine dispatch (auto / easyocr / hayai)
+# ----------------------------------------------
+
+def _patch_engine(monkeypatch, engine):
+    monkeypatch.setattr(ocr_pipeline._config, "load", lambda: {"ocr": {"engine": engine}})
+
+
+def test_recognizer_dispatch_auto_for_ja_uses_mangaocr(monkeypatch):
+    _patch_engine(monkeypatch, "auto")
+    mangaocr = object()
+    monkeypatch.setattr(ocr_pipeline, "get_ocr_model", lambda: mangaocr)
+    assert ocr_pipeline._get_recognizer("ja") is mangaocr
+
+
+def test_recognizer_dispatch_auto_for_en_uses_easyocr(monkeypatch):
+    _patch_engine(monkeypatch, "auto")
+    easy = object()
+    monkeypatch.setattr(ocr_pipeline, "_get_easyocr_recognizer", lambda lang: easy)
+    assert ocr_pipeline._get_recognizer("en") is easy
+
+
+def test_recognizer_dispatch_easyocr_selected_for_ja(monkeypatch):
+    _patch_engine(monkeypatch, "easyocr")
+    seen = {}
+
+    def fake_easyocr(lang):
+        seen["lang"] = lang
+        return object()
+
+    monkeypatch.setattr(ocr_pipeline, "_get_easyocr_recognizer", fake_easyocr)
+    ocr_pipeline._get_recognizer("ja")
+    assert seen["lang"] == "ja"
+
+
+def test_recognizer_dispatch_hayai(monkeypatch):
+    _patch_engine(monkeypatch, "hayai")
+    hayai = object()
+    monkeypatch.setattr(ocr_pipeline, "_get_hayai_recognizer", lambda: hayai)
+    assert ocr_pipeline._get_recognizer("ja") is hayai
+
+
+def test_hayai_failure_falls_back_to_auto_with_reason(monkeypatch):
+    _patch_engine(monkeypatch, "hayai")
+
+    def boom():
+        raise RuntimeError("weights missing")
+
+    monkeypatch.setattr(ocr_pipeline, "_get_hayai_recognizer", boom)
+    fallback = lambda crop: "こんにちは"
+    monkeypatch.setattr(ocr_pipeline, "_get_auto_recognizer", lambda lang: fallback)
+    recognizer = ocr_pipeline._get_recognizer("ja")
+    recognition = recognizer(Image.new("RGB", (8, 8)))
+
+    assert recognition.text == "こんにちは"
+    assert recognition.fallback_reason == "hayai_unavailable"
+
+
+def test_hayai_text_normalization():
+    assert ocr_pipeline._normalize_hayai_text("こ ん に ち は") == "こんにちは"
+    assert ocr_pipeline._normalize_hayai_text("A B\nC\tD") == "A B C D"

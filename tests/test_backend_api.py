@@ -298,9 +298,8 @@ def test_translate_job_passes_validated_source_options_to_worker(monkeypatch):
             "target_lang": "fr",
         },
     )
-
     assert response.status_code == 200
-    assert captured["args"][5:] == ("en", "ltr", "fr", False)
+    assert captured["args"][5:] == ("en", "ltr", "fr", False, None)
     assert captured["daemon"] is True
     assert captured["started"] is True
 
@@ -324,10 +323,10 @@ def test_translate_job_passes_ignore_review_warnings_to_worker(monkeypatch):
             "folder_path": "chapter",
             "ignore_review_warnings": True,
         },
-    )
-
+)
     assert response.status_code == 200
-    assert captured["args"][-1] is True
+    assert captured["args"][-2] is True
+    assert captured["args"][-1] is None
 
 
 @pytest.mark.parametrize("value", [None, 1, "true"])

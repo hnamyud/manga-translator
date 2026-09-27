@@ -1,14 +1,16 @@
-import pytest
-
 from backend import run_server
 from pipeline import state
 
 
-def test_easyocr_smoke_requires_explicit_model_root(monkeypatch):
+def test_easyocr_smoke_uses_local_model_root_by_default(monkeypatch):
     monkeypatch.delenv("MANGA_TRANSLATOR_EASYOCR_MODEL_DIR", raising=False)
 
-    with pytest.raises(RuntimeError, match="MANGA_TRANSLATOR_EASYOCR_MODEL_DIR"):
-        run_server._easyocr_smoke_payload()
+    class Reader:
+        def readtext(self, image, *, detail, paragraph):
+            return [(None, "HELLO MANGA", 0.99)]
+
+    monkeypatch.setattr(state, "get_easyocr_reader", lambda *args, **kwargs: Reader())
+    assert run_server._easyocr_smoke_payload()["status"] == "ok"
 
 
 def test_easyocr_smoke_runs_all_non_japanese_readers_offline(

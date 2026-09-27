@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from backend.main import app
 from pipeline.inpaint import InpaintResult
 from pipeline.mask_codec import encode_mask
-from pipeline.models import PageMetadata, Region
+from pipeline.models import PageMetadata, Region, TranslationSegment
 
 
 @pytest.fixture
@@ -188,6 +188,23 @@ def test_regenerate_scopes_visual_review_override_and_resolves_active_reason(
     assert (chapter_dir / "debug" / "001_clean.png").is_file()
 
 
+def test_regenerate_renderer_forwards_smaller_font_policy(monkeypatch):
+    from backend.main import _render_with_obstacles
+
+    observed = []
+
+    def fake_render(image, regions, target_lang, *, obstacle_regions=None, allow_smaller_font=False):
+        observed.append((obstacle_regions, allow_smaller_font))
+        return image
+
+    monkeypatch.setattr("backend.main.render_regions", fake_render)
+    image = np.full((8, 8, 3), 255, dtype=np.uint8)
+    _render_with_obstacles(image, [], "vi", [], allow_smaller_font=False)
+    _render_with_obstacles(image, [], "vi", [], allow_smaller_font=True)
+
+    assert observed == [([], False), ([], True)]
+
+
 def test_regenerate_rejects_unknown_review_override_region(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -215,16 +232,19 @@ def test_regenerate_rejects_unknown_review_override_region(
     }
 
 
-def test_regenerate_rejects_hard_review_reason_override(
+def test_regenerate_rejects_override_without_text_boxes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     client: TestClient,
 ) -> None:
     region_id = "p001_t001"
+    region = _region(region_id, 1, review_reason="ambiguous_owner")
+    region.text_boxes = ()
+    region.spans = ()
     _write_page(
         tmp_path,
         monkeypatch,
-        [_region(region_id, 1, review_reason="ambiguous_owner")],
+        [region],
     )
     monkeypatch.setattr(
         "backend.main.remove_text_regions",
@@ -239,5 +259,100 @@ def test_regenerate_rejects_hard_review_reason_override(
     assert response.status_code == 422
     assert response.json()["detail"] == {
         "code": "review_override_not_allowed",
-        "regions": {region_id: ["ambiguous_owner"]},
+        "regions": {region_id: ["not_renderable"]},
     }
+
+
+@pytest.mark.parametrize("review_reason", ["", "ambiguous_owner"])
+def test_regenerate_explicitly_applies_semantic_qa_blocked_translation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+    review_reason: str,
+) -> None:
+    region_id = "p001_t001"
+    region = _region(region_id, 1, review_reason=review_reason or "low_confidence")
+    if not review_reason:
+        region.processing_state = "ready"
+        region.review_reasons = []
+    region.translation_diagnostics["vi"] = {
+        "status": "translated",
+        "errors": [f"semantic_qa_failed:{region_id}"],
+    }
+    _, metadata_path = _write_page(tmp_path, monkeypatch, [region])
+
+    def fake_remove(source_path, regions, **_kwargs):
+        image = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
+        mask = np.zeros(image.shape[:2], dtype=np.uint8)
+        mask[4:18, 4:18] = 255
+        return InpaintResult(
+            image=image,
+            attempted_mask=mask,
+            committed_mask=mask,
+            succeeded_region_ids=(region_id,),
+            rejected_region_ids=(),
+            residual_ratios={region_id: 0.0},
+        )
+
+    def fake_render(image, regions, target_lang, **_kwargs):
+        assert target_lang == "vi"
+        assert [item.id for item in regions] == [region_id]
+        for item in regions:
+            item.render["status"] = "rendered"
+        return image.copy()
+
+    monkeypatch.setattr("backend.main.remove_text_regions", fake_remove)
+    monkeypatch.setattr("backend.main.render_regions", fake_render)
+    response = client.post(
+        "/api/pages/regenerate",
+        json=_regenerate_payload(tmp_path, [region_id]),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["rendered_count"] == 1
+    saved = PageMetadata.read_json(metadata_path).regions[0]
+    assert saved.render["status"] == "rendered"
+    assert saved.render["manual_review_approved_targets"] == ["vi"]
+    assert saved.review_reasons == []
+    assert saved.translation_diagnostics["vi"]["errors"] == [
+        f"semantic_qa_failed:{region_id}"
+    ]
+
+
+def test_metadata_save_revokes_server_review_approval_when_translation_changes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+) -> None:
+    region = _region("p001_t001", 1, review_reason="low_confidence")
+    region.render["manual_review_approved_targets"] = ["vi"]
+    region.render["status"] = "rendered"
+    region.translation_diagnostics["vi"] = {
+        "status": "translation_invalid", "errors": ["old_qa_result"],
+    }
+    region.translation_segments["vi"] = [
+        TranslationSegment("old-segment", "dịch cũ", ("old-span",)),
+    ]
+    region.add_review_reason("translation_invalid")
+    _, metadata_path = _write_page(tmp_path, monkeypatch, [region])
+    payload = PageMetadata.read_json(metadata_path).to_dict()
+    payload["regions"][0]["translations"]["vi"] = "Bản dịch đã sửa"
+    payload["regions"][0]["render"]["manual_review_approved_targets"] = ["vi", "en"]
+
+    response = client.put(
+        "/api/pages/metadata",
+        json={
+            "folder_path": str(tmp_path / "manga"),
+            "page_id": "001",
+            "metadata": payload,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    saved = PageMetadata.read_json(metadata_path).regions[0]
+    assert saved.translations["vi"] == "Bản dịch đã sửa"
+    assert saved.render.get("manual_review_approved_targets", []) == []
+    assert saved.render["status"] == "pending_render"
+    assert "vi" not in saved.translation_diagnostics
+    assert "vi" not in saved.translation_segments
+    assert "translation_invalid" not in saved.review_reasons

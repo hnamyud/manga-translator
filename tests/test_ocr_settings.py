@@ -8,11 +8,28 @@ from pipeline import config
 EXPECTED_EASYOCR: dict = {}
 
 
-def test_default_config_has_no_ocr_easyocr_key():
-    assert config.DEFAULT_CONFIG.get("ocr", {}) == {}
+def test_default_config_has_engine_defaults():
+    assert config.DEFAULT_CONFIG["ocr"] == {"engine": "auto"}
+    assert config.DEFAULT_CONFIG["inpaint"] == {"engine": "iopaint_lama"}
 
 
-def test_old_provider_config_is_normalized_to_easyocr(monkeypatch, tmp_path: Path):
+def test_invalid_engines_are_normalized(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("MANGA_TRANSLATOR_DATA_DIR", str(tmp_path))
+    config.save({"ocr": {"engine": "paddleocr"}, "inpaint": {"engine": "sd"}})
+    loaded = config.load()
+    assert loaded["ocr"]["engine"] == "auto"
+    assert loaded["inpaint"]["engine"] == "iopaint_lama"
+
+
+def test_valid_engines_roundtrip(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("MANGA_TRANSLATOR_DATA_DIR", str(tmp_path))
+    config.save({"ocr": {"engine": "hayai"}, "inpaint": {"engine": "aot"}})
+    loaded = config.load()
+    assert loaded["ocr"]["engine"] == "hayai"
+    assert loaded["inpaint"]["engine"] == "aot"
+
+
+def test_legacy_ocr_keys_are_retired_on_load(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("MANGA_TRANSLATOR_DATA_DIR", str(tmp_path))
     (tmp_path / "config.json").write_text(
         json.dumps(
@@ -37,12 +54,12 @@ def test_old_provider_config_is_normalized_to_easyocr(monkeypatch, tmp_path: Pat
     loaded = config.load()
 
     assert loaded["default_provider"] == "google"
-    assert "ocr" not in loaded
+    assert loaded["ocr"] == {"engine": "auto"}
     assert loaded["text_detection"]["engine"] == "comic_onnx"
     assert "english_profile" not in loaded["text_detection"]
 
 
-def test_save_writes_only_canonical_easyocr_configuration(
+def test_save_writes_only_canonical_ocr_engine_configuration(
     monkeypatch,
     tmp_path: Path,
 ):
@@ -57,7 +74,7 @@ def test_save_writes_only_canonical_easyocr_configuration(
     )
 
     saved = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
-    assert "ocr" not in saved
+    assert saved["ocr"] == {"engine": "auto"}
 
 
 def test_settings_schemas_preserve_easyocr_configuration():

@@ -579,6 +579,53 @@ def test_legacy_renderer_marks_unfit_instead_of_drawing_below_minimum(monkeypatc
     assert "layout_unfit" in region.review_reasons
 
 
+def test_explicit_bypass_tries_smaller_font_without_overflow(monkeypatch):
+    profile = next(font for font in discover_fonts() if font.origin == "bundled")
+    monkeypatch.setattr(render._config, "load", lambda: {"rendering": {
+        "dialogue_font_id": profile.id,
+        "narration_font_id": profile.id,
+        "case_mode": "preserve",
+        "layout_engine_v2": False,
+        "min_font_ratio": 0.025,
+        "max_font_ratio": 0.04,
+    }})
+    image = np.full((800, 800, 3), 255, dtype=np.uint8)
+
+    def region(bbox):
+        x1, y1, x2, y2 = bbox
+        return Region(
+            id="p001_b001",
+            numeric_id=1,
+            type="dialogue",
+            bbox=bbox,
+            text_boxes=((x1 + 5, y1 + 5, x2 - 5, y2 - 5),),
+            source_text="待って",
+            translations={"vi": "Một câu dịch khá dài và còn dài nữa để thử"},
+        )
+
+    normal = region((100, 100, 200, 160))
+    normal_result = render.render_regions(image, [normal], "vi")
+    assert normal.render["status"] == "layout_unfit"
+    assert np.array_equal(normal_result, image)
+
+    smaller = region((100, 100, 200, 160))
+    smaller_result = render.render_regions(
+        image, [smaller], "vi", allow_smaller_font=True,
+    )
+    assert smaller.render["status"] == "rendered"
+    assert 10 <= smaller.render["font_size"] < 20
+    assert smaller.render["outside_pixels"] == 0
+    assert smaller.render["obstacle_collision_pixels"] == 0
+    assert np.count_nonzero(smaller_result != image) > 0
+
+    impossible = region((5, 5, 16, 16))
+    impossible_result = render.render_regions(
+        image, [impossible], "vi", allow_smaller_font=True,
+    )
+    assert impossible.render["status"] == "layout_unfit"
+    assert np.array_equal(impossible_result, image)
+
+
 def test_render_regions_skips_missing_translation(monkeypatch):
     image = np.full((80, 80, 3), 255, dtype=np.uint8)
     regions = [

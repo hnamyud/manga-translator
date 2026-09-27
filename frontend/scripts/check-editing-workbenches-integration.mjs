@@ -7,8 +7,16 @@ const page = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const stageWorkbench = readFileSync(new URL("../components/stage-workbench.tsx", import.meta.url), "utf8");
 const inpaint = readFileSync(new URL("../components/inpaint-workbench.tsx", import.meta.url), "utf8");
 const ocr = readFileSync(new URL("../components/ocr-workbench.tsx", import.meta.url), "utf8");
+const library = readFileSync(new URL("../components/project-library.tsx", import.meta.url), "utf8");
 const translate = readFileSync(new URL("../components/translate-workbench.tsx", import.meta.url), "utf8");
+const previewTabs = readFileSync(new URL("../components/ui/preview-tabs.tsx", import.meta.url), "utf8");
+const compareCanvas = readFileSync(new URL("../components/compare-canvas.tsx", import.meta.url), "utf8");
+const artworkVisibility = readFileSync(new URL("../lib/artwork-visibility.ts", import.meta.url), "utf8");
 const regionEditor = readFileSync(new URL("../components/region-fields-editor.tsx", import.meta.url), "utf8");
+
+if (!library.includes("await pickMangaFolder(path)") || !ocr.includes('onFolderPathChange("")') || ocr.includes("@tauri-apps/plugin-dialog")) {
+  throw new Error("Project Library must own folder picking and OCR must return there to switch project.");
+}
 
 if (!apiClient.includes("translations?: Record<string, string>")) {
   throw new Error("Region type must expose translations map.");
@@ -88,6 +96,18 @@ if (!translate.includes("usePageMetadataEditor") || !translate.includes("updateR
 
 if (!translate.includes('t("translate.save")') || !translate.includes('t("translate.render")') || !translate.includes('t("translate.translateMissing")')) {
   throw new Error("Translate workbench must expose save, render, and translate-missing actions.");
+}
+
+if (!translate.includes('region.render?.status !== "rendered"') || !translate.includes('setPreviewKey("final")')) {
+  throw new Error("Apply must verify rendered regions and switch to the final preview.");
+}
+
+if (!artworkVisibility.includes("useSyncExternalStore") || !compareCanvas.includes("onClick={toggleArtworkHidden}") || !compareCanvas.includes("artworkHidden ? \"invisible\"")) {
+  throw new Error("The workspace compare view must share the session artwork privacy toggle.");
+}
+
+if (!translate.includes("onClick={toggleArtworkHidden}") || !previewTabs.includes("const artworkHidden = useArtworkHidden()") || !previewTabs.includes('artworkHidden && "invisible"')) {
+  throw new Error("OCR, Inpaint, and Translate previews must use the shared artwork visibility state.");
 }
 
 if (translate.includes("Chỉnh sửa chỉ lưu local")) {

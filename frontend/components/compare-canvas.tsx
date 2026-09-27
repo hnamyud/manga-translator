@@ -3,6 +3,8 @@
 import { useState } from "react";
 import { imageUrl, PageResult, SourceLanguage, TargetLanguage } from "@/lib/api-client";
 import { useI18n } from "@/components/i18n-provider";
+import { Button } from "@/components/ui/button";
+import { toggleArtworkHidden, useArtworkHidden } from "@/lib/artwork-visibility";
 
 type Props = {
   page: PageResult | null | undefined;
@@ -25,6 +27,7 @@ function CompareCanvasBody({ page, sourceLanguage, targetLanguage }: Props) {
   const { t } = useI18n();
   const [split, setSplit] = useState(50);
   const [ratio, setRatio] = useState<number | null>(null);
+  const artworkHidden = useArtworkHidden();
 
   if (!page || !page.image_path) {
     return (
@@ -50,12 +53,22 @@ function CompareCanvasBody({ page, sourceLanguage, targetLanguage }: Props) {
 
   return (
     <div className="relative flex h-full items-center justify-center overflow-hidden p-8">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="absolute right-4 top-4 z-40 bg-background"
+        aria-pressed={artworkHidden}
+        onClick={toggleArtworkHidden}
+      >
+        {t(artworkHidden ? "preview.showArtwork" : "preview.hideArtwork")}
+      </Button>
       <div
         className="relative h-full max-h-full max-w-full overflow-hidden rounded-md border border-border bg-background shadow-[var(--shadow-page)]"
         style={{ aspectRatio: ratio != null ? `${ratio}` : "3 / 4", width: "auto" }}
       >
         {originalUrl ? (
-          <div className="absolute inset-0 opacity-40 grayscale contrast-125">
+          <div className={`absolute inset-0 opacity-40 grayscale contrast-125 ${artworkHidden ? "invisible" : ""}`}>
             <img
               src={originalUrl}
               alt={t("compare.originalAlt", { name: page.name })}
@@ -67,11 +80,11 @@ function CompareCanvasBody({ page, sourceLanguage, targetLanguage }: Props) {
         )}
 
         <div
-          className="absolute inset-0 z-10"
+          className={`absolute inset-0 z-10 ${artworkHidden ? "invisible" : ""}`}
           style={{ clipPath: `inset(0 0 0 ${split}%)` }}
         >
           <img
-            src={imageUrl(page.image_path)}
+            src={imageUrl(page.image_path, page.preview_revision)}
             alt={t("compare.translatedAlt", { name: page.name })}
             className="h-full w-full object-contain"
             onLoad={(event) => {
@@ -80,6 +93,12 @@ function CompareCanvasBody({ page, sourceLanguage, targetLanguage }: Props) {
             }}
           />
         </div>
+
+        {artworkHidden ? (
+          <div className="pointer-events-none absolute inset-0 z-[15] grid place-items-center bg-background text-sm text-muted-foreground">
+            {t("preview.artworkHidden")}
+          </div>
+        ) : null}
 
         <div className="absolute left-4 top-4 z-20 rounded border border-border bg-background/80 px-2 py-1 backdrop-blur">
           <span className="font-mono text-[10px] tracking-widest text-foreground">

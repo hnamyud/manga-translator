@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-RESOURCE_ROOT = ROOT / "frontend" / "src-tauri" / "resources" / "easyocr"
+RESOURCE_ROOT = ROOT / "assets" / "models" / "easyocr"
 
 
 def _file_hash(path: Path, algorithm: str) -> str:
@@ -15,7 +15,7 @@ def _file_hash(path: Path, algorithm: str) -> str:
     return digest.hexdigest()
 
 
-def test_bundled_easyocr_resources_match_manifest():
+def test_local_easyocr_resources_match_manifest():
     manifest = json.loads((RESOURCE_ROOT / "manifest.json").read_text(encoding="utf-8"))
 
     assert manifest["runtime"] == {
@@ -52,25 +52,7 @@ def test_bundled_easyocr_resources_match_manifest():
     assert "Version 2.0, January 2004" in license_text
 
 
-def test_tauri_bundles_easyocr_models_and_passes_offline_path():
-    tauri_config = json.loads(
-        (ROOT / "frontend" / "src-tauri" / "tauri.conf.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    assert tauri_config["bundle"]["resources"] == {
-        "resources/easyocr/": "models/easyocr/"
-    }
-
-    rust_source = (
-        ROOT / "frontend" / "src-tauri" / "src" / "lib.rs"
-    ).read_text(encoding="utf-8")
-    assert '"MANGA_TRANSLATOR_EASYOCR_MODEL_DIR"' in rust_source
-    assert '.join("models").join("easyocr")' in rust_source
-    assert "PADDLE_PDX" not in rust_source
-
-
-def test_runtime_and_pyinstaller_only_package_easyocr():
+def test_runtime_only_uses_easyocr():
     requirements = [
         line.strip()
         for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
@@ -83,10 +65,3 @@ def test_runtime_and_pyinstaller_only_package_easyocr():
         line.lower().startswith(("paddleocr", "paddlex", "paddlepaddle"))
         for line in requirements
     )
-
-    spec = (ROOT / "manga-backend.spec").read_text(encoding="utf-8")
-    assert "collect_all('easyocr')" in spec
-    assert "copy_metadata('easyocr')" in spec
-    assert "'paddleocr'" in spec
-    assert "'paddlex'" in spec
-    assert "'pypdfium2'" in spec

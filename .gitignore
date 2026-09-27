@@ -7,6 +7,8 @@ __pycache__/
 config.json
 cache/
 models/
+!/assets/models/
+!/assets/models/easyocr/
 output/
 
 .pytest_cache/
@@ -31,7 +33,7 @@ output/
 /opencode.json
 /skills-lock.json
 
-# frontend / tauri build artifacts
+# frontend build artifacts
 /frontend/.next/
 /frontend/out/
 /frontend/node_modules/

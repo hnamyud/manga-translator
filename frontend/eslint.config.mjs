@@ -11,6 +11,7 @@ const eslintConfig = defineConfig([
     ".next/**",
     "out/**",
     "build/**",
+    "src-tauri/**", // ignored artifacts from earlier desktop builds
     "next-env.d.ts",
   ]),
 ]);

@@ -6,6 +6,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import { WorkbenchMessage } from "@/components/ui/empty-state"
 import { cn } from "@/lib/utils"
 import { useI18n } from "@/components/i18n-provider"
+import { useArtworkHidden } from "@/lib/artwork-visibility"
 
 export type PreviewCategory = "input" | "intermediate" | "output"
 
@@ -27,6 +28,7 @@ export function PreviewTabs({
   imageUrlFn,
   emptyMessage,
   value,
+  defaultValue,
   onValueChange,
   onAspectChange,
 }: {
@@ -34,16 +36,20 @@ export function PreviewTabs({
   imageUrlFn: (path: string) => string
   emptyMessage?: string
   value?: string
+  defaultValue?: string
   onValueChange?: (value: string) => void
   /** Gọi với naturalWidth/naturalHeight của ảnh đang active khi load xong. */
   onAspectChange?: (ratio: number) => void
 }) {
   const { t } = useI18n()
+  const artworkHidden = useArtworkHidden()
   const resolvedEmptyMessage = emptyMessage ?? t("preview.empty")
   const valid = options.filter(
     (option): option is PreviewOption & { path: string } => Boolean(option.path)
   )
-  const [internalActive, setInternalActive] = React.useState(valid[0]?.key)
+  const [internalActive, setInternalActive] = React.useState(
+    defaultValue ?? valid[0]?.key
+  )
 
   if (valid.length === 0) {
     return <WorkbenchMessage message={resolvedEmptyMessage} />
@@ -88,6 +94,7 @@ export function PreviewTabs({
             key={`${option.key}|${option.path}`}
             src={imageUrlFn(option.path)}
             alt={option.label}
+            artworkHidden={artworkHidden}
             onNaturalLoad={
               option.key === active
                 ? (w, h) => onAspectChange?.(w / h)
@@ -106,11 +113,14 @@ function ZoomableImage({
   src,
   alt,
   onNaturalLoad,
+  artworkHidden,
 }: {
   src: string
   alt: string
   onNaturalLoad?: (w: number, h: number) => void
+  artworkHidden: boolean
 }) {
+  const { t } = useI18n()
   const containerRef = React.useRef<HTMLDivElement>(null)
   const [natural, setNatural] = React.useState<{ w: number; h: number } | null>(null)
   const [box, setBox] = React.useState({ w: 0, h: 0 })
@@ -211,6 +221,7 @@ function ZoomableImage({
         className={cn(
           "absolute left-1/2 top-1/2 select-none bg-background object-contain",
           "shadow-[0_8px_30px_rgb(0_0_0/0.5)]",
+          artworkHidden && "invisible",
           !natural && "max-h-full max-w-full"
         )}
         style={{
@@ -222,7 +233,12 @@ function ZoomableImage({
           cursor: dragging ? "grabbing" : "grab",
         }}
       />
-      <div className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-background/80 px-1.5 py-1 font-mono text-[10px] text-foreground shadow-lg backdrop-blur">
+      {artworkHidden ? (
+        <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center bg-background text-sm text-muted-foreground">
+          {t("preview.artworkHidden")}
+        </div>
+      ) : null}
+      <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-background/80 px-1.5 py-1 font-mono text-[10px] text-foreground shadow-lg backdrop-blur">
         <button
           type="button"
           onClick={() => {

@@ -1,6 +1,6 @@
 # Manga Translator
 
-Desktop app + Python pipeline for translating **Japanese manga** to Vietnamese.
+Local web app + Python pipeline for translating **Japanese manga** to Vietnamese.
 Japanese is the primary, actively optimized path: its workflow uses Comic ONNX
 for text-region detection and MangaOCR for recognition.
 
@@ -10,16 +10,15 @@ quality. Korean and Simplified Chinese are likewise experimental OCR options.
 
 Pipeline: Phase A detect/OCR/inpaint once per source page → Phase B translate/render per target language → ZIP/CBZ export.
 
-UI: Tauri 2 desktop shell hosting a Next.js + shadcn frontend. FastAPI backend serves the pipeline over HTTP and WebSocket.
+UI: Next.js + shadcn at `http://localhost:3000`. FastAPI runs locally at `http://127.0.0.1:8000` and serves the pipeline over HTTP and WebSocket. No desktop shell or `.exe` is required.
 
 ## Requirements
 
 - Windows (primary target) with Python 3.11.
-- Rust toolchain (cargo) for Tauri.
 - Node.js 20+ for the frontend.
 - Internet for MangaOCR/IOPaint first-time downloads and Claude/Gemini/OpenAI
   API calls. EasyOCR models for English, Korean, and Simplified Chinese are
-  bundled for offline use.
+  stored in `assets/models/easyocr` for offline use.
 - API key from at least one LLM provider.
 
 ## Translation scope
@@ -62,7 +61,7 @@ npm install
 
 ### GPU acceleration (dev, NVIDIA only)
 
-Optional CUDA acceleration for the four local model stages — comic text detection (ONNX), MangaOcr, EasyOCR, and LaMa inpaint (IOPaint). Packaged builds stay CPU-only.
+Optional CUDA acceleration for the four local model stages — comic text detection (ONNX), MangaOcr, EasyOCR, and LaMa inpaint (IOPaint).
 
 Requirements:
 
@@ -147,24 +146,34 @@ npm run dev
 
 Open `http://localhost:3000`.
 
-### Terminal 3 — Tauri desktop shell (optional)
+The app opens in the Project Library. Open a saved project or choose a manga
+folder to create one; opening a new project does not start the pipeline.
+Settings are available before a project is selected. Use "Back to Library" to
+switch projects; switching is disabled while a job is running (Cancel remains
+available). Refreshing the browser returns to the Library.
 
-```powershell
-cd frontend
-npx @tauri-apps/cli dev
-```
+The Library folder-picker button calls the local backend, which opens a Windows
+folder dialog on the same machine and fills the path field. You can still enter
+a path manually. The dialog is unavailable on headless/non-Windows hosts, but
+manual path entry remains available.
+The picker starts in the path already entered (or the last chosen folder).
 
-Tauri spawns the FastAPI sidecar binary automatically; the Python interpreter is not required at runtime for this path.
+Opening a previously translated source folder automatically reloads its saved
+pages and language-specific rendered images. Project ownership is recorded in
+`projects.json` under the data directory and `project.json` inside its output
+folder. Different source folders with the same basename receive separate output
+folders. Existing output is adopted only when saved originals match the source
+images; uncertain legacy output is left untouched and a separate project is
+created with a warning. Keep the source folder at the same path to reopen it.
+IOPaint loads in the background; the browser and basic settings remain usable
+while its model starts. Font discovery is cached and rechecked when font files
+change.
 
 ## Configuration
 
-The settings UI (Cài đặt tab) writes `config.json`. In dev mode this file lives at the project root; in Tauri builds it lives at:
-
-- Windows: `%APPDATA%\com.mangatranslator.app\config.json`
-- macOS: `~/Library/Application Support/com.mangatranslator.app/config.json`
-- Linux: `~/.local/share/com.mangatranslator.app/config.json`
-
-Translate cache (`translations.db`) and output images follow the same rule.
+The settings UI (Cài đặt tab) writes `config.json` in the project root by
+default. Set `MANGA_TRANSLATOR_DATA_DIR` to use another data directory;
+`translations.db` and output images follow the same setting.
 
 Before starting a chapter, choose the source language and reading direction in
 the Workspace sidebar. The primary Japanese path uses Comic ONNX detection and
@@ -174,12 +183,12 @@ Simplified Chinese are secondary/experimental paths: they use one full-page
 Comic ONNX pass, bounded multi-scale tiles, and a language-specific EasyOCR
 CRAFT pass fused as secondary evidence. EasyOCR recognizes the resulting crops.
 
-The desktop shell reads the bundled models from its resource directory and
-passes that path to the sidecar as
-`MANGA_TRANSLATOR_EASYOCR_MODEL_DIR`. Packaged readers set
-`download_enabled=False`, so the first OCR run is fully offline.
+English, Korean, and Simplified Chinese EasyOCR readers use the checked-in
+`assets/models/easyocr` models with downloads disabled. An explicit
+`MANGA_TRANSLATOR_EASYOCR_MODEL_DIR` overrides this path. Japanese EasyOCR
+still uses its own model download when selected.
 
-## Build (release)
+## Build and serve locally
 
 ```powershell
 # Backend tests
@@ -190,38 +199,20 @@ cd frontend
 npm run lint
 npm run build
 
-# Rebuild the FastAPI sidecar binary if Python deps changed
-cd ..
-py -3.11 -m PyInstaller --clean --noconfirm manga-backend.spec
-
-# Re-fetch and checksum-verify the official EasyOCR resources only
-# when updating model artifacts
-frontend\src-tauri\scripts\fetch-easyocr-models.ps1
-
-# Verify that the frozen binary can load the licensed bundled fallback font
-dist\manga-backend.exe --font-smoke
-
-# Verify all frozen EasyOCR readers without network/model downloads
-$env:MANGA_TRANSLATOR_EASYOCR_MODEL_DIR = (Resolve-Path frontend\src-tauri\resources\easyocr).Path
-dist\manga-backend.exe --easyocr-smoke
-
-# Copy the sidecar binary into the Tauri bundle
-Copy-Item -Force dist\manga-backend.exe frontend\src-tauri\binaries\manga-backend-x86_64-pc-windows-msvc.exe
-
-# Tauri release build
-cd frontend
-npx @tauri-apps/cli build
+npm run start
 ```
 
-Installer/artifact lands in `frontend/src-tauri/target/release/bundle/`.
+Run the backend separately with `py -3.11 -m uvicorn backend.main:app --host 127.0.0.1 --port 8000` from the project root. `npm run start` serves the exported frontend at `localhost:3000` using the locally installed static server. Build with `NEXT_PUBLIC_API_URL` set to the desired backend URL if it is not the default `http://127.0.0.1:8000`.
+
+To refresh the checked-in EasyOCR assets from their verified upstream archives,
+run `.\fetch-easyocr-models.ps1` from the project root.
 
 ## Architecture
 
 ```
-Tauri shell (Rust)
-  └── WebView → Next.js static export (frontend/out)
-       └── HTTP/WS → FastAPI sidecar (manga-backend.exe)
-            └── Pipeline: Phase A detect/OCR/inpaint → Phase B translate/render
+Browser → Next.js static export (frontend/out, localhost:3000)
+  └── HTTP/WS → FastAPI (127.0.0.1:8000)
+       └── Pipeline: Phase A detect/OCR/inpaint → Phase B translate/render
 ```
 
 The Python pipeline under `pipeline/` is the source of truth for AI logic. UI changes do not touch it. Adding a new LLM provider = one new function in `pipeline/translate.py`.
@@ -240,25 +231,24 @@ debug overlays.
 
 ## Fonts
 
-The release bundles only allow-listed fonts whose binary hash and license are
+The project includes only allow-listed fonts whose binary hash and license are
 declared in `assets/fonts/manifest.json`. Noto Sans Condensed SemiBold is the
 licensed text fallback and Noto Sans Symbols 2 supplies missing symbol glyphs.
 Local fonts (`.ttf` or `.otf`) can be copied into the `fonts` directory under
-app-data; in development, unmanifested files in `assets/fonts` are treated as
+the data directory; unmanifested files in `assets/fonts` are treated as
 local-only. They are listed in Settings after a backend restart. A local
-`Yuki-Burobu.ttf` is preferred on first setup, but no Yuki font is included in
-a release until redistribution rights are verified.
+`Yuki-Burobu.ttf` is preferred on first setup, but no Yuki font is included
+without redistribution rights.
 
 ## Notes
 
 - First `manga-ocr` run may download model weights (~400 MB).
-- The release includes EasyOCR CRAFT plus English, Korean, and Simplified
+- The local model assets include EasyOCR CRAFT plus English, Korean, and Simplified
   Chinese Gen2 recognizers (about 136.3 MB). Their official source URLs,
   archive/file checksums, and Apache-2.0 license are recorded in
-  `frontend/src-tauri/resources/easyocr/manifest.json`.
+  `assets/models/easyocr/manifest.json`.
 - `opencv-contrib-python` and `opencv-python-headless` are locked to
   `4.10.0.84`. IOPaint declares the separate `opencv-python` distribution, so
   pip may also install that package transitively; it is intentionally not a
   second direct project pin.
-- IOPaint subprocess is skipped in PyInstaller-bundled binaries (frozen `sys.executable`); inpaint uses the deterministic flat-fill/Telea fallback clipped to the committed authoritative mask.
-- Frontend dev URL `http://localhost:3000` must match `NEXT_PUBLIC_API_URL` default or be overridden via env. For Tauri prod, set `NEXT_PUBLIC_API_URL` to the sidecar port before `npm run build`.
+- Frontend URL `http://localhost:3000` must match `MANGA_FRONTEND_ORIGIN` on the backend (set automatically by `run-dev.ps1`). If using a custom port, set both it and `NEXT_PUBLIC_API_URL` consistently before building.

@@ -10,6 +10,8 @@ import {
   getFonts,
   getSettings,
   FontRegistry,
+  InpaintEngine,
+  OcrEngine,
   Provider,
   saveSettings,
   Settings,
@@ -27,6 +29,8 @@ const EMPTY_SETTINGS: Settings = {
     openai: { api_key: "", default_model: "gpt-4o-mini", base_url: "" },
   },
   iopaint_port: 8081,
+  ocr: { engine: "auto" },
+  inpaint: { engine: "iopaint_lama" },
   rendering: {
     dialogue_font_id: "",
     narration_font_id: "",
@@ -369,7 +373,7 @@ export function SettingsView() {
           </Section>
 
           <Section icon={<Terminal className="size-5 text-foreground" aria-hidden="true" />} title={t("settings.pipeline")}>
-            <Field label={t("settings.iopaintPort")}>
+<Field label={t("settings.iopaintPort")}>
               <Input
                 type="number"
                 aria-label={t("settings.iopaintPort")}
@@ -381,6 +385,39 @@ export function SettingsView() {
                   }))
                 }
               />
+            </Field>
+            <Field label={t("settings.ocrEngine")}>
+              <select
+                aria-label={t("settings.ocrEngine")}
+                value={settings.ocr?.engine ?? "auto"}
+                onChange={(event) =>
+                  setSettings((current) => ({
+                    ...current,
+                    ocr: { ...current.ocr, engine: event.target.value as OcrEngine },
+                  }))
+                }
+                className={fieldControlClass}
+              >
+                <option value="auto">{t("settings.ocrEngineAuto")}</option>
+                <option value="easyocr">{t("settings.ocrEngineEasyocr")}</option>
+                <option value="hayai">{t("settings.ocrEngineHayai")}</option>
+              </select>
+            </Field>
+            <Field label={t("settings.inpaintEngine")}>
+              <select
+                aria-label={t("settings.inpaintEngine")}
+                value={settings.inpaint?.engine ?? "iopaint_lama"}
+                onChange={(event) =>
+                  setSettings((current) => ({
+                    ...current,
+                    inpaint: { ...current.inpaint, engine: event.target.value as InpaintEngine },
+                  }))
+                }
+                className={fieldControlClass}
+              >
+                <option value="iopaint_lama">{t("settings.inpaintEngineLama")}</option>
+                <option value="aot">{t("settings.inpaintEngineAot")}</option>
+              </select>
             </Field>
             <p className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
               {t("settings.restartBackend")}

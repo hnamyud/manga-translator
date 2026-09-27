@@ -72,6 +72,7 @@ function NavButton({
   badgeCount = 0,
   buttonRef,
   onChange,
+  disabled = false,
 }: {
   item: NavItem;
   active: View;
@@ -79,6 +80,7 @@ function NavButton({
   badgeCount?: number;
   buttonRef?: (el: HTMLButtonElement | null) => void;
   onChange: (view: View) => void;
+  disabled?: boolean;
 }) {
   const { t } = useI18n();
   const Icon = ICONS[item.icon];
@@ -90,6 +92,7 @@ function NavButton({
       ref={buttonRef}
       type="button"
       onClick={() => onChange(item.view)}
+      disabled={disabled}
       // Không dùng title — tránh native tooltip chồng lên tooltip custom khi collapsed.
       // a11y: aria-label luôn đủ; aria-current cho trạng thái active.
       aria-label={collapsed ? label : undefined}
@@ -100,6 +103,7 @@ function NavButton({
         isActive
           ? "bg-muted/60 text-foreground"
           : "text-muted-foreground hover:bg-muted/55 hover:text-foreground",
+        disabled && "cursor-not-allowed opacity-40 hover:bg-transparent",
       )}
     >
       <span className="relative shrink-0">
@@ -147,9 +151,13 @@ function NavButton({
 export function NavRail({
   active,
   onChange,
+  hasProject,
+  jobRunning,
 }: {
   active: View;
   onChange: (view: View) => void;
+  hasProject: boolean;
+  jobRunning: boolean;
 }) {
   const { t } = useI18n();
   const collapsed = useNavCollapsed();
@@ -229,6 +237,7 @@ export function NavRail({
             collapsed={collapsed}
             buttonRef={registerButton(item.view)}
             onChange={onChange}
+            disabled={!hasProject}
           />
         ))}
       </div>
@@ -242,6 +251,7 @@ export function NavRail({
             badgeCount={0}
             buttonRef={registerButton(item.view)}
             onChange={onChange}
+            disabled={item.view === "projects" && jobRunning}
           />
         ))}
       </div>

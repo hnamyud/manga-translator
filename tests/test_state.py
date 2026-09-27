@@ -55,12 +55,16 @@ def test_get_easyocr_reader_caches_by_mapped_language_and_detector_flag(monkeypa
             "gpu": False,
             "detector": True,
             "recognizer": True,
+            "model_storage_directory": str(state._LOCAL_EASYOCR_MODEL_DIR),
+            "download_enabled": False,
         },
         {
             "langs": ["ch_sim"],
             "gpu": False,
             "detector": False,
             "recognizer": True,
+            "model_storage_directory": str(state._LOCAL_EASYOCR_MODEL_DIR),
+            "download_enabled": False,
         },
     ]
     state._easyocr_readers.clear()
@@ -191,10 +195,73 @@ def test_get_ocr_model_falls_back_to_cpu_when_cuda_load_fails(monkeypatch):
     state._manga_ocr_model = None
 
 
+def test_get_hayai_model_caches_bundle(monkeypatch):
+    state._hayai_bundle = None
+    calls = []
+
+    def fake_loader():
+        calls.append(1)
+        return ("model", "tokenizer", "processor", "cpu")
+
+    monkeypatch.setattr(state, "_load_hayai_bundle", fake_loader)
+
+    first = state.get_hayai_model()
+    second = state.get_hayai_model()
+
+    assert first is second
+    assert calls == [1]
+    state._hayai_bundle = None
+
+
+def test_get_aot_model_caches_model(monkeypatch):
+    state._aot_model = None
+    calls = []
+
+    def fake_loader():
+        calls.append(1)
+        return ("model", "cpu")
+
+    monkeypatch.setattr(state, "_load_aot_model", fake_loader)
+
+    first = state.get_aot_model()
+    second = state.get_aot_model()
+
+    assert first is second
+    assert calls == [1]
+    state._aot_model = None
+
+
+def test_load_aot_model_uses_plan_device(monkeypatch, tmp_path):
+    monkeypatch.setattr(state, "resolve_device", lambda: _GPU_PLAN)
+    monkeypatch.setattr(state, "get_data_dir", lambda: tmp_path)
+    captured = {}
+
+    class FakeModel:
+        def to(self, device):
+            captured["device"] = device
+            return self
+
+        def eval(self):
+            return self
+
+    monkeypatch.setattr(
+        "pipeline.aot_inpaint.AOTGenerator", lambda: FakeModel()
+    )
+    monkeypatch.setattr(
+        "pipeline.aot_inpaint.load_aot_state_dict", lambda model, weights: None
+    )
+    (tmp_path / "models" / "aot-inpainting").mkdir(parents=True)
+    (tmp_path / "models" / "aot-inpainting" / "model.safetensors").write_bytes(b"")
+
+    model, device = state._load_aot_model()
+
+    assert device == "cuda"
+    assert captured["device"] == "cuda"
+
+
 def _fake_popen_state(monkeypatch):
     monkeypatch.setattr(state, "_iopaint_process", None)
     monkeypatch.setattr(state, "_iopaint_port", None)
-    monkeypatch.setattr(sys, "frozen", False, raising=False)
 
 
 def test_start_iopaint_uses_cuda_device_from_plan(monkeypatch, tmp_path):
@@ -260,3 +327,26 @@ def test_start_iopaint_omits_device_flag_on_cpu_plan(monkeypatch):
     assert "--device" not in captured["cmd"]
     state._iopaint_process = None
     state._iopaint_port = None
+
+
+def test_iopaint_background_launch_does_not_block_api_startup(monkeypatch):
+    import threading
+    import time
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_start(_preferred_port=None):
+        entered.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr(state, "start_iopaint", slow_start)
+    started = time.perf_counter()
+    state.start_iopaint_background(8081)
+    assert time.perf_counter() - started < 0.5
+    try:
+        assert entered.wait(timeout=2)
+        assert not state._iopaint_start_done.is_set()
+    finally:
+        release.set()
+        assert state._iopaint_start_done.wait(timeout=2)

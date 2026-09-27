@@ -5,10 +5,11 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "npx --yes serve@latest out -l 3000",
+    "start": "serve -s out -l tcp://localhost:3000 --no-port-switching -n",
     "lint": "eslint",
     "test:layout": "node scripts/check-layout-script-placement.mjs",
     "test:workspace": "node scripts/check-workspace-settings-integration.mjs",
+    "test:projects": "node scripts/check-project-library-integration.mjs",
     "test:stage-workbench": "node scripts/check-stage-workbench-integration.mjs",
     "test:editing-workbenches": "node scripts/check-editing-workbenches-integration.mjs",
     "test:diagnostics": "node scripts/check-translation-diagnostics-integration.mjs",
@@ -18,12 +19,10 @@
     "test:review-override": "node scripts/check-review-override-integration.mjs",
     "test:page-attention": "node scripts/check-page-attention-integration.mjs",
     "test:focus-mode": "node scripts/check-focus-mode-integration.mjs",
-    "test:command-palette": "node scripts/check-command-palette-integration.mjs"
-    ,"test:i18n": "node scripts/check-i18n.mjs"
+    "test:command-palette": "node scripts/check-command-palette-integration.mjs",
+    "test:i18n": "node scripts/check-i18n.mjs"
   },
   "dependencies": {
-    "@tauri-apps/plugin-dialog": "^2.7.1",
-    "@tauri-apps/plugin-shell": "^2.3.5",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.21.0",
@@ -32,6 +31,7 @@
     "radix-ui": "^1.6.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
+    "serve": "^14.2.6",
     "shadcn": "^4.11.0",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.6.0",
@@ -39,8 +39,6 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
-    "@tauri-apps/api": "^2.11.1",
-    "@tauri-apps/cli": "^2.11.3",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",

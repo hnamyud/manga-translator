@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def _font_smoke_payload() -> dict[str, str]:
-    """Fail fast when a frozen build cannot load its licensed fallback font."""
+    """Check that the licensed fallback font can be loaded."""
     from PIL import ImageFont
 
     from pipeline.font_registry import discover_fonts
@@ -22,17 +22,11 @@ def _font_smoke_payload() -> dict[str, str]:
 
 
 def _easyocr_smoke_payload() -> dict[str, object]:
-    """Run every bundled non-Japanese EasyOCR reader without network access."""
+    """Run every local non-Japanese EasyOCR reader without network access."""
 
-    model_root_value = os.getenv(
-        "MANGA_TRANSLATOR_EASYOCR_MODEL_DIR",
-        "",
-    ).strip()
-    if not model_root_value:
-        raise RuntimeError(
-            "MANGA_TRANSLATOR_EASYOCR_MODEL_DIR is required for EasyOCR smoke"
-        )
-    model_root = Path(model_root_value).expanduser().resolve()
+    model_root_value = os.getenv("MANGA_TRANSLATOR_EASYOCR_MODEL_DIR", "").strip()
+    model_root = (Path(model_root_value).expanduser().resolve() if model_root_value
+                  else Path(__file__).resolve().parent.parent / "assets" / "models" / "easyocr")
     if not model_root.is_dir():
         raise RuntimeError(f"EasyOCR model root does not exist: {model_root}")
 
@@ -59,7 +53,7 @@ def _easyocr_smoke_payload() -> dict[str, object]:
         lines = reader.readtext(image, detail=1, paragraph=False)
         if not lines:
             raise RuntimeError(
-                f"Bundled EasyOCR {language} reader returned no synthetic line"
+                f"Local EasyOCR {language} reader returned no synthetic line"
             )
         text = " ".join(
             str(line[1] if isinstance(line, (list, tuple)) and len(line) >= 2 else line)
@@ -68,7 +62,7 @@ def _easyocr_smoke_payload() -> dict[str, object]:
         ).strip()
         if not text or not any(character.isalnum() for character in text):
             raise RuntimeError(
-                f"Bundled EasyOCR {language} reader returned no text"
+                f"Local EasyOCR {language} reader returned no text"
             )
         readers[language] = {
             "detected_lines": len(lines),
@@ -87,12 +81,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--font-smoke",
         action="store_true",
-        help="validate the packaged bundled font and exit",
+        help="validate the licensed fallback font and exit",
     )
     parser.add_argument(
         "--easyocr-smoke",
         action="store_true",
-        help="run every bundled EasyOCR detector/recognizer, then exit",
+        help="run every local EasyOCR detector/recognizer, then exit",
     )
     args = parser.parse_args(argv)
     if args.font_smoke:

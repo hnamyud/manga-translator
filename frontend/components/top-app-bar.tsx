@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { Moon, Sun } from "lucide-react";
+import { ArrowLeft, Moon, Sun } from "lucide-react";
 
 import {
   getThemeMode,
@@ -16,9 +16,15 @@ const APP_VERSION = "v1.0";
 export function TopAppBar({
   focusMode = false,
   onToggleFocus,
+  onOpenProjects,
+  projectOpen = false,
+  jobRunning = false,
 }: {
   focusMode?: boolean;
   onToggleFocus?: () => void;
+  onOpenProjects?: () => void;
+  projectOpen?: boolean;
+  jobRunning?: boolean;
 }) {
   const { t } = useI18n();
   const themeMode = useSyncExternalStore(
@@ -53,6 +59,7 @@ export function TopAppBar({
         </div>
       </div>
       <div className="flex items-center gap-1.5">
+        {projectOpen && onOpenProjects ? <button type="button" onClick={onOpenProjects} disabled={jobRunning} className="flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-[11px] disabled:opacity-40"><ArrowLeft className="size-3.5" />{t("projects.back")}</button> : null}
         {onToggleFocus ? (
           <button
             type="button"
