@@ -1,6 +1,7 @@
 export type Provider = "anthropic" | "google" | "openai";
 export type Style = "scanlation" | "literal" | "casual" | "formal";
-export type ExportFormat = "ZIP" | "CBZ";
+export type ExportFormat = "ZIP" | "CBZ" | "PDF";
+export type ExportImageFormat = "png" | "webp" | "jpeg";
 export type SourceLanguage = "ja" | "en" | "ko" | "zh";
 export type TargetLanguage = "vi" | "en" | "es" | "fr" | "de" | "pt" | "id" | "it";
 export type ReadingDirection = "rtl" | "ltr";
@@ -459,6 +460,12 @@ export async function openProject(folderPath: string): Promise<ProjectSummary> {
   });
 }
 
+export async function deleteProject(projectId: string): Promise<void> {
+  await requestJson<{ deleted: string }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+    method: "DELETE",
+  });
+}
+
 export async function getTargetLanguages(): Promise<TargetLanguageRegistry> {
   return requestJson<TargetLanguageRegistry>("/api/languages");
 }
@@ -512,6 +519,8 @@ export async function exportArchive(input: {
   folder_path: string;
   format: ExportFormat;
   target_lang?: TargetLanguage;
+  image_format?: ExportImageFormat;
+  image_quality?: number;
 }): Promise<{ archive_path: string } & ProcessingSummary> {
   return requestJson<{ archive_path: string } & ProcessingSummary>("/api/export", {
     method: "POST",
@@ -658,6 +667,140 @@ export async function redetectPage(input: {
       target_lang: "vi",
       ...input,
     }),
+  });
+}
+
+export type ChapterUsageStage = {
+  input_tokens: number;
+  output_tokens: number;
+  calls: number;
+  estimated_cost_usd: number;
+};
+
+export type ChapterUsageModel = ChapterUsageStage & {
+  provider: string;
+};
+
+export type ChapterUsage = {
+  schema_version: number;
+  total_input_tokens: number;
+  total_output_tokens: number;
+  total_calls: number;
+  estimated_cost_usd: number;
+  by_stage: Record<string, ChapterUsageStage>;
+  by_model: Record<string, ChapterUsageModel>;
+  updated_at: string | null;
+};
+
+export type ReviewQueueItem = {
+  page_index: number;
+  page_id: string;
+  page_name: string;
+  region_id: string;
+  numeric_id: number | null;
+  type: string;
+  source_text: string;
+  translated_text: string;
+  review_reasons: string[];
+  bbox: number[];
+};
+
+export type ChapterReviewQueue = {
+  total_review_regions: number;
+  pages_with_review: number;
+  items: ReviewQueueItem[];
+};
+
+export type RetranslateRegionResult = {
+  region_id: string;
+  target_lang: string;
+  translated_text: string;
+  metadata: PageMetadata;
+};
+
+export type OcrRegionResult = {
+  source_text: string;
+  confidence: number;
+};
+
+export type InpaintMaskResult = {
+  artifacts: PageArtifacts;
+  mode: "inpaint" | "restore";
+};
+
+export async function importProjectArchive(file: File): Promise<ProjectSummary> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_BASE}/api/projects/import-archive`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let detail: unknown = text;
+    try {
+      const parsed = JSON.parse(text) as { detail?: unknown };
+      detail = parsed.detail ?? parsed;
+    } catch {
+      // Preserve non-JSON server failures verbatim.
+    }
+    const description = typeof detail === "string" ? detail : JSON.stringify(detail);
+    throw new ApiError(`API error ${res.status}: ${description}`, res.status, detail);
+  }
+  return res.json() as Promise<ProjectSummary>;
+}
+
+export async function getChapterUsage(folderPath: string): Promise<ChapterUsage> {
+  const params = new URLSearchParams({ folder_path: folderPath });
+  return requestJson<ChapterUsage>(`/api/chapters/usage?${params.toString()}`);
+}
+
+export async function getChapterReviewQueue(
+  folderPath: string,
+  targetLang: TargetLanguage,
+): Promise<ChapterReviewQueue> {
+  const params = new URLSearchParams({ folder_path: folderPath, target_lang: targetLang });
+  return requestJson<ChapterReviewQueue>(`/api/chapters/review-queue?${params.toString()}`);
+}
+
+export async function retranslateRegion(input: {
+  folder_path: string;
+  page_id: string;
+  region_id: string;
+  instruction?: string;
+  source_lang: SourceLanguage;
+  target_lang: TargetLanguage;
+  style: Style;
+  provider: Provider;
+}): Promise<RetranslateRegionResult> {
+  return requestJson<RetranslateRegionResult>("/api/pages/retranslate-region", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function ocrRegion(input: {
+  folder_path: string;
+  page_id: string;
+  bbox: [number, number, number, number];
+  source_lang: SourceLanguage;
+}): Promise<OcrRegionResult> {
+  return requestJson<OcrRegionResult>("/api/pages/ocr-region", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function inpaintCustomMask(input: {
+  folder_path: string;
+  page_id: string;
+  target_lang: TargetLanguage;
+  mask_png_base64: string;
+  mode: "inpaint" | "restore";
+}): Promise<InpaintMaskResult> {
+  return requestJson<InpaintMaskResult>("/api/pages/inpaint-mask", {
+    method: "POST",
+    body: JSON.stringify(input),
   });
 }
 

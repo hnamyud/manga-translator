@@ -249,11 +249,21 @@ class ExportRequest(BaseModel):
     folder_path: str
     format: str = "CBZ"
     target_lang: str = "vi"
+    image_format: Literal["png", "webp", "jpeg"] = "png"
+    image_quality: int = Field(default=92, ge=50, le=100)
 
     @field_validator("target_lang")
     @classmethod
     def validate_target_lang(cls, value: str) -> str:
         return canonical_target_language(value)
+
+    @field_validator("format")
+    @classmethod
+    def validate_export_format(cls, value: str) -> str:
+        upper = str(value or "CBZ").strip().upper()
+        if upper not in {"ZIP", "CBZ", "PDF"}:
+            raise ValueError("format must be ZIP, CBZ, or PDF")
+        return upper
 
 
 class ExportResponse(BaseModel):
@@ -339,3 +349,81 @@ class SaveChapterContextRequest(BaseModel):
         ):
             raise ValueError("source_lang and target_lang must be different")
         return self
+
+
+class ChapterUsageResponse(BaseModel):
+    schema_version: int = 1
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    total_calls: int = 0
+    estimated_cost_usd: float = 0.0
+    by_stage: dict = Field(default_factory=dict)
+    by_model: dict = Field(default_factory=dict)
+    updated_at: str | None = None
+
+
+class ReviewQueueItem(BaseModel):
+    page_index: int
+    page_id: str
+    page_name: str
+    region_id: str
+    numeric_id: int | None = None
+    type: str = "dialogue"
+    source_text: str = ""
+    translated_text: str = ""
+    review_reasons: list[str] = Field(default_factory=list)
+    bbox: list[int] = Field(default_factory=list)
+
+
+class ChapterReviewQueueResponse(BaseModel):
+    total_review_regions: int = 0
+    pages_with_review: int = 0
+    items: list[ReviewQueueItem] = Field(default_factory=list)
+
+
+class RetranslateRegionRequest(BaseModel):
+    folder_path: str
+    page_id: str
+    region_id: str
+    instruction: str = Field(default="", max_length=500)
+    source_lang: Literal["ja", "en", "ko", "zh"] = "ja"
+    target_lang: str = "vi"
+    style: str = "scanlation"
+    provider: str = "anthropic"
+
+    @field_validator("target_lang")
+    @classmethod
+    def validate_target_lang(cls, value: str) -> str:
+        return canonical_target_language(value)
+
+
+class RetranslateRegionResponse(BaseModel):
+    region_id: str
+    target_lang: str
+    translated_text: str
+    metadata: dict
+
+
+class OcrRegionRequest(BaseModel):
+    folder_path: str
+    page_id: str
+    bbox: list[int] = Field(min_length=4, max_length=4)
+    source_lang: Literal["ja", "en", "ko", "zh"] = "ja"
+
+
+class OcrRegionResponse(BaseModel):
+    source_text: str = ""
+    confidence: float = 0.0
+
+
+class InpaintMaskRequest(BaseModel):
+    folder_path: str
+    page_id: str
+    target_lang: str = "vi"
+    mask_png_base64: str
+    mode: Literal["inpaint", "restore"] = "inpaint"
+
+    @field_validator("target_lang")
+    @classmethod
+    def validate_target_lang(cls, value: str) -> str:
+        return canonical_target_language(value)

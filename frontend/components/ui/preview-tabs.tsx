@@ -31,6 +31,9 @@ export function PreviewTabs({
   defaultValue,
   onValueChange,
   onAspectChange,
+  panDisabled = false,
+  toolbarExtra,
+  renderOverlay,
 }: {
   options: PreviewOption[]
   imageUrlFn: (path: string) => string
@@ -40,6 +43,13 @@ export function PreviewTabs({
   onValueChange?: (value: string) => void
   /** Gọi với naturalWidth/naturalHeight của ảnh đang active khi load xong. */
   onAspectChange?: (ratio: number) => void
+  panDisabled?: boolean
+  toolbarExtra?: React.ReactNode
+  renderOverlay?: (ctx: {
+    natural: { w: number; h: number }
+    scale: number
+    activeKey: string
+  }) => React.ReactNode
 }) {
   const { t } = useI18n()
   const artworkHidden = useArtworkHidden()
@@ -73,7 +83,7 @@ export function PreviewTabs({
       onValueChange={handleValueChange}
       className="h-full min-h-0 gap-0"
     >
-      <div className="border-b border-border bg-card px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-2">
         <TabsList variant="line">
           {valid.map((option) => (
             <TabsTrigger key={option.key} value={option.key}>
@@ -87,6 +97,9 @@ export function PreviewTabs({
             </TabsTrigger>
           ))}
         </TabsList>
+        {toolbarExtra ? (
+          <div className="flex flex-wrap items-center gap-1.5">{toolbarExtra}</div>
+        ) : null}
       </div>
       {valid.map((option) => (
         <TabsContent key={option.key} value={option.key} className="m-0 min-h-0 flex-1">
@@ -95,6 +108,9 @@ export function PreviewTabs({
             src={imageUrlFn(option.path)}
             alt={option.label}
             artworkHidden={artworkHidden}
+            panDisabled={panDisabled}
+            activeKey={option.key}
+            renderOverlay={option.key === active ? renderOverlay : undefined}
             onNaturalLoad={
               option.key === active
                 ? (w, h) => onAspectChange?.(w / h)
@@ -107,18 +123,26 @@ export function PreviewTabs({
   )
 }
 
-// Zoom: con lăn tại con trỏ. Pan: kéo chuột trái. Toolbar nổi: Fit / 100% / reset.
-// ponytail: không pinch/minimap/fit-width riêng — thêm khi cần.
 function ZoomableImage({
   src,
   alt,
   onNaturalLoad,
   artworkHidden,
+  panDisabled,
+  activeKey,
+  renderOverlay,
 }: {
   src: string
   alt: string
   onNaturalLoad?: (w: number, h: number) => void
   artworkHidden: boolean
+  panDisabled: boolean
+  activeKey: string
+  renderOverlay?: (ctx: {
+    natural: { w: number; h: number }
+    scale: number
+    activeKey: string
+  }) => React.ReactNode
 }) {
   const { t } = useI18n()
   const containerRef = React.useRef<HTMLDivElement>(null)
@@ -150,7 +174,6 @@ function ZoomableImage({
       : 1
   const scale = mode === "fit" ? fitScale * view.zoom : view.zoom
 
-  // wheel phải non-passive để preventDefault (React onWheel là passive)
   React.useEffect(() => {
     const el = containerRef.current
     if (!el) return
@@ -170,7 +193,6 @@ function ZoomableImage({
     return () => el.removeEventListener("wheel", onWheel)
   }, [])
 
-  // reset khi đổi ảnh: component được remount qua key ở nơi dùng
   const reset = () => {
     setMode("fit")
     setView({ zoom: 1, x: 0, y: 0 })
@@ -183,7 +205,9 @@ function ZoomableImage({
       ref={containerRef}
       className="workbench-canvas relative h-full min-h-0 w-full touch-none overflow-hidden"
       onPointerDown={(e) => {
-        if (e.button !== 0) return
+        const middleButton = e.button === 1
+        if (panDisabled && !middleButton) return
+        if (e.button !== 0 && !middleButton) return
         dragRef.current = { startX: e.clientX, startY: e.clientY, baseX: view.x, baseY: view.y }
         setDragging(true)
         e.currentTarget.setPointerCapture(e.pointerId)
@@ -198,41 +222,53 @@ function ZoomableImage({
         }))
       }}
       onPointerUp={(e) => {
+        if (!dragRef.current) return
         dragRef.current = null
         setDragging(false)
-        e.currentTarget.releasePointerCapture(e.pointerId)
+        try {
+          e.currentTarget.releasePointerCapture(e.pointerId)
+        } catch {
+          // ignore if not captured
+        }
       }}
       onPointerCancel={() => {
         dragRef.current = null
         setDragging(false)
       }}
-      onDoubleClick={reset}
+      onDoubleClick={panDisabled ? undefined : reset}
     >
-      <img
-        src={src}
-        alt={alt}
-        loading="lazy"
-        draggable={false}
-        onLoad={(e) => {
-          const img = e.currentTarget
-          setNatural({ w: img.naturalWidth, h: img.naturalHeight })
-          onNaturalLoad?.(img.naturalWidth, img.naturalHeight)
-        }}
-        className={cn(
-          "absolute left-1/2 top-1/2 select-none bg-background object-contain",
-          "shadow-[0_8px_30px_rgb(0_0_0/0.5)]",
-          artworkHidden && "invisible",
-          !natural && "max-h-full max-w-full"
-        )}
+      <div
+        className="absolute left-1/2 top-1/2"
         style={{
           width: natural ? natural.w * scale : undefined,
           height: natural ? natural.h * scale : undefined,
-          maxWidth: "none",
-          maxHeight: "none",
           transform: `translate(calc(-50% + ${view.x}px), calc(-50% + ${view.y}px))`,
-          cursor: dragging ? "grabbing" : "grab",
         }}
-      />
+      >
+        <img
+          src={src}
+          alt={alt}
+          loading="lazy"
+          draggable={false}
+          onLoad={(e) => {
+            const img = e.currentTarget
+            setNatural({ w: img.naturalWidth, h: img.naturalHeight })
+            onNaturalLoad?.(img.naturalWidth, img.naturalHeight)
+          }}
+          className={cn(
+            "block h-full w-full select-none bg-background object-contain",
+            "shadow-[0_8px_30px_rgb(0_0_0/0.5)]",
+            artworkHidden && "invisible",
+            !natural && "max-h-full max-w-full"
+          )}
+          style={{
+            cursor: panDisabled ? "crosshair" : dragging ? "grabbing" : "grab",
+          }}
+        />
+        {natural && renderOverlay && !artworkHidden
+          ? renderOverlay({ natural, scale, activeKey })
+          : null}
+      </div>
       {artworkHidden ? (
         <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center bg-background text-sm text-muted-foreground">
           {t("preview.artworkHidden")}

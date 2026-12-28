@@ -10,6 +10,15 @@ from pipeline.models import PageMetadata, Region
 from pipeline.phase_b import run_phase_b_for_page
 
 
+@pytest.fixture(autouse=True)
+def _default_iopaint_engine(monkeypatch):
+    monkeypatch.setattr(
+        inpaint._config,
+        "load",
+        lambda: {"inpaint": {"engine": "iopaint_lama"}},
+    )
+
+
 def _write(path: Path, image: np.ndarray) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     assert cv2.imwrite(str(path), image)

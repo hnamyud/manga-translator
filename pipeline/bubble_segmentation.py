@@ -431,15 +431,21 @@ def safe_render_mask(mask: np.ndarray, inset: int | None = None) -> np.ndarray:
     """Return the exact inset component used for translated-text placement."""
 
     binary = np.where(np.asarray(mask) > 0, 255, 0).astype(np.uint8)
+    bbox = _bbox_from_mask(binary)
     if inset is None:
-        bbox = _bbox_from_mask(binary)
         short_side = min(bbox[2] - bbox[0], bbox[3] - bbox[1]) if bbox else 0
         inset = max(6, int(round(short_side * 0.03)))
-    if inset <= 0:
+    if inset <= 0 or bbox is None:
         return binary
+    h, w = binary.shape[:2]
+    x1 = max(0, bbox[0] - inset)
+    y1 = max(0, bbox[1] - inset)
+    x2 = min(w, bbox[2] + inset)
+    y2 = min(h, bbox[3] + inset)
     kernel_size = max(3, inset * 2 + 1)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
-    inset_mask = cv2.erode(binary, kernel, iterations=1)
+    inset_mask = np.zeros_like(binary)
+    inset_mask[y1:y2, x1:x2] = cv2.erode(binary[y1:y2, x1:x2], kernel, iterations=1)
     return inset_mask if np.any(inset_mask) else binary
 
 

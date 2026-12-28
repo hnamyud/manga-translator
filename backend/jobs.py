@@ -11,6 +11,8 @@ import uuid
 import zipfile
 from collections import Counter
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -434,7 +436,41 @@ def _safe_export_page_bytes(metadata, target_lang: str) -> tuple[bytes | None, i
     return encoded.tobytes(), len(renderable), warning
 
 
-def export_archive_with_summary(folder_path: str, fmt: str, target_lang: str = "vi") -> ExportArchiveResult:
+def _transcode_export_image_bytes(
+    raw_bytes: bytes,
+    image_format: str,
+    image_quality: int,
+) -> tuple[bytes, str]:
+    normalized = (image_format or "png").strip().lower()
+    if normalized == "png":
+        return raw_bytes, ".png"
+    import cv2
+    import numpy as np
+
+    arr = np.frombuffer(raw_bytes, dtype=np.uint8)
+    decoded = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if decoded is None:
+        return raw_bytes, ".png"
+    quality = max(50, min(100, int(image_quality)))
+    if normalized == "webp":
+        ok, encoded = cv2.imencode(".webp", decoded, [cv2.IMWRITE_WEBP_QUALITY, quality])
+        if ok:
+            return encoded.tobytes(), ".webp"
+    elif normalized == "jpeg":
+        ok, encoded = cv2.imencode(".jpg", decoded, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if ok:
+            return encoded.tobytes(), ".jpg"
+    return raw_bytes, ".png"
+
+
+def export_archive_with_summary(
+    folder_path: str,
+    fmt: str,
+    target_lang: str = "vi",
+    *,
+    image_format: str = "png",
+    image_quality: int = 92,
+) -> ExportArchiveResult:
     """Create an archive and report unresolved regions without blocking export.
 
     ``export_archive`` intentionally retains its historical ``Path`` return
@@ -589,15 +625,53 @@ def export_archive_with_summary(folder_path: str, fmt: str, target_lang: str = "
             + ", ".join(missing_outputs)
         )
 
-    ext = ".cbz" if fmt.upper() == "CBZ" else ".zip"
-    archive_path = get_output_dir() / f"{chapter_dir.name}-{target_lang}{ext}"
-    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for image in exported_images:
-            safe_bytes = safe_pages.get(image.name)
-            if safe_bytes is None:
-                zf.write(image, image.name)
-            else:
-                zf.writestr(image.name, safe_bytes)
+    upper_fmt = fmt.upper()
+    if upper_fmt == "PDF":
+        import io
+        from PIL import Image as PILImage
+
+        archive_path = get_output_dir() / f"{chapter_dir.name}-{target_lang}.pdf"
+        pil_images: list[PILImage.Image] = []
+        try:
+            for image in exported_images:
+                safe_bytes = safe_pages.get(image.name)
+                if safe_bytes is None:
+                    with PILImage.open(image) as opened:
+                        pil_images.append(opened.convert("RGB"))
+                else:
+                    with PILImage.open(io.BytesIO(safe_bytes)) as opened:
+                        pil_images.append(opened.convert("RGB"))
+            if not pil_images:
+                raise ValueError("Không có trang ảnh hợp lệ để xuất PDF.")
+            quality = max(50, min(100, int(image_quality)))
+            pil_images[0].save(
+                archive_path,
+                "PDF",
+                save_all=True,
+                append_images=pil_images[1:],
+                resolution=150.0,
+                quality=quality,
+            )
+        finally:
+            for pil_img in pil_images:
+                pil_img.close()
+    else:
+        ext = ".cbz" if upper_fmt == "CBZ" else ".zip"
+        archive_path = get_output_dir() / f"{chapter_dir.name}-{target_lang}{ext}"
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for image in exported_images:
+                safe_bytes = safe_pages.get(image.name)
+                raw = safe_bytes if safe_bytes is not None else image.read_bytes()
+                if (image_format or "png").strip().lower() != "png":
+                    encoded, out_ext = _transcode_export_image_bytes(
+                        raw, image_format, image_quality
+                    )
+                    entry_name = Path(image.name).with_suffix(out_ext).name
+                    zf.writestr(entry_name, encoded)
+                elif safe_bytes is None:
+                    zf.write(image, image.name)
+                else:
+                    zf.writestr(image.name, safe_bytes)
 
     return ExportArchiveResult(
         archive_path=archive_path,
@@ -660,6 +734,14 @@ class JobManager:
         with self._lock:
             job_id = self._chapter_jobs.get(chapter_key)
             return self._jobs.get(job_id) if job_id else None
+
+    @contextmanager
+    def idle_chapter(self, chapter_key: str):
+        """Keep job reservation atomic with destructive output operations."""
+        with self._lock:
+            if chapter_key in self._chapter_jobs:
+                raise RuntimeError("Project đang chạy pipeline; hãy đợi hoàn tất trước khi xóa.")
+            yield
 
     def can_edit_page(self, chapter_key: str, page_id: str) -> bool:
         job = self.chapter_job(chapter_key)
@@ -1482,12 +1564,15 @@ def run_translation_job(
                         source_lang=source_lang,
                         target_lang=target_lang,
                     )
-                    chapter_context = build_chapter_context(
-                        sources,
-                        requester,
-                        user_context=existing_context,
-                        scene_persona_enabled=scene_persona_enabled,
-                    )
+                    from pipeline.usage import usage_scope
+
+                    with usage_scope(chapter_dir=out_dir, stage="context"):
+                        chapter_context = build_chapter_context(
+                            sources,
+                            requester,
+                            user_context=existing_context,
+                            scene_persona_enabled=scene_persona_enabled,
+                        )
                 except Exception as context_exc:
                     chapter_context = existing_context
                     job.events.put(JobEvent(type="context_degraded", job_id=job.job_id, total=event_total, message=f"Context analysis fallback: {context_exc}", progress=0.48, target_language=target_lang, job_kind="translate", chapter_state="running"))
@@ -1496,16 +1581,14 @@ def run_translation_job(
             chapter_context.write_json(context_path)
             job.events.put(JobEvent(type="context_done", job_id=job.job_id, total=event_total, message="Đã lưu chapter_context.json", progress=0.50, target_language=target_lang, job_kind="translate", chapter_state="running"))
 
-        collected_page_diagnostics: list[object] = []
-        for index, item in enumerate(prepared):
-            if job.cancelled:
-                job.events.put(JobEvent(type="cancelled", job_id=job.job_id, page=item.event_page, total=event_total, message="Đã hủy", target_language=target_lang, job_kind="translate", chapter_state="partial"))
-                return
-            metadata = item.metadata
-            progress = 0.50 + (index / max(event_total, 1)) * 0.50
-            if metadata.regions:
-                job.events.put(JobEvent(type="translate_started", job_id=job.job_id, page=item.event_page, total=event_total, message=f"Phase B · dịch [{provider}] ...", progress=progress, page_name=item.page_label, page_id=metadata.page_id, target_language=target_lang, job_kind="translate", chapter_state="running"))
+        def _run_phase_b_item(index: int, item: _PreparedPage):
+            from pipeline.usage import usage_scope
 
+            with usage_scope(chapter_dir=out_dir, stage="translate"):
+                return _run_phase_b_item_inner(index, item)
+
+        def _run_phase_b_item_inner(index: int, item: _PreparedPage):
+            metadata = item.metadata
             previous_page = prepared[index - 1].metadata if index > 0 else None
             next_page = prepared[index + 1].metadata if index + 1 < event_total else None
             if structured_enabled:
@@ -1526,17 +1609,11 @@ def run_translation_job(
                     phase_b_kwargs["semantic_qa_sample_rate"] = semantic_qa_sample_rate
                 if _supports_parameter(phase_b.run_phase_b_for_page, "semantic_qa_fail_closed"):
                     phase_b_kwargs["semantic_qa_fail_closed"] = semantic_qa_fail_closed
-                if _supports_parameter(
-                    phase_b.run_phase_b_for_page, "source_lang"
-                ):
+                if _supports_parameter(phase_b.run_phase_b_for_page, "source_lang"):
                     phase_b_kwargs["source_lang"] = source_lang
-                if _supports_parameter(
-                    phase_b.run_phase_b_for_page, "ignore_review_warnings"
-                ):
-                    phase_b_kwargs["ignore_review_warnings"] = (
-                        ignore_review_warnings
-                    )
-                phase_b_result = phase_b.run_phase_b_for_page(
+                if _supports_parameter(phase_b.run_phase_b_for_page, "ignore_review_warnings"):
+                    phase_b_kwargs["ignore_review_warnings"] = ignore_review_warnings
+                return phase_b.run_phase_b_for_page(
                     metadata,
                     out_dir,
                     target_lang,
@@ -1544,34 +1621,25 @@ def run_translation_job(
                     provider,
                     **phase_b_kwargs,
                 )
-                if chapter_context is not None and rolling_state_enabled:
-                    chapter_context.write_json(context_path)
-            else:
-                # Compatibility for third-party/test Phase B adapters.
-                phase_b_kwargs = {}
-                if _supports_parameter(
-                    phase_b.run_phase_b_for_page, "ignore_review_warnings"
-                ):
-                    phase_b_kwargs["ignore_review_warnings"] = (
-                        ignore_review_warnings
-                    )
-                if focus_region_ids is not None and _supports_parameter(
-                    phase_b.run_phase_b_for_page, "focus_region_ids"
-                ):
-                    phase_b_kwargs["focus_region_ids"] = focus_region_ids
-                if focus_region_ids is not None and _supports_parameter(
-                    phase_b.run_phase_b_for_page, "focus_region_ids"
-                ):
-                    phase_b_kwargs["focus_region_ids"] = focus_region_ids
-                phase_b_result = phase_b.run_phase_b_for_page(
-                    metadata,
-                    out_dir,
-                    target_lang,
-                    style,
-                    provider,
-                    **phase_b_kwargs,
-                )
+            phase_b_kwargs = {}
+            if _supports_parameter(phase_b.run_phase_b_for_page, "ignore_review_warnings"):
+                phase_b_kwargs["ignore_review_warnings"] = ignore_review_warnings
+            if focus_region_ids is not None and _supports_parameter(phase_b.run_phase_b_for_page, "focus_region_ids"):
+                phase_b_kwargs["focus_region_ids"] = focus_region_ids
+            return phase_b.run_phase_b_for_page(
+                metadata,
+                out_dir,
+                target_lang,
+                style,
+                provider,
+                **phase_b_kwargs,
+            )
 
+        def _finalize_phase_b_item(index: int, item: _PreparedPage, phase_b_result) -> None:
+            metadata = item.metadata
+            progress = 0.50 + (index / max(event_total, 1)) * 0.50
+            if structured_enabled and chapter_context is not None and rolling_state_enabled:
+                chapter_context.write_json(context_path)
             page_diagnostics = _phase_b_diagnostics_payload(phase_b_result)
             if page_diagnostics is not None:
                 collected_page_diagnostics.append(page_diagnostics)
@@ -1589,18 +1657,10 @@ def run_translation_job(
                 preserved_count = max(0, len(metadata.regions) - translated_count)
                 if isinstance(page_diagnostics, dict):
                     diagnostic_counts = page_diagnostics.get("counts") or {}
-                    translated_count = int(
-                        diagnostic_counts.get("translated", translated_count)
-                    )
-                    eligible_count = int(
-                        diagnostic_counts.get("eligible", eligible_count)
-                    )
-                    review_count = int(
-                        diagnostic_counts.get("review", review_count)
-                    )
-                    preserved_count = int(
-                        diagnostic_counts.get("preserved", preserved_count)
-                    )
+                    translated_count = int(diagnostic_counts.get("translated", translated_count))
+                    eligible_count = int(diagnostic_counts.get("eligible", eligible_count))
+                    review_count = int(diagnostic_counts.get("review", review_count))
+                    preserved_count = int(diagnostic_counts.get("preserved", preserved_count))
                 job.events.put(JobEvent(type="translate_done", job_id=job.job_id, page=item.event_page, total=event_total, message=f"Dịch xong ({translated_count}/{eligible_count} đủ điều kiện · {review_count} review · {preserved_count} giữ gốc)", progress=min(0.98, progress + 0.35 / max(event_total, 1)), diagnostics=page_diagnostics, target_language=target_lang, job_kind="translate", chapter_state="running"))
                 job.events.put(JobEvent(type="render_started", job_id=job.job_id, page=item.event_page, total=event_total, message="Render text ...", progress=min(0.99, progress + 0.40 / max(event_total, 1)), target_language=target_lang, job_kind="translate", chapter_state="running"))
 
@@ -1627,6 +1687,41 @@ def run_translation_job(
                     chapter_state="running",
                 )
             )
+
+        collected_page_diagnostics: list[object] = []
+        can_parallelize_phase_b = (not structured_enabled or not rolling_state_enabled) and event_total > 1
+        if can_parallelize_phase_b:
+            max_workers = min(4, event_total)
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = {}
+                next_to_submit = 0
+                while next_to_submit < min(max_workers, event_total):
+                    futures[next_to_submit] = executor.submit(_run_phase_b_item, next_to_submit, prepared[next_to_submit])
+                    next_to_submit += 1
+                for index, item in enumerate(prepared):
+                    if job.cancelled:
+                        for pending in futures.values():
+                            pending.cancel()
+                        job.events.put(JobEvent(type="cancelled", job_id=job.job_id, page=item.event_page, total=event_total, message="Đã hủy", target_language=target_lang, job_kind="translate", chapter_state="partial"))
+                        return
+                    progress = 0.50 + (index / max(event_total, 1)) * 0.50
+                    if item.metadata.regions:
+                        job.events.put(JobEvent(type="translate_started", job_id=job.job_id, page=item.event_page, total=event_total, message=f"Phase B · dịch [{provider}] ...", progress=progress, page_name=item.page_label, page_id=item.metadata.page_id, target_language=target_lang, job_kind="translate", chapter_state="running"))
+                    phase_b_result = futures.pop(index).result()
+                    if not job.cancelled and next_to_submit < event_total:
+                        futures[next_to_submit] = executor.submit(_run_phase_b_item, next_to_submit, prepared[next_to_submit])
+                        next_to_submit += 1
+                    _finalize_phase_b_item(index, item, phase_b_result)
+        else:
+            for index, item in enumerate(prepared):
+                if job.cancelled:
+                    job.events.put(JobEvent(type="cancelled", job_id=job.job_id, page=item.event_page, total=event_total, message="Đã hủy", target_language=target_lang, job_kind="translate", chapter_state="partial"))
+                    return
+                progress = 0.50 + (index / max(event_total, 1)) * 0.50
+                if item.metadata.regions:
+                    job.events.put(JobEvent(type="translate_started", job_id=job.job_id, page=item.event_page, total=event_total, message=f"Phase B · dịch [{provider}] ...", progress=progress, page_name=item.page_label, page_id=item.metadata.page_id, target_language=target_lang, job_kind="translate", chapter_state="running"))
+                phase_b_result = _run_phase_b_item(index, item)
+                _finalize_phase_b_item(index, item, phase_b_result)
 
         completed_event = {
             "type": "completed",

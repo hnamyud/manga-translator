@@ -1,11 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Eraser, Hand, Paintbrush, Redo2, RotateCcw, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { usePageMetadataEditor } from "@/hooks/use-page-metadata-editor";
 import { RegionFieldsEditor } from "@/components/region-fields-editor";
+import { InpaintBrushTool, InpaintMaskOverlay, InpaintMaskOverlayHandle } from "@/components/inpaint-mask-overlay";
 import {
   imageUrl,
+  inpaintCustomMask,
   PageArtifacts,
   PageResult,
   Provider,
@@ -117,6 +120,11 @@ const { t } = useI18n();
   const [landscape, setLandscape] = useState(false);
   const [split, setSplit] = useState(0.66);
   const [focusIds, setFocusIds] = useState<string[]>([]);
+  const [brushTool, setBrushTool] = useState<InpaintBrushTool>("pan");
+  const [brushSize, setBrushSize] = useState(24);
+  const [strokeCount, setStrokeCount] = useState(0);
+  const [applyingBrush, setApplyingBrush] = useState(false);
+  const overlayRef = useRef<InpaintMaskOverlayHandle>(null);
   const {
     metadata,
     artifacts: localArtifacts,
@@ -136,7 +144,54 @@ const { t } = useI18n();
     updateJsonField,
     saveMetadata,
     regenerate,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
+    applyExternalArtifacts,
   } = editor;
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [undo, redo]);
+
+  async function handleApplyBrush() {
+    const pngBase64 = overlayRef.current?.exportPngBase64();
+    if (!pngBase64 || brushTool === "pan") return;
+    setApplyingBrush(true);
+    try {
+      const res = await inpaintCustomMask({
+        folder_path: folderPath,
+        page_id: pageId,
+        target_lang: targetLanguage,
+        mask_png_base64: pngBase64,
+        mode: brushTool === "restore" ? "restore" : "inpaint",
+      });
+      applyExternalArtifacts(res.artifacts);
+      overlayRef.current?.clear();
+      toast.success(
+        brushTool === "restore" ? t("inpaintBrush.restored") : t("inpaintBrush.applied"),
+      );
+    } catch (exc) {
+      toast.error(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setApplyingBrush(false);
+    }
+  }
 
   const previewOptions = buildPreviewOptions(localArtifacts, [
     "source",
@@ -193,7 +248,7 @@ async function handleRegenerate(focusRegionIds?: string[]) {
     );
   }
 
-  const busy = running || saving || regenerating || !metadata || hasJsonErrors;
+  const busy = running || saving || regenerating || applyingBrush || !metadata || hasJsonErrors;
 
   return (
     <WorkbenchSplit
@@ -207,6 +262,55 @@ async function handleRegenerate(focusRegionIds?: string[]) {
           imageUrlFn={(path) => `${imageUrl(path)}&v=${artifactVersion}`}
           emptyMessage={t("inpaint.previewEmpty")}
           onAspectChange={(ratio) => setLandscape(ratio > 1)}
+          panDisabled={brushTool !== "pan"}
+          toolbarExtra={
+            <div className="flex flex-wrap items-center gap-1">
+              <Button type="button" size="xs" variant={brushTool === "pan" ? "secondary" : "ghost"} onClick={() => setBrushTool("pan")} title={t("inpaintBrush.pan")}>
+                <Hand className="size-3" />
+              </Button>
+              <Button type="button" size="xs" variant={brushTool === "inpaint" ? "secondary" : "ghost"} onClick={() => setBrushTool("inpaint")} title={t("inpaintBrush.inpaint")}>
+                <Paintbrush className="size-3" />
+                <span className="hidden sm:inline">{t("inpaintBrush.inpaint")}</span>
+              </Button>
+              <Button type="button" size="xs" variant={brushTool === "restore" ? "secondary" : "ghost"} onClick={() => setBrushTool("restore")} title={t("inpaintBrush.restore")}>
+                <Eraser className="size-3" />
+                <span className="hidden sm:inline">{t("inpaintBrush.restore")}</span>
+              </Button>
+              {brushTool !== "pan" ? (
+                <>
+                  <input
+                    type="range"
+                    min={6}
+                    max={96}
+                    value={brushSize}
+                    onChange={(e) => setBrushSize(Number(e.target.value))}
+                    aria-label={t("inpaintBrush.size")}
+                    className="w-16 accent-primary"
+                  />
+                  <span className="font-mono text-[10px] text-muted-foreground w-7">{brushSize}px</span>
+                  <Button type="button" size="xs" variant="ghost" disabled={strokeCount === 0 || applyingBrush} onClick={() => overlayRef.current?.undoStroke()} title={t("inpaintBrush.undoStroke")}>
+                    <RotateCcw className="size-3" />
+                  </Button>
+                  <Button type="button" size="xs" variant="ghost" disabled={strokeCount === 0 || applyingBrush} onClick={() => overlayRef.current?.clear()} title={t("inpaintBrush.clear")}>
+                    <Trash2 className="size-3" />
+                  </Button>
+                  <Button type="button" size="xs" disabled={strokeCount === 0 || busy} onClick={() => void handleApplyBrush()}>
+                    {applyingBrush ? t("common.loading") : t("inpaintBrush.apply")}
+                  </Button>
+                </>
+              ) : null}
+            </div>
+          }
+          renderOverlay={({ natural, scale }) => (
+            <InpaintMaskOverlay
+              ref={overlayRef}
+              natural={natural}
+              scale={scale}
+              tool={brushTool}
+              brushSize={brushSize}
+              onStrokeCountChange={setStrokeCount}
+            />
+          )}
         />
       }
       inspector={
@@ -217,7 +321,9 @@ async function handleRegenerate(focusRegionIds?: string[]) {
             <p className="mt-1 text-xs text-muted-foreground">{t("inpaint.regionSummary", { count: regions.length })}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-<Button size="sm" variant="outline" onClick={() => void handleSave()} disabled={busy}>
+<Button type="button" size="icon-sm" variant="ghost" onClick={undo} disabled={!canUndo || busy} aria-label={t("common.undo")} title={t("common.undo")}><Undo2 className="size-3.5" /></Button>
+            <Button type="button" size="icon-sm" variant="ghost" onClick={redo} disabled={!canRedo || busy} aria-label={t("common.redo")} title={t("common.redo")}><Redo2 className="size-3.5" /></Button>
+            <Button size="sm" variant="outline" onClick={() => void handleSave()} disabled={busy}>
               {running ? t("inpaint.batchRunning") : saving ? t("common.saving") : t("inpaint.saveMetadata")}
             </Button>
             <Button size="sm" onClick={() => void handleRegenerate()} disabled={busy}>

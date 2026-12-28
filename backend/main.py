@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import Thread
 
 import cv2
-from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from PIL import Image, ImageDraw, ImageFont
@@ -38,11 +38,19 @@ from backend.jobs import (
 from backend.jobs import get_output_dir
 from backend.jobs import run_translation_job as run_job
 from backend import folder_picker
-from backend.projects import list_projects, open_project, project_warning, record_render, rendered_path, resolve_project_dir, source_matches_saved_originals
+from backend.projects import delete_project, list_projects, open_project, project_warning, record_render, rendered_path, resolve_project_dir, source_matches_saved_originals
 from backend.schemas import (
+    ChapterReviewQueueResponse,
+    ChapterUsageResponse,
     ExportRequest,
     ExportResponse,
+    InpaintMaskRequest,
+    OcrRegionRequest,
+    OcrRegionResponse,
     RegeneratePageRequest,
+    RetranslateRegionRequest,
+    RetranslateRegionResponse,
+    ReviewQueueItem,
     RedetectPageRequest,
     SavePageMetadataRequest,
     SaveChapterContextRequest,
@@ -689,9 +697,11 @@ def _page_artifacts(
 async def lifespan(_app: FastAPI):
     try:
         cfg = config.load()
-        from pipeline.state import start_iopaint_background
+        inpaint_engine = str((cfg.get("inpaint") or {}).get("engine", "iopaint_lama"))
+        if inpaint_engine != "aot":
+            from pipeline.state import start_iopaint_background
 
-        start_iopaint_background(preferred_port=cfg.get("iopaint_port", 8081))
+            start_iopaint_background(preferred_port=cfg.get("iopaint_port", 8081))
     except Exception:
         logger.exception("iopaint startup failed")
     yield
@@ -730,6 +740,25 @@ def projects_open(selection: ProjectOpenRequest) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@app.delete("/api/projects/{project_id}")
+def projects_delete(project_id: str) -> dict[str, str]:
+    try:
+        delete_project(
+            project_id, get_output_dir(),
+            deletion_guard=lambda directory: job_manager.idle_chapter(str(directory.resolve())),
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OSError as exc:
+        logger.exception("Project deletion failed: %s", project_id)
+        raise HTTPException(status_code=500, detail="Không thể xóa toàn bộ output. Đóng các file đang mở rồi thử lại.") from exc
+    return {"deleted": project_id}
+
+
 @app.post("/api/system/pick-folder")
 def pick_folder(request: Request, selection: FolderPickerRequest | None = Body(default=None)) -> dict[str, str | None]:
     if (
@@ -751,7 +780,7 @@ def meta() -> dict[str, list[str]]:
         "providers": ["anthropic", "google", "openai"],
         "styles": list(STYLE_PROMPTS.keys()),
         "image_extensions": [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"],
-        "export_formats": ["ZIP", "CBZ"],
+        "export_formats": ["ZIP", "CBZ", "PDF"],
     }
 
 
@@ -1216,8 +1245,17 @@ async def progress_ws(websocket: WebSocket, job_id: str) -> None:
 @app.post("/api/export", response_model=ExportResponse)
 def export_result(request: ExportRequest) -> ExportResponse:
     try:
+        export_kwargs: dict[str, object] = {}
+        params = inspect.signature(export_archive_with_summary).parameters
+        if "image_format" in params:
+            export_kwargs["image_format"] = request.image_format
+        if "image_quality" in params:
+            export_kwargs["image_quality"] = request.image_quality
         result = export_archive_with_summary(
-            request.folder_path, request.format, request.target_lang
+            request.folder_path,
+            request.format,
+            request.target_lang,
+            **export_kwargs,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1788,3 +1826,428 @@ semantic_qa_fail_closed=bool(qa_settings.get("fail_closed", True)),
 def download_file(path: str) -> FileResponse:
     file_path = _safe_path(path)
     return FileResponse(str(file_path), filename=file_path.name)
+
+
+class InpaintMaskResponse(BaseModel):
+    artifacts: PageArtifactsResponse
+    mode: str
+
+
+@app.get("/api/chapters/usage", response_model=ChapterUsageResponse)
+def get_chapter_usage(folder_path: str) -> ChapterUsageResponse:
+    from pipeline.usage import read_chapter_usage
+
+    chapter_dir = _chapter_dir_for(folder_path)
+    return ChapterUsageResponse(**read_chapter_usage(chapter_dir))
+
+
+@app.get("/api/chapters/review-queue", response_model=ChapterReviewQueueResponse)
+def get_chapter_review_queue(
+    folder_path: str,
+    target_lang: str = "vi",
+) -> ChapterReviewQueueResponse:
+    target = _target_language_or_422(target_lang)
+    chapter_dir = _chapter_dir_for(folder_path)
+    metadata_dir = chapter_dir / "metadata"
+    if not metadata_dir.is_dir():
+        return ChapterReviewQueueResponse()
+
+    manifest = _read_page_manifest(chapter_dir)
+    entries: list[tuple[int, str, str]] = []
+    if manifest and isinstance(manifest.get("pages"), list):
+        for idx, raw_entry in enumerate(manifest["pages"]):
+            if not isinstance(raw_entry, dict):
+                continue
+            pid = str(raw_entry.get("page_id") or "")
+            name = str(raw_entry.get("output_name") or raw_entry.get("source_filename") or pid)
+            if pid and re.fullmatch(r"[A-Za-z0-9_-]+", pid):
+                entries.append((idx, pid, name))
+    else:
+        for idx, meta_path in enumerate(sorted(metadata_dir.glob("*.json"))):
+            entries.append((idx, meta_path.stem, f"{meta_path.stem}.png"))
+
+    items: list[ReviewQueueItem] = []
+    pages_seen: set[str] = set()
+    for page_index, page_id, page_name in entries:
+        meta_path = metadata_dir / f"{page_id}.json"
+        if not meta_path.is_file():
+            continue
+        try:
+            meta = PageMetadata.read_json(meta_path)
+        except (OSError, TypeError, ValueError):
+            continue
+        for region in meta.regions:
+            reasons = sorted(effective_review_reasons_for_target(region, target))
+            needs_review = bool(reasons) or (
+                region.processing_state == "review" and not region.review_reasons
+            )
+            if not needs_review:
+                continue
+            pages_seen.add(page_id)
+            bbox_raw = getattr(region, "bbox", None)
+            bbox_list = [int(v) for v in bbox_raw] if bbox_raw and len(bbox_raw) == 4 else []
+            items.append(
+                ReviewQueueItem(
+                    page_index=page_index,
+                    page_id=page_id,
+                    page_name=page_name,
+                    region_id=str(region.id),
+                    numeric_id=getattr(region, "numeric_id", None),
+                    type=str(region.type or "dialogue"),
+                    source_text=str(region.source_text or ""),
+                    translated_text=str((region.translations or {}).get(target) or ""),
+                    review_reasons=reasons,
+                    bbox=bbox_list,
+                )
+            )
+    return ChapterReviewQueueResponse(
+        total_review_regions=len(items),
+        pages_with_review=len(pages_seen),
+        items=items,
+    )
+
+
+def _safe_import_stem(filename: str) -> str:
+    stem = Path(filename or "chapter").stem
+    cleaned = re.sub(r"[^A-Za-z0-9._\- ]+", "_", stem).strip(" ._")
+    return cleaned[:80] or "imported_chapter"
+
+
+def _is_safe_zip_member(member_name: str) -> bool:
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    if not member_name or member_name.endswith("/"):
+        return False
+    posix = PurePosixPath(member_name)
+    win = PureWindowsPath(member_name)
+    if posix.is_absolute() or win.is_absolute() or win.drive:
+        return False
+    if any(part == ".." for part in posix.parts) or any(part == ".." for part in win.parts):
+        return False
+    if "__MACOSX" in posix.parts:
+        return False
+    name = posix.name
+    if not name or name.startswith("."):
+        return False
+    return True
+
+
+@app.post("/api/projects/import-archive")
+async def import_project_archive(file: UploadFile = File(...)) -> dict:
+    import zipfile
+
+    allowed_exts = {".cbz", ".zip", ".pdf"}
+    image_exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff"}
+    filename = Path(file.filename or "").name
+    ext = Path(filename).suffix.lower()
+    if ext not in allowed_exts:
+        raise HTTPException(
+            status_code=422,
+            detail="Only .cbz, .zip, and .pdf archives are supported.",
+        )
+
+    raw_bytes = await file.read()
+    max_bytes = 500 * 1024 * 1024
+    if not raw_bytes:
+        raise HTTPException(status_code=422, detail="Uploaded file is empty.")
+    if len(raw_bytes) > max_bytes:
+        raise HTTPException(status_code=413, detail="Archive exceeds 500 MB limit.")
+
+    imports_root = (config.get_data_dir() / "imports").resolve()
+    imports_root.mkdir(parents=True, exist_ok=True)
+    base_name = _safe_import_stem(filename)
+    dest_dir = imports_root / base_name
+    counter = 2
+    while dest_dir.exists():
+        dest_dir = imports_root / f"{base_name}-{counter}"
+        counter += 1
+    _ensure_within(imports_root, dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    extracted = 0
+    max_pages = 500
+    try:
+        if ext in {".zip", ".cbz"}:
+            try:
+                zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+            except zipfile.BadZipFile as exc:
+                raise HTTPException(status_code=422, detail="Invalid ZIP/CBZ archive.") from exc
+            with zf:
+                members = []
+                total_uncompressed = 0
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    if not _is_safe_zip_member(info.filename):
+                        posix_name = info.filename.replace("\\", "/")
+                        if ".." in posix_name.split("/") or posix_name.startswith("/") or re.match(r"^[A-Za-z]:", posix_name):
+                            raise HTTPException(
+                                status_code=422,
+                                detail=f"Unsafe archive path rejected: {info.filename}",
+                            )
+                        continue
+                    member_ext = Path(info.filename).suffix.lower()
+                    if member_ext not in image_exts:
+                        continue
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > max_bytes:
+                        raise HTTPException(status_code=413, detail="Extracted archive exceeds 500 MB limit.")
+                    members.append(info)
+                members.sort(key=lambda info: _natural_name_key(Path(info.filename)))
+                if len(members) > max_pages:
+                    raise HTTPException(status_code=422, detail=f"Archive exceeds {max_pages} pages limit.")
+                for idx, info in enumerate(members, start=1):
+                    member_ext = Path(info.filename).suffix.lower()
+                    out_file = _ensure_within(dest_dir, dest_dir / f"{idx:03d}{member_ext}")
+                    with zf.open(info, "r") as src, out_file.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    extracted += 1
+        elif ext == ".pdf":
+            try:
+                import pypdfium2 as pdfium
+            except ImportError as exc:
+                raise HTTPException(status_code=503, detail="PDF import dependency (pypdfium2) is not installed.") from exc
+            tmp_pdf = None
+            doc = None
+            try:
+                with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                    tf.write(raw_bytes)
+                    tmp_pdf = Path(tf.name)
+                doc = pdfium.PdfDocument(str(tmp_pdf))
+                page_count = len(doc)
+                if page_count > max_pages:
+                    raise HTTPException(status_code=422, detail=f"PDF exceeds {max_pages} pages limit.")
+                for idx in range(page_count):
+                    page = doc[idx]
+                    bitmap = page.render(scale=2.0)
+                    pil_img = bitmap.to_pil().convert("RGB")
+                    out_file = _ensure_within(dest_dir, dest_dir / f"{idx + 1:03d}.png")
+                    pil_img.save(out_file, "PNG")
+                    pil_img.close()
+                    extracted += 1
+            except HTTPException:
+                raise
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail=f"Could not read PDF: {exc}") from exc
+            finally:
+                if doc is not None:
+                    doc.close()
+                if tmp_pdf is not None:
+                    tmp_pdf.unlink(missing_ok=True)
+
+        if extracted == 0:
+            raise HTTPException(status_code=422, detail="No supported image pages found in archive.")
+
+        return open_project(str(dest_dir), get_output_dir())
+    except Exception:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise
+
+
+@app.post("/api/pages/retranslate-region", response_model=RetranslateRegionResponse)
+def retranslate_region_endpoint(request: RetranslateRegionRequest) -> RetranslateRegionResponse:
+    from pipeline.translate import retranslate_single_region
+    from pipeline.usage import usage_scope
+
+    chapter_dir = _chapter_dir_for(request.folder_path)
+    page_id = _safe_segment(request.page_id, "page_id")
+    target_lang = _target_language_or_422(request.target_lang)
+    _require_page_mutable(request.folder_path, page_id)
+    metadata = _read_page_metadata(chapter_dir, page_id)
+    target_region = next(
+        (region for region in metadata.regions if str(region.id) == str(request.region_id)),
+        None,
+    )
+    if target_region is None:
+        raise HTTPException(status_code=404, detail=f"Region not found: {request.region_id}")
+    try:
+        with usage_scope(chapter_dir=chapter_dir, stage="retranslate"):
+            translated_text = retranslate_single_region(
+                metadata,
+                request.region_id,
+                target_lang=target_lang,
+                style=request.style,
+                provider=request.provider,
+                instruction=request.instruction,
+                source_lang=request.source_lang,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Re-translate failed: {exc}") from exc
+
+    target_region.translations[target_lang] = translated_text
+    revoke_review_approval(target_region, target_lang)
+    target_region.translation_segments.pop(target_lang, None)
+    target_region.translation_diagnostics.pop(target_lang, None)
+    if not any(
+        diag.get("status") == "translation_invalid"
+        for diag in target_region.translation_diagnostics.values()
+    ):
+        target_region.remove_review_reason("translation_invalid")
+    render = dict(target_region.render or {})
+    render["status"] = "pending_render"
+    render.pop("reject_reason", None)
+    target_region.render = render
+    metadata.write_json(_metadata_path(chapter_dir, page_id))
+
+    return RetranslateRegionResponse(
+        region_id=str(target_region.id),
+        target_lang=target_lang,
+        translated_text=translated_text,
+        metadata=metadata.to_dict(),
+    )
+
+
+@app.post("/api/pages/ocr-region", response_model=OcrRegionResponse)
+def ocr_region_endpoint(request: OcrRegionRequest) -> OcrRegionResponse:
+    from pipeline.models import Region
+    from pipeline.ocr import recognize_regions
+
+    chapter_dir = _chapter_dir_for(request.folder_path)
+    page_id = _safe_segment(request.page_id, "page_id")
+    metadata = _read_page_metadata(chapter_dir, page_id)
+    work_dir = chapter_dir / "work"
+    source_path = _ensure_within(work_dir, Path(metadata.image_path))
+    if not source_path.is_file():
+        raise HTTPException(status_code=404, detail="Source work image not found")
+
+    image = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
+    if image is None:
+        raise HTTPException(status_code=500, detail="Could not read source image")
+    h, w = image.shape[:2]
+    x1, y1, x2, y2 = [int(v) for v in request.bbox]
+    x1 = max(0, min(w - 1, x1))
+    y1 = max(0, min(h - 1, y1))
+    x2 = max(0, min(w, x2))
+    y2 = max(0, min(h, y2))
+    if x2 - x1 < 4 or y2 - y1 < 4:
+        raise HTTPException(status_code=422, detail="Bounding box is too small.")
+
+    region = Region(
+        id="crop",
+        numeric_id=1,
+        type="dialogue",
+        bbox=[x1, y1, x2, y2],
+        text_boxes=[[x1, y1, x2, y2]],
+    )
+    try:
+        recognized = recognize_regions(image, [region], source_lang=request.source_lang)
+        target = recognized[0] if recognized else region
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"OCR failed: {exc}") from exc
+    return OcrRegionResponse(
+        source_text=str(target.source_text or ""),
+        confidence=float(target.confidence or 0.0),
+    )
+
+
+@app.post("/api/pages/inpaint-mask", response_model=InpaintMaskResponse)
+def inpaint_custom_mask_endpoint(request: InpaintMaskRequest) -> InpaintMaskResponse:
+    import base64
+    import numpy as np
+    from pipeline.inpaint import inpaint_custom_mask
+
+    chapter_dir = _chapter_dir_for(request.folder_path)
+    page_id = _safe_segment(request.page_id, "page_id")
+    target_lang = _target_language_or_422(request.target_lang)
+    _require_page_mutable(request.folder_path, page_id)
+    metadata = _read_page_metadata(chapter_dir, page_id)
+
+    work_dir = chapter_dir / "work"
+    source_path = _ensure_within(work_dir, Path(metadata.image_path))
+    if not source_path.is_file():
+        raise HTTPException(status_code=404, detail="Source work image not found")
+    source_image = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
+    if source_image is None:
+        raise HTTPException(status_code=500, detail="Could not read source image")
+    h, w = source_image.shape[:2]
+
+    clean_dir = chapter_dir / "clean_pages"
+    clean_path = _ensure_within(clean_dir, clean_dir / f"{page_id}.png")
+    if clean_path.is_file():
+        current_clean = cv2.imread(str(clean_path), cv2.IMREAD_COLOR)
+        if current_clean is None or current_clean.shape[:2] != (h, w):
+            current_clean = source_image.copy()
+    else:
+        current_clean = source_image.copy()
+
+    raw_b64 = request.mask_png_base64.strip()
+    if "," in raw_b64:
+        raw_b64 = raw_b64.split(",", 1)[1]
+    try:
+        mask_bytes = base64.b64decode(raw_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Invalid base64 mask image.") from exc
+
+    decoded = cv2.imdecode(np.frombuffer(mask_bytes, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    if decoded is None:
+        raise HTTPException(status_code=422, detail="Could not decode mask PNG.")
+    if decoded.ndim == 3 and decoded.shape[2] == 4:
+        alpha = decoded[:, :, 3]
+        gray = cv2.cvtColor(decoded[:, :, :3], cv2.COLOR_BGR2GRAY)
+        raw_mask = np.maximum(alpha, gray) if np.any(alpha > 0) and not np.all(alpha == 255) else gray
+    elif decoded.ndim == 3:
+        raw_mask = cv2.cvtColor(decoded, cv2.COLOR_BGR2GRAY)
+    else:
+        raw_mask = decoded
+
+    if raw_mask.shape[:2] != (h, w):
+        raw_mask = cv2.resize(raw_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+    brush_mask = (raw_mask > 32).astype(np.uint8) * 255
+    if not np.any(brush_mask):
+        raise HTTPException(status_code=422, detail="Mask stroke is empty.")
+
+    if request.mode == "restore":
+        updated_clean = current_clean.copy()
+        updated_clean[brush_mask > 0] = source_image[brush_mask > 0]
+    else:
+        updated_clean = inpaint_custom_mask(current_clean, brush_mask)
+
+    clean_dir.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(clean_path), updated_clean):
+        raise HTTPException(status_code=500, detail="Could not write clean image")
+
+    debug_dir = chapter_dir / "debug"
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    mask_debug_path = debug_dir / f"{page_id}_mask.png"
+    existing_mask = (
+        cv2.imread(str(mask_debug_path), cv2.IMREAD_GRAYSCALE)
+        if mask_debug_path.is_file()
+        else None
+    )
+    if existing_mask is None or existing_mask.shape[:2] != (h, w):
+        existing_mask = np.zeros((h, w), dtype=np.uint8)
+    merged_mask = (
+        cv2.bitwise_and(existing_mask, cv2.bitwise_not(brush_mask))
+        if request.mode == "restore"
+        else cv2.bitwise_or(existing_mask, brush_mask)
+    )
+    cv2.imwrite(str(mask_debug_path), merged_mask)
+    cv2.imwrite(str(debug_dir / f"{page_id}_clean.png"), updated_clean)
+
+    metadata.clean_image_path = str(clean_path)
+    safe_base, final_regions, preserved_mask = _safe_render_base(
+        source_image, updated_clean, metadata, target_lang, None
+    )
+    rendered = (
+        _render_with_obstacles(
+            safe_base, final_regions, target_lang, metadata.regions
+        )
+        if final_regions
+        else source_image.copy()
+    )
+    if preserved_mask is not None:
+        rendered[preserved_mask > 0] = source_image[preserved_mask > 0]
+
+    final_dir = chapter_dir / target_lang
+    final_path = _ensure_within(final_dir, final_dir / f"{page_id}.png")
+    final_dir.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(final_path), rendered)
+    metadata.write_json(_metadata_path(chapter_dir, page_id))
+    record_render(chapter_dir, page_id, target_lang)
+
+    return InpaintMaskResponse(
+        artifacts=_page_artifacts(chapter_dir, page_id, request.folder_path, target_lang),
+        mode=request.mode,
+    )

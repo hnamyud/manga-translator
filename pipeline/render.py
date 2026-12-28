@@ -12,6 +12,7 @@ import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -58,6 +59,181 @@ DUPLICATE_INK_REJECT_REASON = "duplicate_ink"
 # its render: if the planner cannot seat every segment separately, the legacy
 # path draws the joined text as before.
 MULTI_SEGMENT_OPT_IN_KEY = "multi_segment_opt_in"
+
+_VALID_BUBBLE_STYLES = frozenset({"normal", "shout", "thought", "narration_box"})
+_INTENSE_SHOUT_MARKERS = ("!!", "!?", "?!", "！？", "？！", "！！")
+
+
+@dataclass(frozen=True, slots=True)
+class BubbleStyleSpec:
+    style: Literal["normal", "shout", "thought", "narration_box"]
+    preferred_role: Literal["dialogue", "narration"]
+    extra_stroke_em: float = 0.0
+    shear_x: float = 0.0
+    uppercase_emphasis: bool = False
+    target_occupancy: float | None = None
+
+
+_STYLE_SPECS: dict[str, BubbleStyleSpec] = {
+    "normal": BubbleStyleSpec("normal", "dialogue"),
+    "shout": BubbleStyleSpec(
+        "shout",
+        "dialogue",
+        extra_stroke_em=0.032,
+        uppercase_emphasis=True,
+        target_occupancy=0.76,
+    ),
+    "thought": BubbleStyleSpec(
+        "thought",
+        "dialogue",
+        shear_x=0.14,
+    ),
+    "narration_box": BubbleStyleSpec("narration_box", "narration"),
+}
+
+
+def _largest_region_contour(region, image_shape: tuple[int, ...]) -> tuple[np.ndarray | None, bool]:
+    """Return (largest_contour, from_authoritative_mask) for bubble style analysis."""
+    if getattr(region, "geometry_mask", None) is not None:
+        try:
+            from pipeline.bubble_segmentation import region_geometry_mask
+
+            mask = region_geometry_mask(image_shape, region, allow_legacy_polygon=False)
+            if mask is not None and np.any(mask):
+                contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                if contours:
+                    return max(contours, key=cv2.contourArea), True
+        except Exception:
+            pass
+    polygon = tuple(getattr(region, "polygon", ()) or ())
+    if bool(getattr(region, "geometry_verified", False)) and len(polygon) >= 5:
+        contour = np.asarray(polygon, dtype=np.int32).reshape((-1, 1, 2))
+        if cv2.contourArea(contour) > 0:
+            return contour, False
+    return None, False
+
+
+def _is_parenthesized_thought(text: str) -> bool:
+    stripped = text.strip()
+    if len(stripped) < 3:
+        return False
+    return (
+        (stripped.startswith("(") and stripped.endswith(")"))
+        or (stripped.startswith("（") and stripped.endswith("）"))
+        or (stripped.startswith("『") and stripped.endswith("』"))
+    )
+
+
+def classify_bubble_style(
+    region,
+    image_shape: tuple[int, ...],
+    text: str = "",
+) -> BubbleStyleSpec:
+    """Classify dialogue bubble emotion/geometry for typography emphasis."""
+    render_meta = getattr(region, "render", {}) or {}
+    override = str(render_meta.get("bubble_style") or "").strip().lower()
+    if override in _VALID_BUBBLE_STYLES:
+        return _STYLE_SPECS[override]
+
+    if getattr(region, "type", "dialogue") == "ambient":
+        return _STYLE_SPECS["narration_box"]
+
+    contour, from_auth_mask = _largest_region_contour(region, image_shape)
+    solidity = 1.0
+    perimeter_ratio = 1.0
+    is_spiky = False
+    is_scalloped = False
+    is_rect_box = False
+    if contour is not None:
+        area = float(cv2.contourArea(contour))
+        perimeter = float(cv2.arcLength(contour, True))
+        hull = cv2.convexHull(contour)
+        hull_area = float(cv2.contourArea(hull))
+        hull_perimeter = float(cv2.arcLength(hull, True))
+        if area > 0 and hull_area > 0 and hull_perimeter > 0:
+            solidity = area / hull_area
+            # Smooth pixel-staircase noise on rasterized masks before comparing
+            # perimeter ratios so calm oval bubbles are not misread as spiky.
+            smoothed = cv2.approxPolyDP(contour, 0.015 * perimeter, True)
+            smoothed_perimeter = float(cv2.arcLength(smoothed, True))
+            perimeter_ratio = smoothed_perimeter / hull_perimeter
+            is_spiky = solidity < 0.82 or perimeter_ratio > 1.28
+            is_scalloped = (1.08 <= perimeter_ratio <= 1.28) and solidity >= 0.85
+            is_rect_box = False
+
+    source_text = str(getattr(region, "source_text", "") or "").strip()
+    target_text = str(text or "").strip()
+    combined = f"{source_text} {target_text}"
+    has_intense_shout = any(marker in combined for marker in _INTENSE_SHOUT_MARKERS)
+    has_excl_or_q = any(ch in combined for ch in ("!", "！", "?", "？", "☆", "♡"))
+    trailing_ellipsis = (
+        target_text.endswith(("...", "…"))
+        or source_text.endswith(("...", "…", "．．．"))
+    )
+    is_thought_text = (
+        not has_intense_shout
+        and (
+            _is_parenthesized_thought(source_text)
+            or _is_parenthesized_thought(target_text)
+            or (trailing_ellipsis and not has_excl_or_q and len(target_text or source_text) >= 6)
+        )
+    )
+
+    if is_spiky or has_intense_shout:
+        return _STYLE_SPECS["shout"]
+    if is_rect_box:
+        return _STYLE_SPECS["narration_box"]
+    if is_thought_text or (is_scalloped and not has_excl_or_q):
+        return _STYLE_SPECS["thought"]
+    return _STYLE_SPECS["normal"]
+
+
+def detect_text_angle(image: np.ndarray, region) -> float:
+    """Estimate tilt angle (degrees) for tilted ambient signage; returns 0.0 if flat."""
+    if image is None or image.size == 0 or getattr(region, "type", "") != "ambient":
+        return 0.0
+    boxes = tuple(getattr(region, "text_boxes", ()) or ())
+    if not boxes:
+        return 0.0
+    h, w = image.shape[:2]
+    x1 = max(0, min(int(b[0]) for b in boxes))
+    y1 = max(0, min(int(b[1]) for b in boxes))
+    x2 = min(w, max(int(b[2]) for b in boxes))
+    y2 = min(h, max(int(b[3]) for b in boxes))
+    if x2 - x1 < 12 or y2 - y1 < 12:
+        return 0.0
+    crop = image[y1:y2, x1:x2]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    median = float(np.median(gray))
+    p98 = float(np.percentile(gray, 98.0))
+    if median < 140.0 and p98 - median >= 45.0:
+        ink = np.where(gray >= max(190.0, median + 45.0), 255, 0).astype(np.uint8)
+    elif median > 200.0:
+        ink = np.where(gray < 180, 255, 0).astype(np.uint8)
+    else:
+        _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    pts = cv2.findNonZero(ink)
+    if pts is None or len(pts) < 40:
+        return 0.0
+    (_cx, _cy), (rw, rh), raw_angle = cv2.minAreaRect(pts)
+    long_side = max(float(rw), float(rh))
+    short_side = max(1.0, min(float(rw), float(rh)))
+    if long_side / short_side < 1.6:
+        return 0.0
+    angle = float(raw_angle)
+    if rw < rh:
+        angle += 90.0
+    while angle > 90.0:
+        angle -= 180.0
+    while angle <= -90.0:
+        angle += 180.0
+    if not (6.0 <= abs(angle) <= 45.0):
+        return 0.0
+    aabb_area = float((x2 - x1) * (y2 - y1))
+    min_rect_area = float(rw * rh)
+    if min_rect_area >= 0.78 * aabb_area:
+        return 0.0
+    return round(angle, 2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +335,9 @@ def _text_width(
             fallback_by_glyph,
         )
         return bbox[2] - bbox[0]
+    if "\n" not in text and hasattr(font, "getbbox"):
+        bbox = font.getbbox(text)
+        return 0.0 if bbox is None else float(bbox[2] - bbox[0])
     left, _top, right, _bottom = draw.multiline_textbbox(
         (0, 0), text, font=font, spacing=_line_spacing(font), align="center"
     )
@@ -212,6 +391,8 @@ def _wrap_text_result(
     max_width: int,
     draw: ImageDraw.ImageDraw | None = None,
     fallback_by_glyph: dict[str, FontProfile] | None = None,
+    *,
+    width_cache: dict[str, float] | None = None,
 ) -> _WrapResult:
     """Wrap words while preserving user-supplied line breaks."""
     normalized = _normalize_text(text)
@@ -219,6 +400,21 @@ def _wrap_text_result(
         return _WrapResult(tuple(normalized.split("\n")))
 
     measure = draw or ImageDraw.Draw(Image.new("L", (1, 1), 0))
+    if width_cache is None:
+        width_cache = {}
+
+    def width_of(value: str) -> float:
+        cached = width_cache.get(value)
+        if cached is None:
+            cached = _text_width(
+                measure,
+                value,
+                font,
+                fallback_by_glyph,
+            )
+            width_cache[value] = cached
+        return cached
+
     lines: list[str] = []
     hard_splits = 0
 
@@ -231,15 +427,7 @@ def _wrap_text_result(
         current = ""
         for word in words:
             trial = f"{current} {word}".strip()
-            if (
-                _text_width(
-                    measure,
-                    trial,
-                    font,
-                    fallback_by_glyph,
-                )
-                <= max_width
-            ):
+            if width_of(trial) <= max_width:
                 current = trial
                 continue
 
@@ -247,15 +435,7 @@ def _wrap_text_result(
                 lines.append(current)
                 current = ""
 
-            if (
-                _text_width(
-                    measure,
-                    word,
-                    font,
-                    fallback_by_glyph,
-                )
-                <= max_width
-            ):
+            if width_of(word) <= max_width:
                 current = word
                 continue
 
@@ -402,6 +582,8 @@ def _fit_font_size_legacy(
     page_height: int,
     settings: dict | None = None,
     fallback_by_glyph: dict[str, FontProfile] | None = None,
+    size_range: tuple[int, int] | None = None,
+    stop_below_near_largest: bool = False,
 ) -> _LegacyFitSearch:
     """Fit legacy centered text with the configured page-relative scale.
 
@@ -423,10 +605,14 @@ def _fit_font_size_legacy(
         target = 0.65
     target = min(1.0, max(0.0, target))
 
+    start_size, end_size = size_range if size_range is not None else (max_size, min_size)
+    if start_size < end_size:
+        return _LegacyFitSearch(None, 0, min_size, max_size)
     measure = ImageDraw.Draw(Image.new("L", (1, 1), 0))
     candidates: list[_FitCandidate] = []
-    for size in range(max_size, min_size - 1, -1):
-        font = ImageFont.truetype(str(profile.path), size)
+    near_floor: int | None = None
+    for size in range(start_size, end_size - 1, -1):
+        font = _load_fallback_font(str(profile.path), size, profile.sha256)
         stroke_width = max(0, int(round(size * profile.stroke_em)))
         # Reserve the same 0.15 em boundary clearance used by the exact
         # raster validator.  This also scales the old fixed six-pixel padding
@@ -437,12 +623,14 @@ def _fit_font_size_legacy(
         if usable_w <= 0 or usable_h <= 0:
             continue
 
+        size_width_cache: dict[str, float] = {}
         wrapped = _wrap_text_result(
             text,
             font,
             usable_w,
             measure,
             fallback_by_glyph,
+            width_cache=size_width_cache,
         )
         if fallback_by_glyph:
             bbox = _mixed_multiline_bbox(
@@ -464,34 +652,36 @@ def _fit_font_size_legacy(
             )
         block_w = bbox[2] - bbox[0]
         block_h = bbox[3] - bbox[1]
-        if block_w > usable_w or block_h > usable_h:
-            continue
-
-        widths = [
-            _text_width(
-                measure,
-                line,
-                font,
-                fallback_by_glyph,
+        if block_w <= usable_w and block_h <= usable_h:
+            widths = [
+                size_width_cache[line] if line in size_width_cache else _text_width(
+                    measure,
+                    line,
+                    font,
+                    fallback_by_glyph,
+                )
+                for line in wrapped.lines
+            ]
+            widest = max(widths, default=0.0)
+            raggedness = sum((widest - width) ** 2 for width in widths) / max(
+                usable_w * usable_w, 1
             )
-            for line in wrapped.lines
-        ]
-        widest = max(widths, default=0.0)
-        raggedness = sum((widest - width) ** 2 for width in widths) / max(
-            usable_w * usable_w, 1
-        )
-        candidates.append(
-            _FitCandidate(
-                size=size,
-                font=font,
-                lines=wrapped.lines,
-                hard_splits=wrapped.hard_splits,
-                bbox=bbox,
-                raggedness=raggedness,
-                mode="legacy_horizontal",
-                occupancy=block_h / max(usable_h, 1),
+            candidates.append(
+                _FitCandidate(
+                    size=size,
+                    font=font,
+                    lines=wrapped.lines,
+                    hard_splits=wrapped.hard_splits,
+                    bbox=bbox,
+                    raggedness=raggedness,
+                    mode="legacy_horizontal",
+                    occupancy=block_h / max(usable_h, 1),
+                )
             )
-        )
+            if stop_below_near_largest and near_floor is None:
+                near_floor = max(end_size, int(np.ceil(size * 0.90)))
+        if near_floor is not None and size <= near_floor:
+            break
 
     if not candidates:
         return _LegacyFitSearch(None, 0, min_size, max_size)
@@ -698,7 +888,7 @@ def _fit_font_size_v2(
                     return evaluation_cache[size]
                 font = font_cache.get(size)
                 if font is None:
-                    font = ImageFont.truetype(str(profile.path), size)
+                    font = _load_fallback_font(str(profile.path), size, profile.sha256)
                     font_cache[size] = font
                 lines = _wrap_text_dp(
                     text,
@@ -804,19 +994,32 @@ def _fit_font_size_v2(
 
 def _largest_rectangle_in_mask(mask: np.ndarray) -> tuple[int, int, int, int] | None:
     """Return the largest axis-aligned non-zero rectangle in a binary mask."""
-    if mask.ndim != 2 or not np.any(mask):
+    if mask.ndim != 2:
         return None
+    binary = mask > 0
+    row_has = np.any(binary, axis=1)
+    if not np.any(row_has):
+        return None
+    col_has = np.any(binary, axis=0)
+    y0 = int(np.argmax(row_has))
+    y1 = int(binary.shape[0] - np.argmax(row_has[::-1]))
+    x0 = int(np.argmax(col_has))
+    x1 = int(binary.shape[1] - np.argmax(col_has[::-1]))
+    cropped = binary[y0:y1, x0:x1]
 
-    height, width = mask.shape
+    height, width = cropped.shape
     histogram = np.zeros(width, dtype=np.int32)
     best: tuple[int, int, int, int] | None = None
     best_key = (0, 0, 0, 0)
 
     for row in range(height):
-        histogram = np.where(mask[row] > 0, histogram + 1, 0)
+        histogram = np.where(cropped[row], histogram + 1, 0)
+        row_vals = histogram.tolist()
         stack: list[tuple[int, int]] = []
-        for column in range(width + 1):
-            current_height = int(histogram[column]) if column < width else 0
+        prev_height = 0
+        for column, current_height in enumerate(row_vals):
+            if current_height == prev_height:
+                continue
             start = column
             while stack and stack[-1][1] > current_height:
                 rect_start, rect_height = stack.pop()
@@ -834,8 +1037,22 @@ def _largest_rectangle_in_mask(mask: np.ndarray) -> tuple[int, int, int, int] | 
                 not stack or stack[-1][1] < current_height
             ):
                 stack.append((start, current_height))
+            prev_height = current_height
+        # Sentinel column = width with height = 0 to flush remaining stack.
+        while stack:
+            rect_start, rect_height = stack.pop()
+            rect_width = width - rect_start
+            rect_y = row - rect_height + 1
+            area = rect_width * rect_height
+            key = (area, rect_width, -rect_y, -rect_start)
+            if key > best_key:
+                best_key = key
+                best = (rect_start, rect_y, rect_width, rect_height)
 
-    return best
+    if best is None:
+        return None
+    rx, ry, rw, rh = best
+    return x0 + rx, y0 + ry, rw, rh
 
 
 def _rectangle_iou(
@@ -1049,7 +1266,7 @@ def _fallback_plan(
     return resolve_fallback_fonts(text, profile, role=role)
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=512)
 def _load_fallback_font(
     path: str,
     size: int,
@@ -1215,6 +1432,7 @@ def _draw_multiline_with_fallbacks(
     *,
     line_gap_em: float,
     stroke_width: int,
+    stroke_fill=None,
 ) -> None:
     """Draw a centered multiline block with a shared baseline per line."""
     x, y, width, height = box
@@ -1280,7 +1498,7 @@ def _draw_multiline_with_fallbacks(
                 font=run_font,
                 anchor="ls",
                 stroke_width=stroke_width,
-                stroke_fill=fill,
+                stroke_fill=fill if stroke_fill is None else stroke_fill,
             )
 
 
@@ -1293,6 +1511,7 @@ def _draw_multiline_centered(
     *,
     line_gap_em: float = 0.08,
     stroke_width: int = 0,
+    stroke_fill=None,
     fallback_by_glyph: dict[str, FontProfile] | None = None,
 ) -> None:
     """Measure and draw the exact same multiline block, centered in *box*."""
@@ -1306,6 +1525,7 @@ def _draw_multiline_centered(
             fallback_by_glyph,
             line_gap_em=line_gap_em,
             stroke_width=stroke_width,
+            stroke_fill=stroke_fill,
         )
         return
 
@@ -1334,7 +1554,7 @@ def _draw_multiline_centered(
         spacing=spacing,
         align="center",
         stroke_width=stroke_width,
-        stroke_fill=fill,
+        stroke_fill=fill if stroke_fill is None else stroke_fill,
     )
 
 
@@ -1437,26 +1657,73 @@ def _rasterize_fit(
     fill: str = "black",
     role: str = "dialogue",
     fallback_by_glyph: dict[str, FontProfile] | None = None,
+    extra_stroke_em: float = 0.0,
+    stroke_fill: str | None = None,
+    shear_x: float = 0.0,
+    rotation_deg: float = 0.0,
 ) -> tuple[Image.Image, np.ndarray, int]:
     layer = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-    stroke_width = max(0, int(round(fit.font.size * profile.stroke_em)))
+    base_stroke = max(0, int(round(fit.font.size * (profile.stroke_em + max(0.0, extra_stroke_em)))))
+    if stroke_fill is not None and stroke_fill != fill:
+        stroke_width = max(base_stroke, max(2, int(round(fit.font.size * 0.09))))
+    else:
+        stroke_width = base_stroke
     if fallback_by_glyph is None:
         fallback_by_glyph, _unresolved = _fallback_plan(
             "\n".join(fit.lines),
             profile,
             role=role,
         )
-    _draw_multiline_centered(
-        draw,
-        fit.box,
-        fit.font,
-        fit.lines,
-        fill,
-        line_gap_em=profile.line_gap_em,
-        stroke_width=stroke_width,
-        fallback_by_glyph=fallback_by_glyph,
-    )
+    has_shear = abs(shear_x) > 1e-3
+    has_rotation = abs(rotation_deg) >= 3.0
+    if not has_shear and not has_rotation:
+        draw = ImageDraw.Draw(layer)
+        _draw_multiline_centered(
+            draw,
+            fit.box,
+            fit.font,
+            fit.lines,
+            fill,
+            line_gap_em=profile.line_gap_em,
+            stroke_width=stroke_width,
+            stroke_fill=stroke_fill,
+            fallback_by_glyph=fallback_by_glyph,
+        )
+    else:
+        bx, by, bw, bh = fit.box
+        pad = max(16, int(round(max(bw, bh) * 0.30)) + stroke_width * 2)
+        local_w = max(1, bw + pad * 2)
+        local_h = max(1, bh + pad * 2)
+        local = Image.new("RGBA", (local_w, local_h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(local)
+        _draw_multiline_centered(
+            draw,
+            (pad, pad, bw, bh),
+            fit.font,
+            fit.lines,
+            fill,
+            line_gap_em=profile.line_gap_em,
+            stroke_width=stroke_width,
+            stroke_fill=stroke_fill,
+            fallback_by_glyph=fallback_by_glyph,
+        )
+        if has_shear:
+            cy = local_h / 2.0
+            local = local.transform(
+                (local_w, local_h),
+                Image.Transform.AFFINE,
+                (1.0, shear_x, -shear_x * cy, 0.0, 1.0, 0.0),
+                resample=Image.Resampling.BICUBIC,
+            )
+        if has_rotation:
+            local = local.rotate(
+                -rotation_deg,
+                resample=Image.Resampling.BICUBIC,
+                expand=True,
+            )
+        paste_x = int(round(bx + bw / 2.0 - local.width / 2.0))
+        paste_y = int(round(by + bh / 2.0 - local.height / 2.0))
+        layer.alpha_composite(local, dest=(paste_x, paste_y))
     alpha = np.asarray(layer.getchannel("A"), dtype=np.uint8)
     return layer, alpha, stroke_width
 
@@ -1469,6 +1736,8 @@ class _TextPaint:
     color: str
     background_luminance: float
     contrast_ratio: float
+    stroke_fill: str | None = None
+    needs_halo: bool = False
 
 
 def _contrast_text_paint(
@@ -1530,9 +1799,18 @@ def _contrast_text_paint(
     # of the sample without making a dark banner choose black again.
     black_score = float(np.percentile(black_contrast, 20))
     white_score = float(np.percentile(white_contrast, 20))
+    luminance_spread = float(np.percentile(luminance, 90) - np.percentile(luminance, 10))
     if white_typical > black_typical:
-        return _TextPaint("white", "#ffffff", background, white_score)
-    return _TextPaint("black", "#000000", background, black_score)
+        fill, color, score = "white", "#ffffff", white_score
+    else:
+        fill, color, score = "black", "#000000", black_score
+    needs_halo = (
+        region is not None
+        and getattr(region, "type", "") == "ambient"
+        and (score < 4.5 or luminance_spread > 0.28)
+    )
+    stroke_fill = ("black" if fill == "white" else "white") if needs_halo else None
+    return _TextPaint(fill, color, background, score, stroke_fill=stroke_fill, needs_halo=needs_halo)
 
 
 def _rasterize_contrast_fit(
@@ -1543,6 +1821,9 @@ def _rasterize_contrast_fit(
     *,
     role: str = "dialogue",
     fallback_by_glyph: dict[str, FontProfile] | None = None,
+    extra_stroke_em: float = 0.0,
+    shear_x: float = 0.0,
+    rotation_deg: float = 0.0,
 ) -> tuple[Image.Image, int, _TextPaint]:
     """Rasterize a fit with a foreground visible on its local background."""
     layer, alpha, stroke_width = _rasterize_fit(
@@ -1551,6 +1832,9 @@ def _rasterize_contrast_fit(
         profile,
         role=role,
         fallback_by_glyph=fallback_by_glyph,
+        extra_stroke_em=extra_stroke_em,
+        shear_x=shear_x,
+        rotation_deg=rotation_deg,
     )
     paint = _contrast_text_paint(
         image_bgr,
@@ -1558,7 +1842,7 @@ def _rasterize_contrast_fit(
         region,
         font_size=fit.font.size,
     )
-    if paint.fill != "black":
+    if paint.fill != "black" or paint.needs_halo:
         layer, _alpha, stroke_width = _rasterize_fit(
             (image_bgr.shape[1], image_bgr.shape[0]),
             fit,
@@ -1566,6 +1850,10 @@ def _rasterize_contrast_fit(
             fill=paint.fill,
             role=role,
             fallback_by_glyph=fallback_by_glyph,
+            extra_stroke_em=extra_stroke_em,
+            stroke_fill=paint.stroke_fill,
+            shear_x=shear_x,
+            rotation_deg=rotation_deg,
         )
     return layer, stroke_width, paint
 
@@ -1580,6 +1868,9 @@ def _validate_fit(
     *,
     role: str = "dialogue",
     fallback_by_glyph: dict[str, FontProfile] | None = None,
+    extra_stroke_em: float = 0.0,
+    shear_x: float = 0.0,
+    rotation_deg: float = 0.0,
 ) -> tuple[Image.Image, int, int, int]:
     """Validate the exact raster glyphs against clearance and obstacles."""
     layer, alpha, stroke_width = _rasterize_fit(
@@ -1588,6 +1879,9 @@ def _validate_fit(
         profile,
         role=role,
         fallback_by_glyph=fallback_by_glyph,
+        extra_stroke_em=extra_stroke_em,
+        shear_x=shear_x,
+        rotation_deg=rotation_deg,
     )
     glyph = alpha > 0
     safe = _region_render_mask(region, image_shape) > 0
@@ -1648,6 +1942,9 @@ def _plan_region_v2(
     role: str = "dialogue",
     fallback_by_glyph: dict[str, FontProfile] | None = None,
     page_ink: np.ndarray | None = None,
+    extra_stroke_em: float = 0.0,
+    shear_x: float = 0.0,
+    rotation_deg: float = 0.0,
 ) -> tuple[LayoutFit, Image.Image, int] | None:
     """Generate at most eight slots and return the best hard-valid layout."""
     boxes = _candidate_region_boxes(region, image_shape, limit=8)
@@ -1679,6 +1976,9 @@ def _plan_region_v2(
             page_ink,
             role=role,
             fallback_by_glyph=fallback_by_glyph,
+            extra_stroke_em=extra_stroke_em,
+            shear_x=shear_x,
+            rotation_deg=rotation_deg,
         )
         if outside or collisions:
             continue
@@ -2665,7 +2965,9 @@ def render_regions(
         render_meta = dict(getattr(region, "render", {}) or {})
         font_source = _render_font_source(render_meta)
         render_meta["font_source"] = font_source
-        role = "narration" if getattr(region, "type", "dialogue") == "ambient" else "dialogue"
+        style_spec = classify_bubble_style(region, image_shape, text_vi)
+        default_role = "narration" if getattr(region, "type", "dialogue") == "ambient" else "dialogue"
+        role = default_role if font_source == "override" else style_spec.preferred_role
         configured_id = str(
             (
                 render_meta.get("font_id")
@@ -2675,6 +2977,10 @@ def render_regions(
             or ""
         )
         profile = resolve_font_profile(configured_id, role=role)
+        if profile is None and role != default_role and font_source != "override":
+            role = default_role
+            configured_id = str(settings.get(f"{role}_font_id") or "")
+            profile = resolve_font_profile(configured_id, role=role)
         if profile is None or (configured_id and profile.id != configured_id):
             render_meta.update(
                 {
@@ -2688,10 +2994,30 @@ def render_regions(
             _mark_review(region, "font_unavailable")
             continue
 
-        text_vi = _apply_case_mode(
-            text_vi,
-            str(render_meta.get("case_mode") or case_mode),
+        effective_case_mode = str(render_meta.get("case_mode") or case_mode)
+        if style_spec.uppercase_emphasis and effective_case_mode == "preserve":
+            effective_case_mode = "uppercase"
+        text_vi = _apply_case_mode(text_vi, effective_case_mode)
+        region_settings = (
+            {**settings, "target_height_occupancy": style_spec.target_occupancy}
+            if style_spec.target_occupancy is not None
+            else settings
         )
+        try:
+            raw_rotation = float(render_meta.get("rotation_deg") or 0.0)
+        except (TypeError, ValueError):
+            raw_rotation = 0.0
+        if not np.isfinite(raw_rotation):
+            raw_rotation = 0.0
+        requested_rotation = max(-45.0, min(45.0, raw_rotation)) if abs(raw_rotation) >= 3.0 else 0.0
+        has_styled_transform = (
+            style_spec.extra_stroke_em > 0.0
+            or abs(style_spec.shear_x) > 1e-3
+            or abs(requested_rotation) >= 3.0
+        )
+        applied_extra_stroke = style_spec.extra_stroke_em
+        applied_shear_x = style_spec.shear_x
+        applied_rotation_deg = requested_rotation
         fallback_by_glyph, unresolved_glyphs = _fallback_plan(
             text_vi,
             profile,
@@ -2726,11 +3052,29 @@ def render_regions(
                 profile,
                 image_shape,
                 pil_img.size,
-                settings,
+                region_settings,
                 role=role,
                 fallback_by_glyph=fallback_by_glyph,
                 page_ink=page_ink,
+                extra_stroke_em=applied_extra_stroke,
+                shear_x=applied_shear_x,
+                rotation_deg=applied_rotation_deg,
             )
+            if planned is None and has_styled_transform:
+                applied_extra_stroke = 0.0
+                applied_shear_x = 0.0
+                applied_rotation_deg = 0.0
+                planned = _plan_region_v2(
+                    region,
+                    text_vi,
+                    profile,
+                    image_shape,
+                    pil_img.size,
+                    region_settings,
+                    role=role,
+                    fallback_by_glyph=fallback_by_glyph,
+                    page_ink=page_ink,
+                )
             planner_ms = (time.perf_counter() - planner_started) * 1000.0
             if planned is None:
                 # The planner already rejected every slot.  Re-planning without
@@ -2780,6 +3124,9 @@ def render_regions(
                 profile,
                 role=role,
                 fallback_by_glyph=fallback_by_glyph,
+                extra_stroke_em=applied_extra_stroke,
+                shear_x=applied_shear_x,
+                rotation_deg=applied_rotation_deg,
             )
             _composite_region_text(pil_img, text_layer, region, page_ink)
             clearance = max(1, int(np.ceil(fit.font.size * 0.15)))
@@ -2793,6 +3140,10 @@ def render_regions(
                 "text_color": paint.color,
                 "background_luminance": round(paint.background_luminance, 6),
                 "text_contrast_ratio": round(paint.contrast_ratio, 3),
+                "bubble_style": style_spec.style,
+                "rotation_deg": round(applied_rotation_deg, 2),
+                "italic_shear": abs(applied_shear_x) > 1e-3,
+                "halo_applied": bool(paint.needs_halo),
                 "locked": False,
                 **_fallback_diagnostics(fallback_by_glyph),
             }
@@ -2800,6 +3151,10 @@ def render_regions(
                 {
                     "status": "rendered",
                     "engine": "v2",
+                    "bubble_style": style_spec.style,
+                    "rotation_deg": round(applied_rotation_deg, 2),
+                    "italic_shear": abs(applied_shear_x) > 1e-3,
+                    "halo_applied": bool(paint.needs_halo),
                     "font_id": profile.id,
                     "font_file": profile.path.name,
                     "font_size": fit.font.size,
@@ -2838,58 +3193,130 @@ def render_regions(
         # the exact RLE rectangle is a fallback for polygon/mask drift and
         # internal holes that the preview contour cannot represent.
         preview_box = _region_render_box(region)
-        box_candidates = [("preview", preview_box)]
-        exact_box = _exact_region_render_box(region, image_shape)
-        if exact_box is not None and exact_box != preview_box:
-            box_candidates.append(("exact_mask", exact_box))
 
         planner_started = time.perf_counter()
+        transform_passes: list[tuple[float, float, float]] = [(applied_extra_stroke, applied_shear_x, applied_rotation_deg)]
+        if has_styled_transform:
+            transform_passes.append((0.0, 0.0, 0.0))
         search_attempts: list[tuple[str, _LegacyFitSearch]] = []
         validated_candidates = []
         valid_candidate = None
-        for box_source, box in box_candidates:
-            search = _fit_font_size_legacy(
-                text_vi,
-                box,
-                profile,
-                page_height=image_shape[0],
-                settings=settings,
-                fallback_by_glyph=fallback_by_glyph,
-            )
-            search_attempts.append((box_source, search))
-            if search.fit is None:
-                continue
-            for candidate in search.candidates or (search.fit,):
-                if candidate is None:
+        for pass_extra_stroke, pass_shear_x, pass_rotation_deg in transform_passes:
+            pass_attempts: list[tuple[str, _LegacyFitSearch]] = []
+            pass_validated = []
+            for box_source in ("preview", "exact_mask"):
+                if box_source == "preview":
+                    box = preview_box
+                else:
+                    exact_box = _exact_region_render_box(region, image_shape)
+                    if exact_box is None or exact_box == preview_box:
+                        continue
+                    box = exact_box
+                search = _fit_font_size_legacy(
+                    text_vi,
+                    box,
+                    profile,
+                    page_height=image_shape[0],
+                    settings=region_settings,
+                    fallback_by_glyph=fallback_by_glyph,
+                    stop_below_near_largest=True,
+                )
+                pass_attempts.append((box_source, search))
+                if search.fit is None:
                     continue
-                layer, candidate_outside, candidate_collisions, candidate_stroke = (
-                    _validate_fit(
-                        candidate,
-                        profile,
-                        region,
-                        pil_img.size,
-                        image_shape,
-                        page_ink,
-                        role=role,
-                        fallback_by_glyph=fallback_by_glyph,
+                for candidate in search.candidates or (search.fit,):
+                    if candidate is None:
+                        continue
+                    layer, candidate_outside, candidate_collisions, candidate_stroke = (
+                        _validate_fit(
+                            candidate,
+                            profile,
+                            region,
+                            pil_img.size,
+                            image_shape,
+                            page_ink,
+                            role=role,
+                            fallback_by_glyph=fallback_by_glyph,
+                            extra_stroke_em=pass_extra_stroke,
+                            shear_x=pass_shear_x,
+                            rotation_deg=pass_rotation_deg,
+                        )
                     )
-                )
-                item = (
-                    candidate,
-                    layer,
-                    candidate_outside,
-                    candidate_collisions,
-                    candidate_stroke,
-                    search,
-                    box_source,
-                )
-                validated_candidates.append(item)
-                if not candidate_outside and not candidate_collisions:
-                    valid_candidate = item
+                    item = (
+                        candidate,
+                        layer,
+                        candidate_outside,
+                        candidate_collisions,
+                        candidate_stroke,
+                        search,
+                        box_source,
+                    )
+                    pass_validated.append(item)
+                    if not candidate_outside and not candidate_collisions:
+                        valid_candidate = item
+                        break
+                if valid_candidate is None and search.candidates:
+                    largest_checked = max(c.font.size for c in search.candidates)
+                    near_floor = max(search.min_size, int(np.ceil(largest_checked * 0.90)))
+                    if near_floor > search.min_size:
+                        fallback_search = _fit_font_size_legacy(
+                            text_vi,
+                            box,
+                            profile,
+                            page_height=image_shape[0],
+                            settings=region_settings,
+                            fallback_by_glyph=fallback_by_glyph,
+                            size_range=(near_floor - 1, search.min_size),
+                        )
+                        if fallback_search.candidate_count:
+                            pass_attempts[-1] = (
+                                box_source,
+                                _LegacyFitSearch(
+                                    search.fit,
+                                    search.candidate_count + fallback_search.candidate_count,
+                                    search.min_size,
+                                    search.max_size,
+                                    (*search.candidates, *fallback_search.candidates),
+                                ),
+                            )
+                            for candidate in fallback_search.candidates:
+                                layer, candidate_outside, candidate_collisions, candidate_stroke = (
+                                    _validate_fit(
+                                        candidate,
+                                        profile,
+                                        region,
+                                        pil_img.size,
+                                        image_shape,
+                                        page_ink,
+                                        role=role,
+                                        fallback_by_glyph=fallback_by_glyph,
+                                        extra_stroke_em=pass_extra_stroke,
+                                        shear_x=pass_shear_x,
+                                        rotation_deg=pass_rotation_deg,
+                                    )
+                                )
+                                item = (
+                                    candidate,
+                                    layer,
+                                    candidate_outside,
+                                    candidate_collisions,
+                                    candidate_stroke,
+                                    pass_attempts[-1][1],
+                                    box_source,
+                                )
+                                pass_validated.append(item)
+                                if not candidate_outside and not candidate_collisions:
+                                    valid_candidate = item
+                                    break
+                if valid_candidate is not None:
                     break
+            search_attempts = pass_attempts
+            validated_candidates = pass_validated
             if valid_candidate is not None:
+                applied_extra_stroke = pass_extra_stroke
+                applied_shear_x = pass_shear_x
+                applied_rotation_deg = pass_rotation_deg
                 break
-
         planner_ms = (time.perf_counter() - planner_started) * 1000.0
         candidate_count = sum(
             attempt.candidate_count for _source, attempt in search_attempts
@@ -3005,6 +3432,9 @@ def render_regions(
             profile,
             role=role,
             fallback_by_glyph=fallback_by_glyph,
+            extra_stroke_em=applied_extra_stroke,
+            shear_x=applied_shear_x,
+            rotation_deg=applied_rotation_deg,
         )
         _composite_region_text(pil_img, text_layer, region, page_ink)
         block = {
@@ -3017,6 +3447,10 @@ def render_regions(
             "text_color": paint.color,
             "background_luminance": round(paint.background_luminance, 6),
             "text_contrast_ratio": round(paint.contrast_ratio, 3),
+            "bubble_style": style_spec.style,
+            "rotation_deg": round(applied_rotation_deg, 2),
+            "italic_shear": abs(applied_shear_x) > 1e-3,
+            "halo_applied": bool(paint.needs_halo),
             "locked": False,
             **_fallback_diagnostics(fallback_by_glyph),
         }
@@ -3024,6 +3458,10 @@ def render_regions(
             {
                 "status": "rendered",
                 "engine": "legacy",
+                "bubble_style": style_spec.style,
+                "rotation_deg": round(applied_rotation_deg, 2),
+                "italic_shear": abs(applied_shear_x) > 1e-3,
+                "halo_applied": bool(paint.needs_halo),
                 "font_id": profile.id,
                 "font_file": profile.path.name,
                 "font_size": fit.font.size,

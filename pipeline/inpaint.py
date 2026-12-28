@@ -602,12 +602,21 @@ def _region_clip_mask(
         return None
     if inset <= 0:
         return clip
+    points = cv2.findNonZero(clip)
+    if points is None:
+        return clip
+    x, y, bw, bh = cv2.boundingRect(points)
+    x1 = max(0, x - inset)
+    y1 = max(0, y - inset)
+    x2 = min(width, x + bw + inset)
+    y2 = min(height, y + bh + inset)
     kernel_size = inset * 2 + 1
     kernel = cv2.getStructuringElement(
         cv2.MORPH_ELLIPSE,
         (kernel_size, kernel_size),
     )
-    eroded = cv2.erode(clip, kernel, iterations=1)
+    eroded = np.zeros_like(clip)
+    eroded[y1:y2, x1:x2] = cv2.erode(clip[y1:y2, x1:x2], kernel, iterations=1)
     # Very small verified regions should fail closed rather than silently
     # falling back to the unguarded outline.
     return eroded
@@ -997,50 +1006,112 @@ def _inpaint_mask(
     return _composite_masked(flat_filled, edited, remaining_mask)
 
 
+def inpaint_custom_mask(
+    image: np.ndarray,
+    mask: np.ndarray,
+    *,
+    iopaint_url: str | None = None,
+) -> np.ndarray:
+    """Inpaint an explicit user-painted binary mask using the active engine."""
+    if image is None or mask is None or not np.any(mask):
+        return image.copy()
+    binary = (mask > 0).astype(np.uint8) * 255
+    engine = str((_config.load().get("inpaint") or {}).get("engine", "iopaint_lama"))
+    if engine == "aot":
+        edited = aot_inpaint(image, binary)
+        if edited is not None:
+            return _composite_masked(image, edited, binary)
+    else:
+        url = iopaint_url
+        if url is None and engine == "iopaint_lama":
+            try:
+                url = get_iopaint_url()
+            except Exception:
+                url = None
+        if url:
+            edited = _iopaint_inpaint(image, binary, url)
+            if edited is not None:
+                return _composite_masked(image, edited, binary)
+    edited = cv2.inpaint(image, binary, 3, cv2.INPAINT_TELEA)
+    return _composite_masked(image, edited, binary)
+
+
 def _residual_ratio(
     original: np.ndarray,
     cleaned: np.ndarray,
     source_ink_mask: np.ndarray,
+    *,
+    original_gray: np.ndarray | None = None,
+    cleaned_gray: np.ndarray | None = None,
 ) -> float:
-    source_pixels = source_ink_mask > 0
-    count = int(np.count_nonzero(source_pixels))
-    if count == 0:
+    points = cv2.findNonZero(source_ink_mask)
+    if points is None:
         return 0.0
-    original_gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY)
-    cleaned_gray = cv2.cvtColor(cleaned, cv2.COLOR_BGR2GRAY)
+    h, w = source_ink_mask.shape[:2]
+    ring_pad = 3
+    x, y, bw, bh = cv2.boundingRect(points)
+    bx1 = max(0, x - ring_pad)
+    by1 = max(0, y - ring_pad)
+    bx2 = min(w, x + bw + ring_pad)
+    by2 = min(h, y + bh + ring_pad)
+
+    mask_crop = source_ink_mask[by1:by2, bx1:bx2]
+    source_pixels = mask_crop > 0
+    if not np.any(source_pixels):
+        return 0.0
+    orig_gray_crop = (
+        original_gray[by1:by2, bx1:bx2]
+        if original_gray is not None
+        else cv2.cvtColor(original[by1:by2, bx1:bx2], cv2.COLOR_BGR2GRAY)
+    )
+    clean_gray_crop = (
+        cleaned_gray[by1:by2, bx1:bx2]
+        if cleaned_gray is not None
+        else cv2.cvtColor(cleaned[by1:by2, bx1:bx2], cv2.COLOR_BGR2GRAY)
+    )
     # Select contrast-bearing source pixels component-by-component.  This is
     # polarity-neutral: black dialogue on white and white/outlined signage on
     # dark artwork are both measured, while dilation-only background pixels
     # are excluded from the residual denominator.
     contrast_pixels = np.zeros_like(source_pixels)
-    component_count, labels = cv2.connectedComponents(
-        source_ink_mask.astype(np.uint8),
+    component_count, labels, stats, _ = cv2.connectedComponentsWithStats(
+        mask_crop.astype(np.uint8),
         connectivity=8,
     )
+    crop_h, crop_w = mask_crop.shape[:2]
     ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     for label in range(1, component_count):
-        component = labels == label
-        component_u8 = component.astype(np.uint8) * 255
+        left = int(stats[label, cv2.CC_STAT_LEFT])
+        top = int(stats[label, cv2.CC_STAT_TOP])
+        cw = int(stats[label, cv2.CC_STAT_WIDTH])
+        ch = int(stats[label, cv2.CC_STAT_HEIGHT])
+        lx1 = max(0, left - ring_pad)
+        ly1 = max(0, top - ring_pad)
+        lx2 = min(crop_w, left + cw + ring_pad)
+        ly2 = min(crop_h, top + ch + ring_pad)
+        comp = labels[ly1:ly2, lx1:lx2] == label
+        comp_u8 = comp.astype(np.uint8) * 255
         ring = (
-            cv2.dilate(component_u8, ring_kernel, iterations=1) > 0
-        ) & ~source_pixels
-        ring_values = original_gray[ring]
+            cv2.dilate(comp_u8, ring_kernel, iterations=1) > 0
+        ) & ~source_pixels[ly1:ly2, lx1:lx2]
+        local_orig = orig_gray_crop[ly1:ly2, lx1:lx2]
+        ring_values = local_orig[ring]
         if ring_values.size:
             background = float(np.median(ring_values))
-            component_contrast = component & (
-                np.abs(original_gray.astype(np.float32) - background) >= 25.0
+            component_contrast = comp & (
+                np.abs(local_orig.astype(np.float32) - background) >= 25.0
             )
         else:
-            component_contrast = component
+            component_contrast = comp
         if not np.any(component_contrast):
-            component_contrast = component
-        contrast_pixels |= component_contrast
+            component_contrast = comp
+        contrast_pixels[ly1:ly2, lx1:lx2] |= component_contrast
 
     contrast_count = int(np.count_nonzero(contrast_pixels))
     if contrast_count == 0:
         return 0.0
     unchanged = contrast_pixels & (
-        cv2.absdiff(original_gray, cleaned_gray) < 20
+        cv2.absdiff(orig_gray_crop, clean_gray_crop) < 20
     )
     return float(np.count_nonzero(unchanged) / contrast_count)
 
@@ -1051,23 +1122,24 @@ def _regions_with_residual(
     regions: list[Region],
     *,
     include_inactive: bool = False,
+    source_ink_by_id: dict[str, np.ndarray] | None = None,
+    original_gray: np.ndarray | None = None,
+    cleaned_gray: np.ndarray | None = None,
 ) -> dict[str, float]:
-    residual: dict[str, float] = {}
-    for region in regions:
-        if not _region_selected_for_inpaint(
-            region, include_inactive=include_inactive
-        ):
-            continue
-        source_ink = make_region_mask(
-            original,
-            [region],
-            pad=0,
-            include_inactive=include_inactive,
-        )
-        ratio = _residual_ratio(original, cleaned, source_ink)
-        if ratio > _RESIDUAL_THRESHOLD:
-            residual[region.id] = ratio
-    return residual
+    ratios = _region_residual_ratios(
+        original,
+        cleaned,
+        regions,
+        include_inactive=include_inactive,
+        source_ink_by_id=source_ink_by_id,
+        original_gray=original_gray,
+        cleaned_gray=cleaned_gray,
+    )
+    return {
+        region_id: ratio
+        for region_id, ratio in ratios.items()
+        if ratio > _RESIDUAL_THRESHOLD
+    }
 
 
 def _region_residual_ratios(
@@ -1076,23 +1148,44 @@ def _region_residual_ratios(
     regions: list[Region],
     *,
     include_inactive: bool = False,
+    source_ink_by_id: dict[str, np.ndarray] | None = None,
+    original_gray: np.ndarray | None = None,
+    cleaned_gray: np.ndarray | None = None,
 ) -> dict[str, float]:
-    return {
-        region.id: _residual_ratio(
-            original,
-            cleaned,
-            make_region_mask(
+    orig_gray = (
+        original_gray
+        if original_gray is not None
+        else cv2.cvtColor(original, cv2.COLOR_BGR2GRAY)
+    )
+    clean_gray = (
+        cleaned_gray
+        if cleaned_gray is not None
+        else cv2.cvtColor(cleaned, cv2.COLOR_BGR2GRAY)
+    )
+    ratios: dict[str, float] = {}
+    for region in regions:
+        if not _region_selected_for_inpaint(
+            region, include_inactive=include_inactive
+        ):
+            continue
+        source_ink = (
+            source_ink_by_id[region.id]
+            if source_ink_by_id is not None and region.id in source_ink_by_id
+            else make_region_mask(
                 original,
                 [region],
                 pad=0,
                 include_inactive=include_inactive,
-            ),
+            )
         )
-        for region in regions
-        if _region_selected_for_inpaint(
-            region, include_inactive=include_inactive
+        ratios[region.id] = _residual_ratio(
+            original,
+            cleaned,
+            source_ink,
+            original_gray=orig_gray,
+            cleaned_gray=clean_gray,
         )
-    }
+    return ratios
 
 
 def _scale_regions(
@@ -1341,7 +1434,8 @@ def remove_text_regions(
             residual_ratios={region_id: 1.0 for region_id in rejected},
         )
 
-    iopaint_url = get_iopaint_url()
+    inpaint_engine = str((_config.load().get("inpaint") or {}).get("engine", "iopaint_lama"))
+    iopaint_url = None if inpaint_engine == "aot" else get_iopaint_url()
     result = _inpaint_mask(
         work_img,
         attempted_work,
@@ -1350,12 +1444,29 @@ def remove_text_regions(
         footprints,
     )
 
-    first_residual = _regions_with_residual(
+    work_orig_gray = cv2.cvtColor(work_img, cv2.COLOR_BGR2GRAY)
+    source_ink_by_id = {
+        region.id: make_region_mask(
+            work_img,
+            [region],
+            pad=0,
+            include_inactive=include_inactive,
+        )
+        for region in eligible_regions
+    }
+    first_ratios = _region_residual_ratios(
         work_img,
         result,
         eligible_regions,
         include_inactive=include_inactive,
+        source_ink_by_id=source_ink_by_id,
+        original_gray=work_orig_gray,
     )
+    first_residual = {
+        region_id: ratio
+        for region_id, ratio in first_ratios.items()
+        if ratio > _RESIDUAL_THRESHOLD
+    }
     if first_residual:
         retry_regions = [regions_by_id[region_id] for region_id in first_residual]
         retry_mask = np.zeros(work_img.shape[:2], dtype=np.uint8)
@@ -1386,13 +1497,16 @@ def remove_text_regions(
                 footprints.get(region.id),
                 retry_footprints.get(region.id),
             )
-
-    residual_ratios = _region_residual_ratios(
-        work_img,
-        result,
-        eligible_regions,
-        include_inactive=include_inactive,
-    )
+        residual_ratios = _region_residual_ratios(
+            work_img,
+            result,
+            eligible_regions,
+            include_inactive=include_inactive,
+            source_ink_by_id=source_ink_by_id,
+            original_gray=work_orig_gray,
+        )
+    else:
+        residual_ratios = first_ratios
     ambiguous_excluded_region_ids = {
         region_id
         for region_id, ratio in excluded_ink_ratios.items()
@@ -1551,7 +1665,8 @@ def remove_text(image_path: str | Path,
     mask = _make_mask(work_img.shape, scaled_boxes)
 
     # Try IOPaint first
-    iopaint_url = get_iopaint_url()
+    inpaint_engine = str((_config.load().get("inpaint") or {}).get("engine", "iopaint_lama"))
+    iopaint_url = None if inpaint_engine == "aot" else get_iopaint_url()
     result = None
     if iopaint_url:
         result = _iopaint_inpaint(work_img, mask, iopaint_url)

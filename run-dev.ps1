@@ -65,3 +65,40 @@ Start-Process powershell.exe -WorkingDirectory $FrontendRoot -ArgumentList @(
 Write-Host "Đã khởi động BE và FE trong hai cửa sổ PowerShell riêng." -ForegroundColor Green
 Write-Host "Backend:  http://127.0.0.1:$BackendPort/docs"
 Write-Host "Frontend: http://localhost:$FrontendPort"
+
+$BackendHealthUrl = "http://127.0.0.1:$BackendPort/api/health"
+$FrontendUrl = "http://localhost:$FrontendPort"
+$Deadline = (Get-Date).AddSeconds(60)
+$BackendReady = $false
+$FrontendReady = $false
+
+Write-Host "Đang chờ backend và frontend sẵn sàng..." -ForegroundColor Cyan
+while ((-not $BackendReady -or -not $FrontendReady) -and (Get-Date) -lt $Deadline) {
+    if (-not $BackendReady) {
+        try {
+            $BackendReady = (Invoke-WebRequest -Uri $BackendHealthUrl -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200
+        } catch {
+            $BackendReady = $false
+        }
+    }
+    if (-not $FrontendReady) {
+        try {
+            $FrontendReady = (Invoke-WebRequest -Uri $FrontendUrl -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200
+        } catch {
+            $FrontendReady = $false
+        }
+    }
+    if (-not $BackendReady -or -not $FrontendReady) {
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+if (-not $BackendReady -or -not $FrontendReady) {
+    $Unavailable = @()
+    if (-not $BackendReady) { $Unavailable += $BackendHealthUrl }
+    if (-not $FrontendReady) { $Unavailable += $FrontendUrl }
+    throw "Không thể mở trình duyệt: server chưa sẵn sàng sau 60 giây: $($Unavailable -join ', '). Xem log trong hai cửa sổ PowerShell."
+}
+
+Start-Process $FrontendUrl
+Write-Host "Đã mở $FrontendUrl trong trình duyệt mặc định." -ForegroundColor Green

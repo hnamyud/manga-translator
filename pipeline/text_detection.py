@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -1199,16 +1200,30 @@ class ComicOnnxDetector:
         if image.ndim != 3 or image.shape[2] != 3:
             raise ValueError("ComicOnnxDetector expects a BGR HxWx3 image")
         height, width = image.shape[:2]
+        windows = self._view_windows(height, width)
         detections: list[DetectionBox] = []
-        for x1, y1, x2, y2, provenance in self._view_windows(height, width):
-            detections.extend(
-                self._detect_single(
+        if len(windows) > 1 and type(self.session).__name__ == "InferenceSession":
+            def _run_window(window: tuple[int, int, int, int, str]) -> list[DetectionBox]:
+                x1, y1, x2, y2, provenance = window
+                return self._detect_single(
                     image[y1:y2, x1:x2],
                     offset_x=x1,
                     offset_y=y1,
                     provenance=provenance,
                 )
-            )
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                for window_detections in executor.map(_run_window, windows):
+                    detections.extend(window_detections)
+        else:
+            for x1, y1, x2, y2, provenance in windows:
+                detections.extend(
+                    self._detect_single(
+                        image[y1:y2, x1:x2],
+                        offset_x=x1,
+                        offset_y=y1,
+                        provenance=provenance,
+                    )
+                )
         detections = class_aware_nms(detections, self.nms_iou)
         bubbles = tuple(item for item in detections if item.kind == "bubble")
         text_candidates = [item for item in detections if item.kind != "bubble"]

@@ -11,7 +11,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
@@ -336,3 +338,49 @@ def open_project(folder_path: str, output_root: Path) -> dict:
         manifest["last_opened_at"] = datetime.now(timezone.utc).isoformat()
         _atomic_json(manifest_path, manifest)
         return _summary(chapter_dir, manifest)
+
+
+def delete_project(project_id: str, output_root: Path, *, deletion_guard=None) -> None:
+    """Delete only manifest-owned output and its exports, never source images."""
+    output_root = output_root.resolve()
+    with _lock:
+        for entry in output_root.iterdir() if output_root.is_dir() else []:
+            chapter_dir = _safe_child(output_root, entry.name)
+            # Windows reparse points include junctions (Python 3.11 has no is_junction).
+            if chapter_dir is None or not chapter_dir.is_dir() or entry.is_symlink() or getattr(entry.lstat(), "st_file_attributes", 0) & 0x400:
+                continue
+            manifest = _json(chapter_dir / "project.json")
+            if manifest and manifest.get("id") == project_id:
+                break
+        else:
+            raise FileNotFoundError("Project không tồn tại.")
+
+        source_path = manifest.get("source_path")
+        if not isinstance(source_path, str) or not source_path:
+            raise ValueError("Project thiếu đường dẫn nguồn; không thể xóa an toàn.")
+        source = Path(source_path).resolve()
+        if source.is_relative_to(chapter_dir):
+            raise ValueError("Thư mục nguồn nằm trong output của project; không thể xóa an toàn.")
+
+        # Current exports include a language suffix; older exports do not.
+        exports = [
+            entry for entry in output_root.iterdir()
+            if entry.is_file() and re.fullmatch(
+                re.escape(chapter_dir.name) + r"(?:-[a-z]{2,8})?\.(?:zip|cbz)", entry.name
+            )
+        ]
+        if any(source == entry.resolve() or source.is_relative_to(entry.resolve()) for entry in exports):
+            raise ValueError("Output trùng đường dẫn nguồn; không thể xóa an toàn.")
+        guard = deletion_guard(chapter_dir) if deletion_guard else nullcontext()
+        with guard:
+            for archive in exports:
+                archive.unlink()
+            shutil.rmtree(chapter_dir)
+            registry_path = output_root.parent / "projects.json"
+            registry = _json(registry_path)
+            if registry and isinstance(registry.get("projects"), dict):
+                registry["projects"] = {
+                    key: value for key, value in registry["projects"].items()
+                    if not isinstance(value, dict) or value.get("id") != project_id
+                }
+                _atomic_json(registry_path, registry)

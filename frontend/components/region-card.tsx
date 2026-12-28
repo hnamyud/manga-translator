@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+import { Sparkles } from "lucide-react";
 import { Region } from "@/lib/api-client";
 import {
   effectiveReviewReasons,
@@ -19,6 +21,13 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/components/i18n-provider";
 
+const PRESET_KEYS = [
+  "retranslate.presetShorter",
+  "retranslate.presetCasual",
+  "retranslate.presetFormal",
+  "retranslate.presetNatural",
+] as const;
+
 export function RegionCard({
   region,
   targetLanguage,
@@ -28,6 +37,10 @@ export function RegionCard({
   onApproveAndRender,
   approvalDisabled,
   approving,
+  onRetranslate,
+  retranslating = false,
+  highlighted = false,
+  textareaRef,
 }: {
   region: Region;
   targetLanguage: string;
@@ -37,8 +50,14 @@ export function RegionCard({
   onApproveAndRender: () => void;
   approvalDisabled: boolean;
   approving: boolean;
+  onRetranslate?: (instruction: string) => Promise<void>;
+  retranslating?: boolean;
+  highlighted?: boolean;
+  textareaRef?: (el: HTMLTextAreaElement | null) => void;
 }) {
   const { locale, t } = useI18n();
+  const [retranslateOpen, setRetranslateOpen] = useState(false);
+  const [instruction, setInstruction] = useState("");
   const text = String(region.translations?.[targetLanguage] ?? "");
   const label = region.numeric_id ?? region.id;
   const typeLabel = regionTypeLabel(String(region.type ?? ""), locale) || t("regionCard.textRegion");
@@ -88,12 +107,21 @@ export function RegionCard({
     typeof region.confidence === "number"
       ? `${Math.round(region.confidence * 100)}%`
       : null;
+  const canRetranslate = Boolean(onRetranslate && region.source_text?.trim());
+
+  async function runRetranslate(customInstruction: string) {
+    if (!onRetranslate) return;
+    await onRetranslate(customInstruction);
+    setRetranslateOpen(false);
+  }
 
   return (
     <section
+      id={`region-card-${String(region.id)}`}
       className={cn(
-        "rounded-lg border bg-background/70 p-4",
+        "rounded-lg border bg-background/70 p-4 transition-shadow",
         reviewRequired ? "border-amber-500/40" : "border-border",
+        highlighted && "ring-2 ring-primary",
       )}
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -178,10 +206,71 @@ export function RegionCard({
         </div>
 
         <div className="space-y-1">
-          <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-            {targetLanguage.toUpperCase()}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+              {targetLanguage.toUpperCase()}
+            </p>
+            {canRetranslate ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={approvalDisabled || retranslating}
+                onClick={() => setRetranslateOpen((v) => !v)}
+                className="h-6 gap-1 px-2 text-[11px]"
+              >
+                <Sparkles className="size-3" />
+                {retranslating ? t("retranslate.running") : t("retranslate.button")}
+              </Button>
+            ) : null}
+          </div>
+          {retranslateOpen && canRetranslate ? (
+            <div className="space-y-2 rounded-md border border-border bg-muted/40 p-2.5">
+              <div className="flex flex-wrap gap-1">
+                {PRESET_KEYS.map((key) => {
+                  const preset = t(key);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      disabled={retranslating}
+                      onClick={() => {
+                        setInstruction(preset);
+                        void runRetranslate(preset);
+                      }}
+                      className="rounded-full border border-border bg-background px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-muted"
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  value={instruction}
+                  onChange={(e) => setInstruction(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void runRetranslate(instruction);
+                    }
+                  }}
+                  placeholder={t("retranslate.placeholder")}
+                  className="h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:border-ring"
+                />
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={retranslating}
+                  onClick={() => void runRetranslate(instruction)}
+                >
+                  {t("retranslate.apply")}
+                </Button>
+              </div>
+            </div>
+          ) : null}
           <Textarea
+            ref={textareaRef}
             aria-label={t("regionCard.translationAria", { id: label })}
             value={text}
             onChange={(event) => onChange(event.target.value)}

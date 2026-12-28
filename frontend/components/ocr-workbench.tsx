@@ -1,14 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { FolderOpen, MoreHorizontal, Play, RefreshCw, Square } from "lucide-react";
+import { BoxSelect, Combine, FolderOpen, Hand, MoreHorizontal, Play, Redo2, RefreshCw, ScanText, Scissors, Square, Trash2, Undo2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { usePageMetadataEditor } from "@/hooks/use-page-metadata-editor";
 import {
   BubbleTranslation,
   ChapterState,
   imageUrl,
+  ocrRegion,
   PageArtifacts,
   PageResult,
   ReadingDirection,
@@ -21,6 +22,7 @@ import {
 import { StageWorkbench, buildPreviewOptions, PageSelector } from "@/components/stage-workbench";
 import { WorkbenchSplit } from "@/components/workbench-split";
 import { RegionFieldsEditor } from "@/components/region-fields-editor";
+import { OcrBoxOverlay, OcrCanvasTool } from "@/components/ocr-box-overlay";
 import { Button } from "@/components/ui/button";
 import { WorkbenchMessage } from "@/components/ui/empty-state";
 import { PreviewTabs } from "@/components/ui/preview-tabs";
@@ -267,8 +269,29 @@ function OcrWorkbenchBody({
   const { t } = useI18n();
   const editor = usePageMetadataEditor({ folderPath, pageId: page.page_id!, initialArtifacts: artifacts, sourceLanguage });
   const [redetecting, setRedetecting] = useState(false);
+  const [runningBoxOcr, setRunningBoxOcr] = useState(false);
+  const [canvasTool, setCanvasTool] = useState<OcrCanvasTool>("pan");
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
   const [landscape, setLandscape] = useState(false);
   const [split, setSplit] = useState(0.66);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) editor.redo();
+        else editor.undo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        editor.redo();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editor]);
   const previewOptions = useMemo(
     () => buildPreviewOptions(
       editor.artifacts,
@@ -283,7 +306,48 @@ function OcrWorkbenchBody({
     ),
     [editor.artifacts, t],
   );
-  const busy = editor.saving || editor.loadingMetadata || editor.hasJsonErrors || redetecting;
+  const busy = editor.saving || editor.loadingMetadata || editor.hasJsonErrors || redetecting || runningBoxOcr;
+
+  async function runOcrForSelected() {
+    const region = editor.selectedRegion;
+    if (!region || !Array.isArray(region.bbox) || region.bbox.length !== 4) return;
+    const bbox = region.bbox.map((v) => Math.round(Number(v))) as [number, number, number, number];
+    setRunningBoxOcr(true);
+    try {
+      const res = await ocrRegion({
+        folder_path: folderPath,
+        page_id: page.page_id!,
+        bbox,
+        source_lang: sourceLanguage,
+      });
+      editor.updateRegion(region.id, {
+        source_text: res.source_text,
+        confidence: res.confidence,
+      });
+      toast.success(t("ocrCanvas.ocrDone"));
+    } catch (exc) {
+      toast.error(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setRunningBoxOcr(false);
+    }
+  }
+
+  function handleToggleMulti(id: string) {
+    setMultiSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }
+
+  function handleMergeSelected() {
+    const ids = multiSelectedIds.length >= 2
+      ? multiSelectedIds
+      : editor.selectedRegionId
+        ? Array.from(new Set([editor.selectedRegionId, ...multiSelectedIds]))
+        : multiSelectedIds;
+    if (ids.length < 2) return;
+    editor.mergeRegions(ids);
+    setMultiSelectedIds([]);
+  }
 
   async function save() {
     try {
@@ -321,6 +385,56 @@ function OcrWorkbenchBody({
           imageUrlFn={(path) => `${imageUrl(path)}&v=${editor.artifactVersion}`}
           emptyMessage={t("ocr.previewEmpty")}
           onAspectChange={(ratio) => setLandscape(ratio > 1)}
+          panDisabled={canvasTool !== "pan"}
+          toolbarExtra={
+            <div className="flex flex-wrap items-center gap-1">
+              <Button type="button" size="xs" variant={canvasTool === "pan" ? "secondary" : "ghost"} onClick={() => setCanvasTool("pan")} title={t("ocrCanvas.pan")}>
+                <Hand className="size-3" />
+              </Button>
+              <Button type="button" size="xs" variant={canvasTool === "edit" ? "secondary" : "ghost"} onClick={() => setCanvasTool("edit")} title={t("ocrCanvas.edit")}>
+                <BoxSelect className="size-3" />
+                <span className="hidden sm:inline">{t("ocrCanvas.edit")}</span>
+              </Button>
+              <Button type="button" size="xs" variant={canvasTool === "draw" ? "secondary" : "ghost"} onClick={() => setCanvasTool("draw")} title={t("ocrCanvas.draw")}>
+                <span className="text-[10px] font-mono">+Box</span>
+              </Button>
+              <Button type="button" size="xs" variant="outline" disabled={busy || !editor.selectedRegion} onClick={() => void runOcrForSelected()} title={t("ocrCanvas.runOcr")}>
+                <ScanText className={cn("size-3", runningBoxOcr && "animate-pulse")} />
+              </Button>
+              <Button type="button" size="xs" variant="outline" disabled={busy || multiSelectedIds.length < 2} onClick={handleMergeSelected} title={t("ocrCanvas.merge")}>
+                <Combine className="size-3" />
+              </Button>
+              <Button type="button" size="xs" variant="outline" disabled={busy || !editor.selectedRegion} onClick={() => editor.selectedRegion && editor.splitRegion(editor.selectedRegion.id, "horizontal")} title={t("ocrCanvas.splitH")}>
+                <Scissors className="size-3" />
+              </Button>
+              <Button type="button" size="xs" variant="outline" disabled={busy || !editor.selectedRegion} onClick={() => editor.selectedRegion && editor.deleteRegion(editor.selectedRegion.id)} title={t("ocrCanvas.delete")}>
+                <Trash2 className="size-3" />
+              </Button>
+            </div>
+          }
+          renderOverlay={({ natural, scale }) => (
+            <OcrBoxOverlay
+              regions={editor.regions}
+              selectedId={editor.selectedRegion?.id != null ? String(editor.selectedRegion.id) : null}
+              multiSelectedIds={multiSelectedIds}
+              natural={natural}
+              scale={scale}
+              tool={canvasTool}
+              onSelect={editor.setSelectedRegionId}
+              onToggleMultiSelect={handleToggleMulti}
+              onUpdateBox={(id, bbox, textBoxes) =>
+                editor.updateRegion(id, {
+                  bbox,
+                  text_boxes: textBoxes,
+                  processing_state: "review",
+                })
+              }
+              onCreateBox={(bbox) => {
+                editor.addRegion(bbox);
+                setCanvasTool("edit");
+              }}
+            />
+          )}
         />
       }
       inspector={
@@ -328,6 +442,8 @@ function OcrWorkbenchBody({
           <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
             <div><h2 className="font-mono text-xs uppercase tracking-tight text-foreground">{t("ocr.regions")}</h2><p className="mt-1 text-xs text-muted-foreground">{t("ocr.regionSummary", { count: editor.regions.length, language: targetLanguage.toUpperCase() })}</p></div>
             <div className="flex flex-wrap gap-2">
+              <Button type="button" size="icon-sm" variant="ghost" onClick={editor.undo} disabled={!editor.canUndo || busy} aria-label={t("common.undo")} title={t("common.undo")}><Undo2 className="size-3.5" /></Button>
+              <Button type="button" size="icon-sm" variant="ghost" onClick={editor.redo} disabled={!editor.canRedo || busy} aria-label={t("common.redo")} title={t("common.redo")}><Redo2 className="size-3.5" /></Button>
               <Button size="sm" variant="outline" onClick={() => void save()} disabled={busy}>{editor.saving ? t("common.saving") : t("ocr.saveMetadata")}</Button>
               <Button size="sm" variant="outline" onClick={() => void rerunPhaseA()} disabled={busy || batchRunning} title={batchRunning ? t("ocr.waitBatch") : undefined}><RefreshCw className={cn("size-3", redetecting && "animate-spin")} />{t("ocr.rerun")}</Button>
             </div>

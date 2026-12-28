@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -16,6 +17,7 @@ from pipeline.models import PageMetadata, Region
 from pipeline.ocr import classify_recognized_regions, recognize_regions
 from pipeline.preprocess import preprocess_image
 from pipeline.reading_order import apply_reading_order
+from pipeline.render import detect_text_angle
 from pipeline.translate import (
     record_forced_review_override,
     visual_review_override_candidate,
@@ -112,7 +114,14 @@ def run_phase_a_for_image(
             or region.text_boxes
             or region.processing_state == "review"
         ]
-        ordered = apply_reading_order(reviewable, direction=reading_direction)
+        for region in reviewable:
+            if region.type == "ambient" and "rotation_deg" not in (region.render or {}):
+                angle = detect_text_angle(page_image, region)
+                if abs(angle) >= 6.0:
+                    render_meta = dict(region.render or {})
+                    render_meta["rotation_deg"] = angle
+                    region.render = render_meta
+        ordered = apply_reading_order(reviewable, direction=reading_direction, image=page_image)
 
         if focus_region_ids is not None:
             page_focus_ids = [
@@ -192,7 +201,8 @@ def run_phase_a_for_image(
         _write_image(debug_dir / f"{page_id}_mask.png", region_mask)
         clean_path = clean_dir / f"{page_id}.png"
         _write_image(clean_path, clean_image)
-        _write_image(debug_dir / f"{page_id}_clean.png", clean_image)
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(clean_path, debug_dir / f"{page_id}_clean.png")
 
         metadata = PageMetadata(
             page_id=page_id,

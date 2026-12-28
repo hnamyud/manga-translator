@@ -25,10 +25,12 @@ import sqlite3
 import hashlib
 from pathlib import Path
 import re
+import threading
 from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 import unicodedata
 
 from pipeline import config as _cfg
+from pipeline.usage import record_usage, usage_scope
 
 import imagehash
 from PIL import Image
@@ -210,7 +212,9 @@ def _cache_db() -> Path:
 def _get_db() -> sqlite3.Connection:
     db_path = _cache_db()
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=30.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS cache "
         "(key TEXT PRIMARY KEY, result TEXT)"
@@ -1155,10 +1159,11 @@ def _apply_semantic_qa(
         qa_results = reusable
     else:
         try:
-            qa_results = _parse_semantic_qa(
-                request(_semantic_qa_prompt(candidates, outcome.structured, context, target_lang)),
-                expected_ids,
-            )
+            with usage_scope(stage="semantic_qa"):
+                qa_results = _parse_semantic_qa(
+                    request(_semantic_qa_prompt(candidates, outcome.structured, context, target_lang)),
+                    expected_ids,
+                )
         except Exception:
             qa_results = {
                 region.id: {"verdict": "uncertain", "error_codes": ["qa_unavailable"]}
@@ -1171,7 +1176,8 @@ def _apply_semantic_qa(
     if failing_ids:
         selected = [region for region in candidates if region.id in failing_ids]
         try:
-            repaired_raw = request(_semantic_qa_repair_prompt(selected, outcome.structured, qa_results, context, target_lang))
+            with usage_scope(stage="repair"):
+                repaired_raw = request(_semantic_qa_repair_prompt(selected, outcome.structured, qa_results, context, target_lang))
             _parsed, validation = _parse_and_validate_structured_tolerant(
                 repaired_raw, selected, context, target_lang
             )
@@ -1745,11 +1751,28 @@ def structured_region_cache_key(
 # Provider backends
 # ──────────────────────────────────────────────
 
+_sdk_client_lock = threading.Lock()
+_sdk_clients: dict[tuple[Any, ...], Any] = {}
+
+
+def _get_sdk_client(key: tuple[Any, ...], factory: Callable[[], Any]) -> Any:
+    with _sdk_client_lock:
+        client = _sdk_clients.get(key)
+        if client is None:
+            client = factory()
+            _sdk_clients[key] = client
+        return client
+
+
 def _call_anthropic(bubbles: list[BubbleBox], style: str,
                     api_key: str, model: str, *, target_lang: str = "vi",
                     source_lang: str = "") -> dict[int, str]:
     import anthropic as _anthropic
-    client = _anthropic.Anthropic(api_key=api_key)
+    client_cls = _anthropic.Anthropic
+    client = _get_sdk_client(
+        ("anthropic", client_cls, api_key, ""),
+        lambda: client_cls(api_key=api_key),
+    )
     system_prompt = build_style_prompt(style, target_lang, source_lang)
     response = client.messages.create(
         model=model,
@@ -1757,6 +1780,14 @@ def _call_anthropic(bubbles: list[BubbleBox], style: str,
         system=system_prompt,
         messages=[{"role": "user", "content": _build_user_message(bubbles, target_lang)}],
     )
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        record_usage(
+            "anthropic",
+            model,
+            getattr(usage, "input_tokens", 0) or 0,
+            getattr(usage, "output_tokens", 0) or 0,
+        )
     return _parse_response(response.content[0].text)
 
 
@@ -1776,7 +1807,11 @@ def _google_text(prompt: str, system_instruction: str, api_key: str, model: str)
         ) from exc
     # Keep a local ref: GC on a temporary Client closes its httpx transport
     # mid-request ("Cannot send a request, as the client has been closed.")
-    client = genai.Client(api_key=api_key)
+    client_cls = genai.Client
+    client = _get_sdk_client(
+        ("google", client_cls, api_key, ""),
+        lambda: client_cls(api_key=api_key),
+    )
     response = client.models.generate_content(
         model=model,
         contents=prompt,
@@ -1785,6 +1820,14 @@ def _google_text(prompt: str, system_instruction: str, api_key: str, model: str)
             response_mime_type="application/json",
         ),
     )
+    meta = getattr(response, "usage_metadata", None)
+    if meta is not None:
+        record_usage(
+            "google",
+            model,
+            getattr(meta, "prompt_token_count", 0) or 0,
+            getattr(meta, "candidates_token_count", 0) or 0,
+        )
     return str(response.text)
 
 
@@ -1810,7 +1853,11 @@ def _call_openai_compat(bubbles: list[BubbleBox], style: str,
         raise ImportError(
             "openai chưa được cài. Chạy: pip install openai"
         )
-    client = OpenAI(api_key=api_key, base_url=base_url or None)
+    resolved_base_url = base_url or None
+    client = _get_sdk_client(
+        ("openai", OpenAI, api_key, resolved_base_url or ""),
+        lambda: OpenAI(api_key=api_key, base_url=resolved_base_url),
+    )
     response = client.chat.completions.create(
         model=model,
         max_tokens=2048,
@@ -1819,6 +1866,14 @@ def _call_openai_compat(bubbles: list[BubbleBox], style: str,
             {"role": "user", "content": _build_user_message(bubbles, target_lang)},
         ],
     )
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        record_usage(
+            "openai",
+            model,
+            getattr(usage, "prompt_tokens", 0) or 0,
+            getattr(usage, "completion_tokens", 0) or 0,
+        )
     return _parse_response(response.choices[0].message.content or "")
 
 
@@ -1832,7 +1887,11 @@ def _call_anthropic_regions(
     source_lang: str = "",
 ) -> dict[str, str]:
     import anthropic as _anthropic
-    client = _anthropic.Anthropic(api_key=api_key)
+    client_cls = _anthropic.Anthropic
+    client = _get_sdk_client(
+        ("anthropic", client_cls, api_key, ""),
+        lambda: client_cls(api_key=api_key),
+    )
     system_prompt = build_style_prompt(style, target_lang, source_lang)
     response = client.messages.create(
         model=model,
@@ -1840,6 +1899,14 @@ def _call_anthropic_regions(
         system=system_prompt,
         messages=[{"role": "user", "content": _build_region_user_message(regions, target_lang)}],
     )
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        record_usage(
+            "anthropic",
+            model,
+            getattr(usage, "input_tokens", 0) or 0,
+            getattr(usage, "output_tokens", 0) or 0,
+        )
     return _parse_region_response(response.content[0].text)
 
 
@@ -1878,7 +1945,11 @@ def _call_openai_compat_regions(
         raise ImportError(
             "openai chưa được cài. Chạy: pip install openai"
         )
-    client = OpenAI(api_key=api_key, base_url=base_url or None)
+    resolved_base_url = base_url or None
+    client = _get_sdk_client(
+        ("openai", OpenAI, api_key, resolved_base_url or ""),
+        lambda: OpenAI(api_key=api_key, base_url=resolved_base_url),
+    )
     response = client.chat.completions.create(
         model=model,
         max_tokens=2048,
@@ -1890,6 +1961,14 @@ def _call_openai_compat_regions(
             {"role": "user", "content": _build_region_user_message(regions, target_lang)},
         ],
     )
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        record_usage(
+            "openai",
+            model,
+            getattr(usage, "prompt_tokens", 0) or 0,
+            getattr(usage, "completion_tokens", 0) or 0,
+        )
     return _parse_region_response(response.choices[0].message.content or "")
 
 
@@ -1904,13 +1983,25 @@ def _call_anthropic_structured_raw(
 ) -> str:
     import anthropic as _anthropic
 
-    client = _anthropic.Anthropic(api_key=api_key)
+    client_cls = _anthropic.Anthropic
+    client = _get_sdk_client(
+        ("anthropic", client_cls, api_key, ""),
+        lambda: client_cls(api_key=api_key),
+    )
     response = client.messages.create(
         model=model,
         max_tokens=4096,
         system=build_style_prompt(style, target_lang, source_lang),
         messages=[{"role": "user", "content": prompt}],
     )
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        record_usage(
+            "anthropic",
+            model,
+            getattr(usage, "input_tokens", 0) or 0,
+            getattr(usage, "output_tokens", 0) or 0,
+        )
     return str(response.content[0].text)
 
 
@@ -1945,7 +2036,11 @@ def _call_openai_structured_raw(
         from openai import OpenAI
     except ImportError as exc:
         raise ImportError("openai chưa được cài. Chạy: pip install openai") from exc
-    client = OpenAI(api_key=api_key, base_url=base_url or None)
+    resolved_base_url = base_url or None
+    client = _get_sdk_client(
+        ("openai", OpenAI, api_key, resolved_base_url or ""),
+        lambda: OpenAI(api_key=api_key, base_url=resolved_base_url),
+    )
     response = client.chat.completions.create(
         model=model,
         max_tokens=4096,
@@ -1957,6 +2052,14 @@ def _call_openai_structured_raw(
             {"role": "user", "content": prompt},
         ],
     )
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        record_usage(
+            "openai",
+            model,
+            getattr(usage, "prompt_tokens", 0) or 0,
+            getattr(usage, "completion_tokens", 0) or 0,
+        )
     return str(response.choices[0].message.content or "")
 
 
@@ -2983,7 +3086,8 @@ def translate_regions_structured(
         f"VALIDATION_ERRORS: {json.dumps(initial_errors, ensure_ascii=False)}\n\n"
         + repair_body
     )
-    repaired_raw = request(repair_prompt)
+    with usage_scope(stage="repair"):
+        repaired_raw = request(repair_prompt)
     _repaired, repaired_validation = _parse_and_validate_structured_tolerant(
         repaired_raw,
         unresolved,
@@ -3152,7 +3256,8 @@ def compact_rewrite_regions(
         "its original and respect its maximum_characters value when present.\n\n"
         + json.dumps(payload, ensure_ascii=False, indent=2)
     )
-    raw = request(prompt)
+    with usage_scope(stage="compact_rewrite"):
+        raw = request(prompt)
     _parsed, validation = _parse_and_validate_structured_tolerant(
         raw,
         selected,
@@ -3231,3 +3336,94 @@ def compact_rewrite_region(
         base_url=base_url,
         requester=requester,
     )
+
+
+def retranslate_single_region(
+    metadata: PageMetadata,
+    region_id: str,
+    *,
+    target_lang: str,
+    style: str = "scanlation",
+    provider: str = "anthropic",
+    instruction: str = "",
+    source_lang: str = "",
+    request_fn=None,
+) -> str:
+    """Re-translate one Region with surrounding page context and optional instruction."""
+    target_region = next(
+        (region for region in metadata.regions if str(region.id) == str(region_id)),
+        None,
+    )
+    if target_region is None:
+        raise ValueError(f"Region not found: {region_id}")
+    source_text = canonicalize_decorative_symbols((target_region.source_text or "").strip())
+    if not source_text:
+        raise ValueError("Region has no source text to translate")
+
+    canonical_target = canonical_target_language(target_lang)
+    target_info = get_target_language(canonical_target)
+    current_translation = str(target_region.translations.get(canonical_target) or "").strip()
+    surrounding = [
+        {
+            "id": str(region.id),
+            "type": str(region.type),
+            "source_text": canonicalize_decorative_symbols((region.source_text or "").strip()),
+            "current_translation": str(region.translations.get(canonical_target) or "").strip(),
+        }
+        for region in metadata.regions
+        if str(region.id) != str(region_id) and (region.source_text or "").strip()
+    ]
+    payload = {
+        "page_id": metadata.page_id,
+        "target_language": target_info.prompt_name,
+        "target_region": {
+            "id": str(target_region.id),
+            "type": str(target_region.type),
+            "source_text": source_text,
+            "current_translation": current_translation,
+        },
+        "custom_instruction": (instruction or "").strip(),
+        "surrounding_regions": surrounding[:16],
+    }
+    prompt = (
+        f"Re-translate ONLY `target_region` into {target_info.prompt_name}. "
+        "Use `surrounding_regions` strictly for tone, pronouns, and continuity. "
+        "Follow `custom_instruction` carefully if non-empty. "
+        'Return JSON only with shape: {"text": "<new translation>"}.\n\n'
+        + json.dumps(payload, ensure_ascii=False, indent=2)
+    )
+    requester = request_fn or create_structured_text_requester(
+        provider,
+        style,
+        source_lang=source_lang,
+        target_lang=canonical_target,
+    )
+    with usage_scope(stage="retranslate"):
+        raw = str(requester(prompt) or "").strip()
+
+    cleaned = raw
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[-1]
+    if cleaned.endswith("```"):
+        cleaned = cleaned.rsplit("```", 1)[0]
+    cleaned = cleaned.strip()
+
+    translated = ""
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            if "text" in parsed:
+                translated = str(parsed["text"] or "")
+            elif "translations" in parsed and isinstance(parsed["translations"], list) and parsed["translations"]:
+                first = parsed["translations"][0]
+                if isinstance(first, dict):
+                    translated = str(first.get("text") or first.get("full_translation") or "")
+        elif isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+            translated = str(parsed[0].get("text") or parsed[0].get("full_translation") or "")
+    except ValueError:
+        translated = cleaned
+
+    translated = canonicalize_decorative_symbols(translated.strip())
+    if not translated:
+        raise ValueError("Model returned an empty translation")
+    return translated

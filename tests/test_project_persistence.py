@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from backend import projects
@@ -168,6 +170,99 @@ def test_project_library_rejects_invalid_source_without_mutating_output(tmp_path
     assert client.post("/api/projects/open", json={"folder_path": str(empty)}).status_code == 422
     assert not output.exists()
     assert not (tmp_path / "projects.json").exists()
+
+
+def test_delete_project_removes_all_outputs_and_exports_only_for_selected_project(tmp_path: Path, monkeypatch):
+    output = tmp_path / "output"
+    monkeypatch.setattr("backend.main.get_output_dir", lambda: output)
+    client = TestClient(app)
+    first = tmp_path / "a" / "chapter"
+    second = tmp_path / "b" / "chapter"
+    _write(first / "01.png", b"source-first")
+    _write(second / "01.png", b"source-second")
+    selected = projects.open_project(str(first), output)
+    other = projects.open_project(str(second), output)
+    chapter = projects.resolve_project_dir(str(first), output)
+    other_chapter = projects.resolve_project_dir(str(second), output)
+    _write(chapter / "history" / "old" / "01.png")
+    _write(chapter / "vi" / "01.png")
+    exports = [output / f"{chapter.name}{suffix}" for suffix in (".zip", "-vi.cbz", "-en.zip")]
+    for archive in exports:
+        _write(archive)
+    _write(output / f"{other_chapter.name}-vi.zip")
+    response = client.delete(f"/api/projects/{selected['id']}")
+    assert response.status_code == 200
+    assert response.json() == {"deleted": selected["id"]}
+    assert not chapter.exists()
+    assert all(not archive.exists() for archive in exports)
+    assert (first / "01.png").read_bytes() == b"source-first"
+    assert (second / "01.png").read_bytes() == b"source-second"
+    assert other_chapter.is_dir()
+    assert (output / f"{other_chapter.name}-vi.zip").is_file()
+    assert [item["id"] for item in projects.list_projects(output)] == [other["id"]]
+    registry = json.loads((tmp_path / "projects.json").read_text())
+    assert projects.source_key(str(first)) not in registry["projects"]
+    assert client.delete(f"/api/projects/{selected['id']}").status_code == 404
+    assert projects.open_project(str(first), output)["id"] != selected["id"]
+
+
+def test_delete_offline_project_without_registry(tmp_path: Path):
+    source = tmp_path / "chapter"
+    output = tmp_path / "output"
+    _write(source / "01.png")
+    project = projects.open_project(str(source), output)
+    (source / "01.png").unlink()
+    source.rmdir()
+    (tmp_path / "projects.json").unlink()
+    projects.delete_project(project["id"], output)
+    assert projects.list_projects(output) == []
+
+
+def test_delete_project_rejects_source_inside_output(tmp_path: Path):
+    output = tmp_path / "output"
+    source = output / "chapter" / "source"
+    _write(source / "01.png", b"keep")
+    project = projects.open_project(str(source), output)
+    chapter = projects.resolve_project_dir(str(source), output)
+    manifest_path = chapter / "project.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["source_path"] = str(chapter)
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="nguồn"):
+        projects.delete_project(project["id"], output)
+    assert manifest_path.exists()
+    assert (source / "01.png").read_bytes() == b"keep"
+
+
+def test_delete_project_blocks_reserved_pipeline_and_releases_after_failure(tmp_path: Path, monkeypatch):
+    from backend.jobs import JobManager
+
+    output = tmp_path / "output"
+    manager = JobManager()
+    monkeypatch.setattr("backend.main.get_output_dir", lambda: output)
+    monkeypatch.setattr("backend.main.job_manager", manager)
+    source = tmp_path / "chapter"
+    _write(source / "01.png")
+    project = projects.open_project(str(source), output)
+    chapter = projects.resolve_project_dir(str(source), output)
+    key = str(chapter.resolve())
+    job = manager.create_job(chapter_key=key)
+    assert manager.reserve_chapter(key, job)
+    client = TestClient(app)
+    assert client.delete(f"/api/projects/{project['id']}").status_code == 409
+    assert (chapter / "project.json").is_file()
+    manager.release_chapter(job)
+
+    def fail_delete(_directory):
+        raise PermissionError("locked file")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr("backend.projects.shutil.rmtree", fail_delete)
+        assert client.delete(f"/api/projects/{project['id']}").status_code == 500
+    assert (chapter / "project.json").is_file()
+    assert manager.reserve_chapter(key, job)
+    manager.release_chapter(job)
+    assert client.delete(f"/api/projects/{project['id']}").status_code == 200
 
 
 def test_fast_settings_does_not_scan_fonts(monkeypatch, tmp_path: Path):

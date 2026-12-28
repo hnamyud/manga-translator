@@ -99,3 +99,56 @@ def test_apply_reading_order_returns_replaced_regions_without_mutating_input():
     assert [region.numeric_id for region in regions] == original_numeric_ids
     assert [region.reading_order for region in regions] == original_reading_orders
     assert [region.reading_order for region in ordered] == [1, 2]
+
+
+def test_detect_panels_two_column_white_and_dark_gutters():
+    import numpy as np
+    from pipeline.reading_order import detect_panels
+
+    # White gutters: 2 side-by-side tall panels
+    white_page = np.full((600, 500, 3), 255, dtype=np.uint8)
+    white_page[40:560, 30:230] = 120
+    white_page[40:560, 270:470] = 120
+    # Add a thin horizontal noise sliver that must NOT split into a fake panel
+    white_page[290:295, 270:470] = 255
+
+    rtl_panels = detect_panels(white_page, direction="rtl")
+    ltr_panels = detect_panels(white_page, direction="ltr")
+    assert len(rtl_panels) == 2
+    assert rtl_panels[0][0] > rtl_panels[1][0]
+    assert ltr_panels[0][0] < ltr_panels[1][0]
+
+    # Dark (flashback) gutters: 2 side-by-side tall panels
+    dark_page = np.full((600, 500, 3), 10, dtype=np.uint8)
+    dark_page[40:560, 30:230] = 180
+    dark_page[40:560, 270:470] = 180
+    dark_rtl = detect_panels(dark_page, direction="rtl")
+    assert len(dark_rtl) == 2
+    assert dark_rtl[0][0] > dark_rtl[1][0]
+
+
+def test_apply_reading_order_panel_aware_rtl_keeps_tall_panel_together():
+    import numpy as np
+    from pipeline.reading_order import apply_reading_order
+
+    page = np.full((600, 500, 3), 255, dtype=np.uint8)
+    page[30:570, 30:230] = 140   # left panel
+    page[30:570, 270:470] = 140  # right tall panel
+
+    right_top = make_region("right_top", 1, (320, 80, 420, 150))
+    left_mid = make_region("left_mid", 2, (80, 220, 180, 290))
+    right_bottom = make_region("right_bottom", 3, (320, 360, 420, 430))
+
+    # Row-only reading order would jump right_top -> left_mid -> right_bottom.
+    # Panel-aware RTL MUST read right_top -> right_bottom -> left_mid.
+    ordered = apply_reading_order([left_mid, right_bottom, right_top], direction="rtl", image=page)
+    assert [region.id for region in ordered] == ["right_top", "right_bottom", "left_mid"]
+    assert [region.reading_order for region in ordered] == [1, 2, 3]
+
+    # Explicit panels parameter (LTR) reads left panel first.
+    ordered_ltr = apply_reading_order(
+        [right_top, right_bottom, left_mid],
+        direction="ltr",
+        panels=((30, 30, 230, 570), (270, 30, 470, 570)),
+    )
+    assert [region.id for region in ordered_ltr] == ["left_mid", "right_top", "right_bottom"]

@@ -20,6 +20,7 @@ import {
   getSettings,
   getProjects,
   openProject,
+  deleteProject,
   ProjectSummary,
   getTargetLanguages,
   isTargetLanguage,
@@ -352,6 +353,17 @@ export default function Home() {
     setView(next);
   }
 
+  async function handleDeleteProject(project: ProjectSummary) {
+    await deleteProject(project.id);
+    setProjects((items) => items.filter((item) => item.id !== project.id));
+    if (selectedProject?.id === project.id) {
+      ++openSequenceRef.current;
+      job.resetResultsForTarget(targetLanguage);
+      setSelectedProject(null);
+      setFolderPath("");
+    }
+  }
+
   async function handleOpenProject(path: string) {
     if (job.running || openingProject) return;
     const sequence = ++openSequenceRef.current;
@@ -534,7 +546,7 @@ export default function Home() {
     <>
       <AppShell view={view} onViewChange={changeView} hasProject={selectedProject !== null} jobRunning={job.running}>
         {(activeView, { focusMode }) => activeView === "projects"
-          ? <ProjectLibrary projects={projects} loading={projectsLoading} error={projectsError} opening={openingProject} onRefresh={() => void refreshProjects()} onOpen={handleOpenProject} />
+          ? <ProjectLibrary projects={projects} loading={projectsLoading} error={projectsError} opening={openingProject} provider={provider} style={style} sourceLanguage={sourceLanguage} targetLanguage={targetLanguage} readingDirection={readingDirection} onRefresh={() => void refreshProjects()} onOpen={handleOpenProject} onDelete={handleDeleteProject} />
           : renderView(activeView, workspaceProps, focusMode)}
       </AppShell>
       <Toaster />

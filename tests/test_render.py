@@ -800,3 +800,189 @@ def test_render_regions_skips_sfx_by_default(monkeypatch):
 
     assert np.array_equal(out, image)
     assert called["fit"] is False
+
+
+def test_classify_bubble_style_variants():
+    # Spiky star-like contour -> shout
+    angles = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    spiky_pts = tuple(
+        (
+            int(100 + (80 if i % 2 == 0 else 35) * np.cos(a)),
+            int(100 + (80 if i % 2 == 0 else 35) * np.sin(a)),
+        )
+        for i, a in enumerate(angles)
+    )
+    spiky = Region(id="spiky", numeric_id=1, type="dialogue", bbox=(20, 20, 180, 180), polygon=spiky_pts, geometry_verified=True)
+    assert render.classify_bubble_style(spiky, (200, 200, 3), "Chạy đi").style == "shout"
+
+    # Intense punctuation -> shout; single exclamation -> normal
+    plain = Region(id="plain", numeric_id=2, type="dialogue", bbox=(10, 10, 100, 100), source_text="こんにちは")
+    assert render.classify_bubble_style(plain, (200, 200, 3), "Xin chào!").style == "normal"
+    assert render.classify_bubble_style(plain, (200, 200, 3), "Cái gì!?").style == "shout"
+    shout_src = Region(id="ss", numeric_id=3, type="dialogue", bbox=(10, 10, 100, 100), source_text="なんだと！！")
+    assert render.classify_bubble_style(shout_src, (200, 200, 3), "Gì thế").style == "shout"
+
+    # Explicit narration_box override -> narration_box
+    narr = Region(
+        id="narr",
+        numeric_id=4,
+        type="dialogue",
+        bbox=(20, 20, 180, 120),
+        geometry_verified=True,
+        source_text="翌日",
+        render={"bubble_style": "narration_box"},
+    )
+    assert render.classify_bubble_style(narr, (200, 200, 3), "Hôm sau").style == "narration_box"
+
+    # Parenthesized thought bubble -> thought
+    thought = Region(id="th", numeric_id=5, type="dialogue", bbox=(10, 10, 150, 120), source_text="（どうしよう）")
+    assert render.classify_bubble_style(thought, (200, 200, 3), "(Làm sao đây)").style == "thought"
+
+    # Ambient -> narration_box
+    amb = Region(id="amb", numeric_id=6, type="ambient", bbox=(10, 10, 150, 80), source_text="表")
+    assert render.classify_bubble_style(amb, (200, 200, 3), "Ngoài trời").style == "narration_box"
+
+
+def test_render_shout_and_thought_styles(monkeypatch):
+    profile = next(font for font in discover_fonts() if font.origin == "bundled")
+    settings = {
+        "dialogue_font_id": profile.id,
+        "narration_font_id": profile.id,
+        "case_mode": "preserve",
+        "layout_engine_v2": False,
+        "min_font_ratio": 0.03,
+        "max_font_ratio": 0.07,
+        "target_height_occupancy": 0.65,
+    }
+    monkeypatch.setattr(render._config, "load", lambda: {"rendering": settings})
+    image = np.full((300, 400, 3), 255, dtype=np.uint8)
+    mask = np.zeros(image.shape[:2], dtype=np.uint8)
+    mask[20:280, 20:380] = 255
+
+    shout = Region(
+        id="shout-1",
+        numeric_id=1,
+        type="dialogue",
+        bbox=(20, 20, 380, 280),
+        bubble_bbox=(20, 20, 380, 280),
+        render_polygon=((20, 20), (379, 20), (379, 279), (20, 279)),
+        render_mask=encode_mask(mask),
+        text_boxes=((100, 100, 300, 180),),
+        source_text="やめて！！",
+        translations={"vi": "Dừng lại đi!!"},
+        geometry_verified=True,
+    )
+    render.render_regions(image.copy(), [shout], "vi")
+    assert shout.render["status"] == "rendered"
+    assert shout.render["bubble_style"] == "shout"
+    assert shout.render["stroke_width"] >= 1
+    assert shout.render["blocks"][0]["text"] == "DỪNG LẠI ĐI!!"
+
+    thought = Region(
+        id="thought-1",
+        numeric_id=2,
+        type="dialogue",
+        bbox=(20, 20, 380, 280),
+        bubble_bbox=(20, 20, 380, 280),
+        render_polygon=((20, 20), (379, 20), (379, 279), (20, 279)),
+        render_mask=encode_mask(mask),
+        text_boxes=((100, 100, 300, 180),),
+        source_text="（そうか）",
+        translations={"vi": "(Ra vậy)"},
+        geometry_verified=True,
+    )
+    out = render.render_regions(image.copy(), [thought], "vi")
+    changed = np.any(out != image, axis=2)
+    assert thought.render["status"] == "rendered"
+    assert thought.render["bubble_style"] == "thought"
+    assert thought.render["italic_shear"] is True
+    assert not np.any(changed & (mask == 0))
+
+
+def test_render_busy_background_ambient_applies_halo(monkeypatch):
+    profile = next(font for font in discover_fonts() if font.origin == "bundled")
+    settings = {
+        "dialogue_font_id": profile.id,
+        "narration_font_id": profile.id,
+        "case_mode": "preserve",
+        "layout_engine_v2": False,
+        "min_font_ratio": 0.05,
+        "max_font_ratio": 0.08,
+        "target_height_occupancy": 0.65,
+    }
+    monkeypatch.setattr(render._config, "load", lambda: {"rendering": settings})
+    # High-contrast alternating stripes simulate busy manga artwork
+    image = np.full((240, 400, 3), 255, dtype=np.uint8)
+    for col in range(0, 400, 12):
+        image[:, col:col + 6] = 15
+    mask = np.zeros(image.shape[:2], dtype=np.uint8)
+    mask[30:210, 30:370] = 255
+    ambient = Region(
+        id="busy-amb",
+        numeric_id=1,
+        type="ambient",
+        bbox=(30, 30, 370, 210),
+        bubble_bbox=(30, 30, 370, 210),
+        render_polygon=((30, 30), (369, 30), (369, 209), (30, 209)),
+        render_mask=encode_mask(mask),
+        text_boxes=((100, 90, 300, 150),),
+        source_text="街中",
+        translations={"vi": "Giữa phố"},
+        geometry_verified=True,
+    )
+    render.render_regions(image.copy(), [ambient], "vi")
+    assert ambient.render["status"] == "rendered"
+    assert ambient.render["halo_applied"] is True
+    assert ambient.render["stroke_width"] >= 2
+
+
+def test_detect_text_angle_and_rotated_rendering(monkeypatch):
+    # Flat horizontal text -> 0.0
+    flat_img = np.full((200, 400, 3), 255, dtype=np.uint8)
+    cv2.rectangle(flat_img, (60, 80), (340, 120), (0, 0, 0), -1)
+    flat_region = Region(id="flat", numeric_id=1, type="ambient", bbox=(50, 70, 350, 130), text_boxes=((50, 70, 350, 130),))
+    assert render.detect_text_angle(flat_img, flat_region) == 0.0
+
+    # Tilted bar at ~20 degrees -> detects non-zero angle close to 20 deg
+    tilted_img = np.full((260, 400, 3), 255, dtype=np.uint8)
+    rect = ((200.0, 130.0), (240.0, 32.0), 20.0)
+    pts = cv2.boxPoints(rect).astype(np.int32)
+    cv2.fillPoly(tilted_img, [pts], (0, 0, 0))
+    tilted_region = Region(id="tilt", numeric_id=2, type="ambient", bbox=(60, 50, 340, 210), text_boxes=((60, 50, 340, 210),))
+    detected = render.detect_text_angle(tilted_img, tilted_region)
+    assert 15.0 <= detected <= 25.0
+
+    # Rendering with explicit rotation_deg stays inside safe mask
+    profile = next(font for font in discover_fonts() if font.origin == "bundled")
+    settings = {
+        "dialogue_font_id": profile.id,
+        "narration_font_id": profile.id,
+        "case_mode": "preserve",
+        "layout_engine_v2": False,
+        "min_font_ratio": 0.03,
+        "max_font_ratio": 0.06,
+        "target_height_occupancy": 0.65,
+    }
+    monkeypatch.setattr(render._config, "load", lambda: {"rendering": settings})
+    canvas = np.full((300, 400, 3), 255, dtype=np.uint8)
+    mask = np.zeros(canvas.shape[:2], dtype=np.uint8)
+    mask[20:280, 20:380] = 255
+    rotated_region = Region(
+        id="rot-1",
+        numeric_id=3,
+        type="ambient",
+        bbox=(20, 20, 380, 280),
+        bubble_bbox=(20, 20, 380, 280),
+        render_polygon=((20, 20), (379, 20), (379, 279), (20, 279)),
+        render_mask=encode_mask(mask),
+        text_boxes=((100, 100, 300, 180),),
+        source_text="看板",
+        translations={"vi": "Biển hiệu"},
+        geometry_verified=True,
+        render={"rotation_deg": 18.0},
+    )
+    out = render.render_regions(canvas.copy(), [rotated_region], "vi")
+    changed = np.any(out != canvas, axis=2)
+    assert rotated_region.render["status"] == "rendered"
+    assert rotated_region.render["rotation_deg"] == 18.0
+    assert not np.any(changed & (mask == 0))

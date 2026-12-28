@@ -90,6 +90,28 @@ def _glyph_signature(
     )
 
 
+@lru_cache(maxsize=64)
+def _load_font_and_missing_sig(
+    path_str: str,
+    mtime_ns: int,
+    file_size: int,
+) -> tuple[ImageFont.FreeTypeFont, tuple[Any, float, bytes]]:
+    del mtime_ns, file_size
+    font = ImageFont.truetype(path_str, 32)
+    return font, _missing_signature(font)
+
+
+@lru_cache(maxsize=8192)
+def _char_is_missing(
+    path_str: str,
+    mtime_ns: int,
+    file_size: int,
+    char: str,
+) -> bool:
+    font, missing = _load_font_and_missing_sig(path_str, mtime_ns, file_size)
+    return _glyph_signature(font, char) == missing
+
+
 def font_missing_characters(path: Path, characters: str) -> tuple[str, ...]:
     """Return distinct characters that Pillow cannot render with ``path``."""
 
@@ -97,12 +119,12 @@ def font_missing_characters(path: Path, characters: str) -> tuple[str, ...]:
     if not distinct:
         return ()
     try:
-        font = ImageFont.truetype(str(path), 32)
-        missing = _missing_signature(font)
+        stat = path.stat()
+        path_str = str(path)
         return tuple(
             char
             for char in distinct
-            if _glyph_signature(font, char) == missing
+            if _char_is_missing(path_str, stat.st_mtime_ns, stat.st_size, char)
         )
     except (OSError, ValueError):
         return distinct

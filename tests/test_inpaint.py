@@ -10,6 +10,15 @@ from pipeline.models import Region
 from pipeline import state as pipeline_state
 
 
+@pytest.fixture(autouse=True)
+def _default_iopaint_engine(monkeypatch):
+    monkeypatch.setattr(
+        pipeline_inpaint._config,
+        "load",
+        lambda: {"inpaint": {"engine": "iopaint_lama"}},
+    )
+
+
 def _write_test_image(tmp_path: Path, w: int = 100, h: int = 100, color=(0, 0, 0)) -> Path:
     img = np.full((h, w, 3), color, dtype=np.uint8)
     path = tmp_path / "page.png"

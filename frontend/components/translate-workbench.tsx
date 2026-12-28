@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Redo2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { usePageMetadataEditor } from "@/hooks/use-page-metadata-editor";
 import {
@@ -12,6 +13,8 @@ import {
   PageResult,
   Provider,
   Region,
+  retranslateRegion,
+  ReviewQueueItem,
   SourceLanguage,
   Style,
   TargetLanguage,
@@ -25,6 +28,7 @@ import { PreviewTabs, PreviewOption } from "@/components/ui/preview-tabs";
 import { toggleArtworkHidden, useArtworkHidden } from "@/lib/artwork-visibility";
 import { ChapterGlossaryEditor } from "@/components/chapter-glossary-editor";
 import { RegionCard } from "@/components/region-card";
+import { ReviewQueuePanel } from "@/components/review-queue-panel";
 import { cn } from "@/lib/utils";
 import {
   approveReviewRegionsForTarget,
@@ -88,37 +92,82 @@ export function TranslateWorkbench({
   onPageBubblesChange,
 }: TranslateWorkbenchProps) {
   const { t } = useI18n();
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [queueRefresh, setQueueRefresh] = useState(0);
+  const [focusedRegionId, setFocusedRegionId] = useState<string | null>(null);
+  const [queueItems, setQueueItems] = useState<ReviewQueueItem[]>([]);
+
+  function handleJumpToItem(item: ReviewQueueItem) {
+    const matchIdx = pages.findIndex((p) => p.page_id === item.page_id);
+    const targetIdx = matchIdx >= 0 ? matchIdx : item.page_index;
+    if (targetIdx >= 0 && targetIdx < pages.length && targetIdx !== selectedPageIndex) {
+      onSelectPage(targetIdx);
+    }
+    setFocusedRegionId(item.region_id);
+  }
+
   return (
-    <StageWorkbench
-      title={t("translate.title")}
-      description={t("translate.description")}
-      folderPath={folderPath}
-      targetLanguage={targetLanguage}
-      selectedPage={selectedPage}
-      pages={pages}
-      selectedPageIndex={selectedPageIndex}
-      onSelectPage={onSelectPage}
-      loadingMessage={t("translate.loading")}
-      emptyArtifactMessage={t("translate.emptyArtifact")}
-    >
-      {({ artifacts }) => {
-        return (
-          <TranslateWorkbenchBody
-            key={`${folderPath.trim()}|${selectedPage!.page_id}|${targetLanguage}`}
-            selectedPage={selectedPage!}
-            artifacts={artifacts}
-            folderPath={folderPath.trim()}
-            pageId={selectedPage!.page_id!}
-            provider={provider}
-            style={style}
-            sourceLanguage={sourceLanguage}
-            targetLanguage={targetLanguage}
-            modelName={modelName}
-            onPageBubblesChange={onPageBubblesChange}
-          />
-        );
-      }}
-    </StageWorkbench>
+    <div className="flex h-full min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <StageWorkbench
+          title={t("translate.title")}
+          description={t("translate.description")}
+          folderPath={folderPath}
+          targetLanguage={targetLanguage}
+          selectedPage={selectedPage}
+          pages={pages}
+          selectedPageIndex={selectedPageIndex}
+          onSelectPage={onSelectPage}
+          headerActions={
+            <Button
+              type="button"
+              size="sm"
+              variant={queueOpen ? "secondary" : "outline"}
+              onClick={() => setQueueOpen((v) => !v)}
+            >
+              <AlertTriangle className="size-3.5 text-amber-600 dark:text-amber-400" />
+              {t("reviewQueue.button")}
+            </Button>
+          }
+          loadingMessage={t("translate.loading")}
+          emptyArtifactMessage={t("translate.emptyArtifact")}
+        >
+          {({ artifacts }) => {
+            return (
+              <TranslateWorkbenchBody
+                key={`${folderPath.trim()}|${selectedPage!.page_id}|${targetLanguage}`}
+                selectedPage={selectedPage!}
+                artifacts={artifacts}
+                folderPath={folderPath.trim()}
+                pageId={selectedPage!.page_id!}
+                provider={provider}
+                style={style}
+                sourceLanguage={sourceLanguage}
+                targetLanguage={targetLanguage}
+                modelName={modelName}
+                onPageBubblesChange={onPageBubblesChange}
+                focusedRegionId={focusedRegionId}
+                onFocusRegionChange={setFocusedRegionId}
+                queueItems={queueItems}
+                onJumpToQueueItem={handleJumpToItem}
+                onReviewDataChanged={() => setQueueRefresh((c) => c + 1)}
+              />
+            );
+          }}
+        </StageWorkbench>
+      </div>
+      {queueOpen ? (
+        <ReviewQueuePanel
+          folderPath={folderPath}
+          targetLanguage={targetLanguage}
+          activeRegionId={focusedRegionId}
+          refreshToken={queueRefresh}
+          onJumpToRegion={handleJumpToItem}
+          onClose={() => setQueueOpen(false)}
+          onQueueLoaded={(data) => setQueueItems(data.items)}
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -133,6 +182,11 @@ function TranslateWorkbenchBody({
   targetLanguage,
   modelName,
   onPageBubblesChange,
+  focusedRegionId = null,
+  onFocusRegionChange,
+  queueItems = [],
+  onJumpToQueueItem,
+  onReviewDataChanged,
 }: {
   selectedPage: PageResult;
   artifacts: PageArtifacts;
@@ -149,6 +203,11 @@ function TranslateWorkbenchBody({
     imagePath?: string | null,
     diagnostics?: PageDiagnostics | null,
   ) => void;
+  focusedRegionId?: string | null;
+  onFocusRegionChange?: (id: string | null) => void;
+  queueItems?: ReviewQueueItem[];
+  onJumpToQueueItem?: (item: ReviewQueueItem) => void;
+  onReviewDataChanged?: () => void;
 }) {
   const { locale, t } = useI18n();
   const editor = usePageMetadataEditor({
@@ -169,12 +228,19 @@ function TranslateWorkbenchBody({
     status,
     hasJsonErrors,
     updateRegionTranslation,
+    replaceMetadataSnapshot,
+    undo,
+    redo,
+    canUndo,
+    canRedo,
     saveMetadata,
     regenerate,
   } = editor;
   const [regionFilter, setRegionFilter] = useState<RegionFilter>("all");
   const [approvalAction, setApprovalAction] = useState<string | null>(null);
+  const [retranslatingId, setRetranslatingId] = useState<string | null>(null);
   const [previewKey, setPreviewKey] = useState("final");
+  const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const artworkHidden = useArtworkHidden();
   const [landscape, setLandscape] = useState(false);
   const [split, setSplit] = useState(0.66);
@@ -575,7 +641,84 @@ function TranslateWorkbenchBody({
   )
     ? previewKey
     : previewOptions.find((option) => Boolean(option.path))?.key ?? "final";
-  const busy = saving || regenerating || approvalAction !== null || !metadata || hasJsonErrors;
+  const busy = saving || regenerating || approvalAction !== null || retranslatingId !== null || !metadata || hasJsonErrors;
+
+  useEffect(() => {
+    if (!focusedRegionId || loadingMetadata) return;
+    if (regions.some((r) => String(r.id) === focusedRegionId)) {
+      const id = requestAnimationFrame(() => {
+        if (regionFilter !== "all" && !visibleRegions.some((r) => String(r.id) === focusedRegionId)) {
+          setRegionFilter("all");
+        }
+        document.getElementById(`region-card-${focusedRegionId}`)?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+      });
+      return () => cancelAnimationFrame(id);
+    }
+  }, [focusedRegionId, loadingMetadata, regions, regionFilter, visibleRegions]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if ((key === "j" || key === "k") && queueItems.length > 0 && onJumpToQueueItem) {
+        e.preventDefault();
+        const curIdx = queueItems.findIndex((i) => i.region_id === focusedRegionId);
+        const delta = key === "j" ? 1 : -1;
+        const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + queueItems.length) % queueItems.length;
+        onJumpToQueueItem(queueItems[nextIdx]);
+      } else if (key === "enter" && focusedRegionId && textareaRefs.current[focusedRegionId]) {
+        e.preventDefault();
+        textareaRefs.current[focusedRegionId]?.focus();
+      } else if (key === "a" && focusedRegionId && !busy) {
+        const reg = regions.find((r) => String(r.id) === focusedRegionId);
+        if (reg && needsReview(reg, targetLanguage) && hasRenderInputs(reg, targetLanguage)) {
+          e.preventDefault();
+          void handleApproveRegion(reg);
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  async function handleRetranslateRegion(region: Region, instruction: string) {
+    setRetranslatingId(String(region.id));
+    try {
+      const result = await retranslateRegion({
+        folder_path: folderPath,
+        page_id: pageId,
+        region_id: String(region.id),
+        instruction,
+        source_lang: sourceLanguage,
+        target_lang: targetLanguage,
+        style,
+        provider,
+      });
+      replaceMetadataSnapshot(result.metadata);
+      toast.success(t("retranslate.done"));
+      onReviewDataChanged?.();
+    } catch (exc) {
+      toast.error(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setRetranslatingId(null);
+    }
+  }
 
   return (
     <WorkbenchSplit
@@ -636,6 +779,8 @@ function TranslateWorkbenchBody({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="icon-sm" variant="ghost" onClick={undo} disabled={!canUndo || busy} aria-label={t("common.undo")} title={t("common.undo")}><Undo2 className="size-3.5" /></Button>
+            <Button type="button" size="icon-sm" variant="ghost" onClick={redo} disabled={!canRedo || busy} aria-label={t("common.redo")} title={t("common.redo")}><Redo2 className="size-3.5" /></Button>
             <Button size="sm" variant="outline" onClick={() => void handleSave()} disabled={busy}>
               {saving ? t("common.saving") : t("translate.save")}
             </Button>
@@ -717,12 +862,19 @@ function TranslateWorkbenchBody({
                   key={region.id}
                   region={region}
                   targetLanguage={targetLanguage}
-                  onChange={(text) => updateRegionTranslation(region.id, targetLanguage, text)}
+                  onChange={(text) => {
+                    onFocusRegionChange?.(String(region.id));
+                    updateRegionTranslation(region.id, targetLanguage, text);
+                  }}
                   onViewMask={() => handleViewMask(region)}
                   maskAvailable={Boolean(localArtifacts.mask_debug_path)}
-                  onApproveAndRender={() => void handleApproveRegion(region)}
+                  onApproveAndRender={() => void handleApproveRegion(region).then(() => onReviewDataChanged?.())}
                   approvalDisabled={busy}
                   approving={approvalAction === `region:${String(region.id)}`}
+                  onRetranslate={(instruction) => handleRetranslateRegion(region, instruction)}
+                  retranslating={retranslatingId === String(region.id)}
+                  highlighted={focusedRegionId === String(region.id)}
+                  textareaRef={(el) => { textareaRefs.current[String(region.id)] = el; }}
                 />
               ))}
             </div>

@@ -1122,6 +1122,41 @@ def extract_text(image_path: str | Path) -> list[BubbleBox]:
     return results
 
 
+def _is_real_manga_ocr(ocr) -> bool:
+    return (
+        type(ocr).__name__ == "MangaOcr"
+        and hasattr(ocr, "model")
+        and hasattr(ocr, "feature_extractor")
+        and hasattr(ocr, "tokenizer")
+    )
+
+
+def _recognize_manga_ocr_batch(
+    ocr,
+    crops: list[Image.Image],
+    batch_size: int = 16,
+) -> list[str]:
+    import torch
+    from manga_ocr.ocr import post_process
+
+    results: list[str] = []
+    device = ocr.model.device
+    use_fp16 = getattr(device, "type", "") == "cuda"
+    rgb_crops = [crop.convert("L").convert("RGB") for crop in crops]
+    for start in range(0, len(rgb_crops), batch_size):
+        chunk = rgb_crops[start:start + batch_size]
+        pixel_values = ocr.feature_extractor(chunk, return_tensors="pt").pixel_values.to(device)
+        if use_fp16:
+            with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
+                ids = ocr.model.generate(pixel_values, max_length=300)
+        else:
+            with torch.no_grad():
+                ids = ocr.model.generate(pixel_values, max_length=300)
+        texts = ocr.tokenizer.batch_decode(ids.cpu(), skip_special_tokens=True)
+        results.extend(post_process(text) for text in texts)
+    return results
+
+
 def recognize_regions(
     image_path: str | Path,
     regions: list[Region],
@@ -1135,13 +1170,14 @@ def recognize_regions(
 
     with Image.open(image_path) as image:
         pil_img = image.convert("RGB")
-        recognized = []
+        prepared: list[tuple[Region, tuple[tuple[int, int, int, int], ...], list[Image.Image]]] = []
+        all_crops: list[Image.Image] = []
         for region in regions:
             boxes = region.text_boxes
             if not boxes and bool(region.render.get("allow_bbox_ocr", False)):
                 boxes = (region.bbox,)
             if not boxes:
-                recognized.append(replace(region, source_text=""))
+                prepared.append((region, (), []))
                 continue
             if ocr is None:
                 ocr = _get_recognizer(source_lang)
@@ -1149,13 +1185,40 @@ def recognize_regions(
                 boxes = _japanese_vertical_order(boxes)
             else:
                 boxes = _horizontal_text_order(boxes)
+            crops = [pil_img.crop((x1, y1, x2, y2)) for x1, y1, x2, y2 in boxes]
+            prepared.append((region, boxes, crops))
+            all_crops.extend(crops)
+
+        batch_recognitions: list[OcrRecognition] | None = None
+        if ocr is not None and all_crops and _is_real_manga_ocr(ocr):
+            try:
+                batch_texts = _recognize_manga_ocr_batch(ocr, all_crops)
+                if len(batch_texts) == len(all_crops):
+                    batch_recognitions = [
+                        _normalise_recognition(text) for text in batch_texts
+                    ]
+            except Exception as exc:
+                logger.warning(
+                    "Batched MangaOCR failed (%s) — falling back to per-crop OCR.",
+                    exc,
+                )
+
+        recognized = []
+        crop_offset = 0
+        for region, boxes, crops in prepared:
+            if not boxes:
+                recognized.append(replace(region, source_text=""))
+                continue
             parts = []
             spans = []
             recognitions: list[OcrRecognition] = []
             symbol_normalizations: list[dict[str, str]] = []
-            for span_index, (x1, y1, x2, y2) in enumerate(boxes, start=1):
-                crop = pil_img.crop((x1, y1, x2, y2))
-                recognition = _normalise_recognition(ocr(crop))
+            for span_index, ((x1, y1, x2, y2), crop) in enumerate(zip(boxes, crops), start=1):
+                if batch_recognitions is not None:
+                    recognition = batch_recognitions[crop_offset]
+                else:
+                    recognition = _normalise_recognition(ocr(crop))
+                crop_offset += 1
                 recognitions.append(recognition)
                 raw_part = recognition.text.strip()
                 part = canonicalize_decorative_symbols(raw_part)
