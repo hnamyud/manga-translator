@@ -1,10 +1,6 @@
 {
   "schema_version": 1,
   "projects": {
-    "d:\\mangatranslator\\chapter": {
-      "id": "0ff3188b5a7147649ca4a9399fda58af",
-      "directory": "chapter"
-    },
     "c:\\users\\acer\\downloads\\mg v02 jp": {
       "id": "8a9bd7ee0e1e4044beecf5a09bac0285",
       "directory": "MG V02 JP"

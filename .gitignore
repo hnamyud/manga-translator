@@ -18,6 +18,7 @@ output/
 /docs/
 /task/
 /scripts/
+/tests/test_vinah_crawler.py
 /dist/
 /build/
 
